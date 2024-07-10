@@ -93,7 +93,7 @@ class ArcBatchHandler:
 
         self.executable = executable
 
-        self.input_files += ['("F9ML.tar.gz" "")', f'("{self.executable}" "")']
+        self.input_files += ['("F9Columnar.tar.gz" "")', f'("{self.executable}" "")']
         self.output_files += self._get_output_files()
 
     def _get_output_files(self):
