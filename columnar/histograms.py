@@ -8,7 +8,7 @@ import mplhep as hep
 
 from columnar.plotting import add_atlas_label, make_subplots_grid
 from columnar.processors import Postprocessor, Processor
-from columnar.utils import get_dsid_config
+from columnar.utils.helpers import get_dsid_config
 
 
 class HistogramProcessor(Processor):
