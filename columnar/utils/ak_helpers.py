@@ -61,12 +61,6 @@ def ak_abs(array):
     return abs(array)
 
 
-def ak_dr(eta, phi):
-    eta_flat, phi_flat = ak.flatten(eta), ak.flatten(phi)
-    eta_diff2, phi_diff2 = (eta_flat[0::2] - eta_flat[1::2]) ** 2, (phi_flat[0::2] - phi_flat[1::2]) ** 2
-    return (eta_diff2 + phi_diff2) ** 0.5
-
-
 def ak_sum(array):
     return ak.sum(array, axis=1)
 
@@ -77,6 +71,20 @@ def ak_leading(array):
 
 def ak_subleading(array):
     return ak.fill_none(ak.sort(array, axis=1, ascending=False)[:, 1], 0.0)
+
+
+def ak_dr(eta, phi):
+    mask_eta, mask_phi = ak.num(eta) >= 2, ak.num(phi) >= 2
+    mask = mask_eta & mask_phi
+
+    eta, phi = eta[mask], phi[mask]
+
+    eta_leading, eta_subleading = ak_leading(eta), ak_subleading(eta)
+    phi_leading, phi_subleading = ak_leading(phi), ak_subleading(phi)
+
+    dR = ((eta_leading - eta_subleading) ** 2 + (phi_leading - phi_subleading) ** 2) ** 0.5
+
+    return dR
 
 
 def ak_charges(array, charges_lst):
@@ -112,3 +120,26 @@ def ak_charges(array, charges_lst):
         combined_charge_mask = combined_charge_mask | charge_mask
 
     return combined_charge_mask
+
+
+@njit
+def _get_unique(ak_arr_builder, ak_arr):
+    for sub_arr in ak_arr:
+        unique = np.unique(np.asarray(sub_arr))
+
+        ak_arr_builder.begin_list()
+        for u in unique:
+            ak_arr_builder.append(u)
+        ak_arr_builder.end_list()
+
+    return ak_arr_builder
+
+
+def ak_unique(ak_arr):
+    ak_arr = ak.fill_none(ak_arr, [])
+
+    builder = ak.ArrayBuilder()
+    _get_unique(builder, ak_arr)
+
+    array = builder.snapshot()
+    return array
