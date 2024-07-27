@@ -37,6 +37,17 @@ def dump_json(dct, path, indent=2):
         json.dump(dct, f, indent=indent)
 
 
+def read_yaml(file_path):
+    with open(file_path, "r") as f:
+        try:
+            dct = yaml.safe_load(f)
+        except yaml.YAMLError as exc:
+            logging.error(f"Error reading yaml file: {exc}")
+            dct = None
+
+    return dct
+
+
 def list_replace(lst, replace_value=np.nan):
     new_lst = []
 
@@ -147,8 +158,7 @@ def get_ms_time():
 
 
 def get_dsid_config(dsid_file):
-    with open(dsid_file) as f:
-        dsid_dct = yaml.safe_load(f)
+    dsid_dct = read_yaml(dsid_file)
     return dsid_dct
 
 
@@ -177,8 +187,6 @@ def make_tar_file(base_path=None, tar_name=None, exclude=None, include=None):
 
     if exclude is None:
         exclude = []
-
-    exclude += ["docs/", "ml/tutorials/"]
 
     if include is None:
         include = []
