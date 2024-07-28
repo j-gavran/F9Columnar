@@ -10,7 +10,8 @@ Currently, CentOS7 is still used for local testing. To setup the environment, ru
 
 ```shell
 f9centos7
-bash setup.sh
+setupATLAS
+lsetup "views LCG_104b x86_64-centos7-gcc11-opt"
 ```
 
 #### Virtual Environment
