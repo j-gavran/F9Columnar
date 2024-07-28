@@ -1,3 +1,4 @@
+import datetime
 import json
 import logging
 import os
@@ -155,6 +156,11 @@ def get_file_size(f, convert_to="gb"):
 
 def get_ms_time():
     return time.time_ns() // 1_000_000
+
+
+def get_ms_datetime():
+    ms_time = get_ms_time()
+    return datetime.datetime.fromtimestamp(int(ms_time) // 1000)
 
 
 def get_dsid_config(dsid_file):
