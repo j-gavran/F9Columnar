@@ -1,3 +1,4 @@
+import copy
 import logging
 from abc import abstractmethod
 from collections import OrderedDict
@@ -123,6 +124,8 @@ class Cut(Processor):
             logging.warning("Periods file not found. Run numbers will not be available.")
             self._periods = None
 
+        self.start_n, self.end_n = None, None
+
     def get_run_number(self, arrays):
         if self.is_data:
             branch_name = "runNumber"
@@ -158,6 +161,12 @@ class Cut(Processor):
             return years, run_number
         else:
             return years
+
+    def _run(self, arrays, **kwargs):
+        self.start_n = len(arrays)
+        self._results = copy.deepcopy(self.run(arrays, **kwargs))
+        self.end_n = len(self._results["arrays"])
+        return self
 
     @abstractmethod
     def run(self):

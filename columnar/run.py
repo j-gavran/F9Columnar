@@ -1,13 +1,129 @@
 import gc
 import logging
+import os
 
+import matplotlib.pyplot as plt
+import mplhep as hep
+import numpy as np
 from tqdm import tqdm
 
+from columnar.collections import Cut
+from columnar.utils.helpers import get_ms_datetime
 from columnar.utils.loggers import timeit
 
 
+class CutFlow:
+    def __init__(self):
+        self.cut_flow = {"mc": {}, "data": {}}
+
+        self.save_dir = f"logs/cut_flow/{get_ms_datetime()}"
+        os.makedirs(self.save_dir, exist_ok=True)
+
+    @staticmethod
+    def _mc_name(dataset):
+        name, dsid, year = dataset.name, dataset.dsid, dataset.year
+        return f"{name}{year}_{dsid}"
+
+    @staticmethod
+    def _data_name(dataset):
+        year = dataset.year
+        return f"data{year}"
+
+    @staticmethod
+    def _get_n(cut_processors):
+        processors_cut_dct = dict()
+
+        for processor_name, processor in cut_processors.items():
+            if isinstance(processor, Cut):
+                start_n, end_n = processor.start_n, processor.end_n
+                processors_cut_dct[processor_name] = [start_n, end_n]
+
+        return processors_cut_dct
+
+    def _add_to_cut_flow(self, name, dct_key, n_dct):
+        if name not in self.cut_flow[dct_key]:
+            n_counts = dict()
+            for processor_name in n_dct.keys():
+                n_counts[processor_name] = []
+
+            self.cut_flow[dct_key][name] = n_counts
+
+        for processor_name, cut_values_lst in n_dct.items():
+            self.cut_flow[dct_key][name][processor_name].append(cut_values_lst)
+
+        return self
+
+    def add(self, dataset, cut_processors, is_data=False):
+        n_dct = self._get_n(cut_processors)
+
+        if is_data:
+            name = self._data_name(dataset)
+        else:
+            name = self._mc_name(dataset)
+
+        if is_data:
+            self._add_to_cut_flow(name, "data", n_dct)
+        else:
+            self._add_to_cut_flow(name, "mc", n_dct)
+
+        return self
+
+    def plot(self, is_data=False, n_start=False):
+        if is_data:
+            flow_dct = self.cut_flow["data"]
+        else:
+            flow_dct = self.cut_flow["mc"]
+
+        for name, processor_dct in flow_dct.items():
+            processor_names = list(processor_dct.keys())
+
+            x_values, y_values = [], []
+            for i, cut_values in enumerate(processor_dct.values()):
+                cut_values = np.array(cut_values)
+
+                x_values.append(i)
+
+                if n_start:
+                    y_values.append(np.sum(cut_values[:, 0]))
+                else:
+                    y_values.append(np.sum(cut_values[:, 1]))
+
+            fig, ax = plt.subplots()
+            hep.atlas.label(loc=0, llabel="Work in Progress", rlabel="", ax=ax)
+
+            ax.bar(x_values, y_values)
+            ax.set_xticks(x_values)
+            ax.set_xticklabels(processor_names, rotation=90)
+            ax.set_ylabel(f"Cut flow for {name}")
+
+            ax.annotate(
+                f"Final cut: {y_values[-1]}",
+                (x_values[-1], y_values[-1]),
+                textcoords="offset points",
+                xytext=(0, 10),
+                ha="center",
+                fontsize=8,
+            )
+
+            fig.tight_layout()
+
+            i = 0
+            while os.path.exists(f"{self.save_dir}/{name}_{i}.pdf"):
+                i += 1
+
+            fig.savefig(f"{self.save_dir}/{name}_{i}.pdf")
+            plt.close(fig)
+
+
 class EventTensorLoop:
-    def __init__(self, mc_datasets=None, data_datasets=None, postprocessors_graph=None, fit_postprocessors=True):
+    def __init__(
+        self,
+        mc_datasets=None,
+        data_datasets=None,
+        postprocessors_graph=None,
+        fit_postprocessors=True,
+        cut_flow=False,
+    ):
         """Loop over MC and data datasets using root_dataloader and run postprocessors.
 
         Parameters
@@ -25,6 +141,12 @@ class EventTensorLoop:
         self.data_datasets = data_datasets
         self.postprocessors_graph = postprocessors_graph
         self.fit_postprocessors = fit_postprocessors
+
+        if cut_flow:
+            logging.info("[yellow]Cut flow enabled![/yellow]")
+            self.cut_flow = CutFlow()
+        else:
+            self.cut_flow = None
 
     @property
     def postprocessors(self):
@@ -64,6 +186,9 @@ class EventTensorLoop:
                         bar.update(n_events)
                         total += n_events
 
+                    if self.cut_flow:
+                        self.cut_flow.add(dataset, fitted_processors, is_data)
+
                     if self.fit_postprocessors:
                         for k in fitted_processors.keys():
                             fitted_processors[k] = None
@@ -74,6 +199,9 @@ class EventTensorLoop:
 
         bar.close()
         logging.info(f"Total number of events processed: {total}")
+
+        if self.cut_flow:
+            self.cut_flow.plot(is_data=is_data)
 
         if self.fit_postprocessors:
             return self
