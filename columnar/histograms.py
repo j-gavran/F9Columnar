@@ -2,6 +2,7 @@ import logging
 import pickle
 from abc import abstractmethod
 
+import awkward as ak
 import hist
 import matplotlib.pyplot as plt
 import mplhep as hep
@@ -48,10 +49,7 @@ class HistogramProcessor(Processor):
 
     def make_hist1d(self, hist_name, *args, binning_type="regular", storage_type=None):
         if storage_type is None and self.as_data is not None:
-            if self.as_data:
-                storage_type = "double"
-            else:
-                storage_type = "weight"
+            storage_type = "weight"  # need to add unity weights for data!
         elif storage_type is None and self.as_data is None:
             storage_type = "double"
         else:
@@ -168,7 +166,9 @@ class HistogramProcessor(Processor):
         if not self.is_data:
             weight = arrays[self.weights_field]
         else:
-            weight = None
+            weight = ak.ones_like(arrays[arrays.fields[-1]])
+            if len(weight) != 0:
+                weight = ak.firsts(weight)
 
         return pass_run, weight
 
