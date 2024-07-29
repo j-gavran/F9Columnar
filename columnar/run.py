@@ -8,12 +8,13 @@ import numpy as np
 from tqdm import tqdm
 
 from columnar.collections import Cut
-from columnar.utils.helpers import get_ms_datetime
+from columnar.utils.helpers import dump_json, get_ms_datetime
 from columnar.utils.loggers import timeit
 
 
 class CutFlow:
     def __init__(self):
+        """Logging class for cut flow of processors."""
         self.cut_flow = {"mc": {}, "data": {}}
 
         self.save_dir = f"logs/cut_flow/{get_ms_datetime()}"
@@ -70,9 +71,11 @@ class CutFlow:
 
     def plot(self, is_data=False, n_start=False):
         if is_data:
-            flow_dct = self.cut_flow["data"]
+            flow_dct, postfix = self.cut_flow["data"], "data"
         else:
-            flow_dct = self.cut_flow["mc"]
+            flow_dct, postfix = self.cut_flow["mc"], "mc"
+
+        dump_json(flow_dct, f"{self.save_dir}/cut_flow_{postfix}.json")
 
         for name, processor_dct in flow_dct.items():
             processor_names = list(processor_dct.keys())
@@ -95,6 +98,7 @@ class CutFlow:
             ax.set_xticks(x_values)
             ax.set_xticklabels(processor_names, rotation=90)
             ax.set_ylabel(f"Cut flow for {name}")
+            ax.set_yscale("log")
 
             ax.annotate(
                 f"Final cut: {y_values[-1]}",
@@ -104,6 +108,65 @@ class CutFlow:
                 ha="center",
                 fontsize=8,
             )
+
+            fig.tight_layout()
+
+            i = 0
+            while os.path.exists(f"{self.save_dir}/{name}_{i}.pdf"):
+                i += 1
+
+            fig.savefig(f"{self.save_dir}/{name}_{i}.pdf")
+            plt.close(fig)
+
+
+class TimeFlow(CutFlow):
+    def __init__(self):
+        super().__init__()
+        """Logging class for time execution (flow) of processors."""
+
+        self.save_dir = f"logs/time_flow/{get_ms_datetime()}"
+        os.makedirs(self.save_dir, exist_ok=True)
+
+    @staticmethod
+    def _get_n(cut_processors):
+        processors_cut_dct = dict()
+
+        for processor_name, processor in cut_processors.items():
+            delta_time = processor.delta_time
+            processors_cut_dct[processor_name] = delta_time
+
+        return processors_cut_dct
+
+    def plot(self, is_data=False):
+        if is_data:
+            flow_dct, postfix = self.cut_flow["data"], "data"
+        else:
+            flow_dct, postfix = self.cut_flow["mc"], "mc"
+
+        dump_json(flow_dct, f"{self.save_dir}/time_flow_{postfix}.json")
+
+        for name, processor_dct in flow_dct.items():
+            processor_names = list(processor_dct.keys())
+
+            x_values, y_values = [], []
+            for i, time_values in enumerate(processor_dct.values()):
+                time_values = np.array(time_values)
+
+                x_values.append(i)
+                y_values.append(np.sum(time_values))
+
+            fig, ax = plt.subplots()
+            hep.atlas.label(loc=0, llabel="Work in Progress", rlabel="", ax=ax)
+
+            sort_idx = np.argsort(y_values)[::-1]
+            y_values = np.array(y_values)[sort_idx]
+            processor_names = np.array(processor_names)[sort_idx]
+
+            ax.bar(x_values, y_values)
+            ax.set_xticks(x_values)
+            ax.set_xticklabels(processor_names, rotation=90)
+            ax.set_ylabel(f"Time flow for {name}")
+            ax.set_yscale("log")
 
             fig.tight_layout()
 
@@ -144,7 +207,7 @@ class EventTensorLoop:
 
         if cut_flow:
             logging.info("[yellow]Cut flow enabled![/yellow]")
-            self.cut_flow = CutFlow()
+            self.cut_flow, self.time_flow = CutFlow(), TimeFlow()
         else:
             self.cut_flow = None
 
@@ -188,6 +251,7 @@ class EventTensorLoop:
 
                     if self.cut_flow:
                         self.cut_flow.add(dataset, fitted_processors, is_data)
+                        self.time_flow.add(dataset, fitted_processors, is_data)
 
                     if self.fit_postprocessors:
                         for k in fitted_processors.keys():
@@ -201,7 +265,8 @@ class EventTensorLoop:
         logging.info(f"Total number of events processed: {total}")
 
         if self.cut_flow:
-            self.cut_flow.plot(is_data=is_data)
+            self.cut_flow.plot(is_data)
+            self.time_flow.plot(is_data)
 
         if self.fit_postprocessors:
             return self

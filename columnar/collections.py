@@ -1,5 +1,6 @@
 import copy
 import logging
+import time
 from abc import abstractmethod
 from collections import OrderedDict
 
@@ -163,9 +164,9 @@ class Cut(Processor):
             return years
 
     def _run(self, arrays, **kwargs):
-        self.start_n = len(arrays)
+        self.start_n, start_time = len(arrays), time.time()
         self._results = copy.deepcopy(self.run(arrays, **kwargs))
-        self.end_n = len(self._results["arrays"])
+        self.end_n, self.delta_time = len(self._results["arrays"]), time.time() - start_time
         return self
 
     @abstractmethod

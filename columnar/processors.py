@@ -1,6 +1,7 @@
 import copy
 import logging
 import os
+import time
 from abc import ABC, abstractmethod
 from functools import reduce
 
@@ -298,6 +299,7 @@ class Processor(ABC):
 
         self.worker_id = None
         self.previous_processors = None
+        self.delta_time = None
         self._results = None
 
     @abstractmethod
@@ -307,7 +309,9 @@ class Processor(ABC):
 
     def _run(self, *args, **kwargs):
         """Internal run method."""
+        start_time = time.time()
         self._results = copy.deepcopy(self.run(*args, **kwargs))
+        self.delta_time = time.time() - start_time
         return self
 
     @property
