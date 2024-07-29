@@ -65,7 +65,8 @@ class ArcBatchSubmitter:
             jobs = jobs[:n_jobs]
 
         for i, job in enumerate(jobs):
-            logging.info(f"Submitting job {i}/{len(jobs)}: {job}")
+            print(30 * "=")
+            print(f"Job {i}/{len(jobs)}")
 
             if self.cluster_lst is None:
                 os.system(f"act sub {job}")

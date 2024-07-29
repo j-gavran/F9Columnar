@@ -79,6 +79,10 @@ class ArcBatchHandler:
 
         self.run_name = run_name
         self.batch_dir = f"batch/{run_name}"
+
+        logging.info(f"Clearing batch directory: {self.batch_dir}.")
+        os.system(f"rm -rf {self.batch_dir}")
+
         os.makedirs(self.batch_dir, exist_ok=True)
 
         if input_files is None:
