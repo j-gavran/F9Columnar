@@ -411,3 +411,53 @@ class HistogramMergerPostprocessor(Postprocessor):
 
         logging.info(f"[green]Saved merged histograms to {self.save_path}![/green]")
         return self
+
+
+def merge_batch_histograms(merged_pickle, output_key, return_data=True):
+    """Merge output histograms from arc_merge.
+
+    Parameters
+    ----------
+    merged_pickle : str
+        Path to the merged pickle file.
+    output_key : str
+        Key of the output histograms (i.e. "el_histograms").
+    return_data : bool, optional
+        If True pop data key from merged and return it, by default True.
+
+    Returns
+    -------
+    dict or (dict, dict)
+        Merged (summed) histograms for each variable in each histogram name.
+    """
+
+    with open(merged_pickle, "rb") as f:
+        merged = pickle.load(f)
+
+    outputs = merged["outputs"]
+    hists = outputs[output_key]
+
+    merge_hist_dct = dict()
+    for el_hist in hists:
+        for hist_name, hist_dct in el_hist.items():
+            if len(hist_dct) == 0:
+                continue
+
+            if hist_name not in merge_hist_dct:
+                merge_hist_dct[hist_name] = dict()
+
+            for var_name, var_hist in hist_dct.items():
+                if var_name not in merge_hist_dct[hist_name]:
+                    merge_hist_dct[hist_name][var_name] = []
+
+                merge_hist_dct[hist_name][var_name].append(var_hist)
+
+    for hist_name, var_dct in merge_hist_dct.items():
+        for var_name, var_hist_lst in var_dct.items():
+            merge_hist_dct[hist_name][var_name] = sum(var_hist_lst)
+
+    if return_data:
+        data = merge_hist_dct.pop("data")
+        return merge_hist_dct, data
+    else:
+        return merge_hist_dct
