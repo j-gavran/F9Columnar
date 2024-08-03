@@ -71,7 +71,7 @@ def ak_leading(array):
 
 
 def ak_subleading(array):
-    return ak.fill_none(ak.sort(array, axis=1, ascending=False)[:, 1], 0.0)
+    return ak.fill_none(ak.firsts(ak.sort(array, axis=1, ascending=False)), 0.0)
 
 
 def ak_dr(eta, phi):
@@ -103,6 +103,9 @@ def ak_charges(array, charges_lst):
     ak.Array
         Mask for given charges.
     """
+    mask = count_event_objects(array) == len(charges_lst[0])
+    array = array[mask]
+
     all_charge_masks = []
     for charge_lst in charges_lst:
         masks = []
@@ -176,9 +179,6 @@ def _add_vectors(array):
 
 
 def ak_inv_mass(pt, eta, phi, m_value, return_zip=False):
-    if True in ak.num(pt) <= 1:
-        raise ValueError("At least one event has less than 2 particles.")
-
     v = vector.zip(
         {
             "pt": pt,

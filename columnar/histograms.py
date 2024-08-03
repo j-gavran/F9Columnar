@@ -438,8 +438,8 @@ def merge_batch_histograms(merged_pickle, output_key, return_data=True):
     hists = outputs[output_key]
 
     merge_hist_dct = dict()
-    for el_hist in hists:
-        for hist_name, hist_dct in el_hist.items():
+    for hs in hists:
+        for hist_name, hist_dct in hs.items():
             if len(hist_dct) == 0:
                 continue
 
