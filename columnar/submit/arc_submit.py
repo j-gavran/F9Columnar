@@ -1,10 +1,33 @@
+import argparse
 import glob
-import logging
 import os
+
+import pandas as pd
+
+CLUSTERS = [
+    "https://pikolit.ijs.si/batch",
+    "https://rebula.ijs.si/batch",
+    "https://arc01.vega.izum.si/cpu",
+    "https://arc02.vega.izum.si/cpu",
+    "https://arc01.vega.izum.si/largemem",
+    "https://arc02.vega.izum.si/largemem",
+    "https://hpc.arnes.si/all",
+    "https://nsc.ijs.si/gridlong",
+    # "https://maister1.hpc-rivr.um.si/long",
+    "https://situla.fis.unm.si/compute",
+]
 
 
 class ArcBatchSubmitter:
-    def __init__(self, jobs_dir, cluster_lst=None):
+    def __init__(
+        self,
+        jobs_dir,
+        cluster_lst=None,
+        retry_failed=False,
+        retry_stuck=False,
+        retry_empty=False,
+        retry_missing=False,
+    ):
         """Class for submitting batch jobs to ARC using aCT.
 
         Parameters
@@ -13,6 +36,14 @@ class ArcBatchSubmitter:
             Directory containing .xrsl files.
         cluster_lst : list, optional
             List of sites to use, by default None. If None will use arc-client/config.yaml.
+        retry_failed : bool, optional
+            Retry (resubmit xrsl) failed jobs (state and arcstate failed), by default False.
+        retry_stuck : bool, optional
+            Retry (resubmit xrsl) stuck jobs (state running and arcstate cancelled), by default False.
+        retry_empty : bool, optional
+            Retry (resubmit xrsl) empty jobs (missing output files), by default False.
+        retry_missing : bool, optional
+            Retry (resubmit xrsl) missing jobs (missing output files), by default False.
 
         Note
         ----
@@ -49,23 +80,129 @@ class ArcBatchSubmitter:
 
         """
         self.jobs_dir = jobs_dir
+        self.run_name = jobs_dir.split("/")[-1]
+
         self.cluster_lst = ",".join(cluster_lst) if cluster_lst is not None else None
+
+        self.retry_failed = retry_failed
+        self.retry_stuck = retry_stuck
+        self.retry_empty = retry_empty
+        self.retry_missing = retry_missing
 
     def _get_xrsl_files(self):
         return glob.glob(f"{self.jobs_dir}/*.xrsl")
 
-    def submit(self, n_jobs=None):
-        jobs = self._get_xrsl_files()
+    def _filter_jobs(self, jobs, xrsl_jobs=None):
+        if xrsl_jobs is None:
+            xrsl_jobs = self._get_xrsl_files()
 
+        filtered_jobs = []
+        for job in xrsl_jobs:
+            for filter_job in jobs:
+                if filter_job in job:
+                    filtered_jobs.append(job)
+
+        return filtered_jobs
+
+    def _get_failed_jobs(self):
+        os.system("act stat -a > arc_stat_retry.txt")
+        df = pd.read_csv("arc_stat_retry.txt", delimiter=r"\s+")
+
+        os.system("rm -f arc_stat_retry.txt")
+
+        failed_jobs = []
+
+        if self.retry_failed:
+            failed = df[(df["State"] == "Failed") & (df["arcstate"] == "failed")]
+            failed_jobs += list(failed["jobname"].values)
+
+        if self.retry_stuck:
+            stuck = df[
+                (df["State"] == "Running") & ((df["arcstate"] == "cancelled") | (df["arcstate"] == "cancelling"))
+            ]
+            failed_jobs += list(stuck["jobname"].values)
+
+        failed_jobs = self._filter_jobs(failed_jobs)
+
+        return failed_jobs
+
+    def _get_empty_jobs(self, return_dirs=False, xrsl_jobs=None):
+        out_dir = f"batch/{self.run_name}/out"
+
+        dirs = [f.path for f in os.scandir(out_dir) if f.is_dir()]
+
+        empty_jobs, empty_dirs = [], []
+        for d in dirs:
+            output_log = f"{d}/log/output"
+
+            with open(output_log, "r") as f:
+                log_lines = f.readlines()
+
+                for i, line in enumerate(log_lines):
+                    line = line.strip()[1:]
+                    if line[-1] == "/":
+                        log_lines[i] = line[:-1]
+                    else:
+                        log_lines[i] = line
+
+                log_lines = list(set(log_lines))
+
+            out_files = os.listdir(d)
+
+            if set(log_lines) != set(out_files):
+                for log_line in log_lines:
+                    if "_dataset.p" in log_line:
+                        empty_jobs.append("_".join(log_line[:-2].split("_")[:-1]))
+                        break
+
+                empty_dirs.append(d)
+                assert len(empty_dirs) == len(empty_jobs)
+
+        empty_jobs = self._filter_jobs(empty_jobs, xrsl_jobs)
+
+        if return_dirs:
+            return empty_jobs, empty_dirs
+        else:
+            return empty_jobs
+
+    def _get_missing_jobs(self):
+        out_dir = f"batch/{self.run_name}/out"
+
+        dirs = [f.path for f in os.scandir(out_dir) if f.is_dir()]
+
+        present_jobs = []
+        for d in dirs:
+            out_files = os.listdir(d)
+
+            out_file = None
+            for f in out_files:
+                if "_dataset.p" in f:
+                    out_file = "_".join(f[:-2].split("_")[:-1])
+                    present_jobs.append(out_file)
+                    break
+
+            if out_file is None:
+                print(f"No output file found in {d}!")
+
+        xrsl_jobs = set(self._get_xrsl_files())
+        present_jobs = set(self._filter_jobs(present_jobs, xrsl_jobs))
+
+        print(f"Present jobs: {len(present_jobs)}, all jobs: {len(xrsl_jobs)}")
+        missing_jobs = list(xrsl_jobs - present_jobs)
+
+        return missing_jobs
+
+    def _submit(self, n_jobs, jobs):
         if len(jobs) == 0:
-            logging.error("No jobs found!")
+            print("No jobs found!")
             return None
 
         if n_jobs is not None:
             jobs = jobs[:n_jobs]
 
-        for job in jobs:
-            logging.info(f"Submitting job: {job}")
+        for i, job in enumerate(jobs):
+            print(30 * "=")
+            print(f"Job {i}/{len(jobs)}")
 
             if self.cluster_lst is None:
                 os.system(f"act sub {job}")
@@ -73,3 +210,125 @@ class ArcBatchSubmitter:
                 os.system(f"act sub {job} --clusterlist {self.cluster_lst}")
 
         return self
+
+    def submit(self, n_jobs=None):
+        if any([self.retry_failed, self.retry_stuck, self.retry_empty, self.retry_missing]):
+            retry, jobs = True, []
+        else:
+            retry, jobs = False, self._get_xrsl_files()
+
+        if self.retry_failed or self.retry_stuck:
+            print("Retrying failed jobs...")
+            try:
+                failed_jobs = self._get_failed_jobs()
+            except Exception as e:
+                print(f"Failed to get failed jobs with exception: {e}")
+                failed_jobs = []
+
+            if len(failed_jobs) == 0:
+                print("No failed jobs found!")
+
+            jobs += failed_jobs
+
+        if self.retry_empty:
+            print("Retrying empty jobs...")
+            try:
+                empty_jobs, empty_dirs = self._get_empty_jobs(return_dirs=True)
+            except Exception as e:
+                print(f"Failed to get empty jobs with exception: {e}")
+                empty_jobs, empty_dirs = [], []
+
+            if len(empty_jobs) == 0:
+                print("No empty jobs found!")
+
+            if len(empty_dirs) != 0:
+                print("Removing empty directories...")
+
+            for empty_dir in empty_dirs:
+                os.system(f"rm -rf {empty_dir}")
+
+            jobs += empty_jobs
+
+        if self.retry_missing:
+            print("Retrying missing jobs...")
+            try:
+                missing_jobs = self._get_missing_jobs()
+            except Exception as e:
+                print(f"Failed to get missing jobs with exception: {e}")
+                missing_jobs = []
+
+            if len(missing_jobs) == 0:
+                print("No missing jobs found!")
+
+            jobs += missing_jobs
+
+        if retry and len(jobs) == 0:
+            print("No jobs to retry!")
+            return None
+
+        if retry:
+            print(f"Will retry the following {len(jobs)} jobs: {jobs}")
+
+        self._submit(n_jobs, jobs)
+
+        return self
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Submit batch jobs to ARC using aCT.")
+
+    parser.add_argument(
+        "--jobs_dir",
+        type=str,
+        help="Directory containing .xrsl files.",
+        default="batch/run_0",
+    )
+    parser.add_argument(
+        "--cluster_lst",
+        type=str,
+        nargs="*",
+        help="List of sites to use.",
+        default=CLUSTERS,
+    )
+    parser.add_argument(
+        "--retry_failed",
+        type=bool,
+        help="Retry failed jobs.",
+        default=False,
+    )
+    parser.add_argument(
+        "--retry_stuck",
+        type=bool,
+        help="Retry stuck jobs.",
+        default=False,
+    )
+    parser.add_argument(
+        "--retry_empty",
+        type=bool,
+        help="Retry empty jobs.",
+        default=False,
+    )
+    parser.add_argument(
+        "--retry_missing",
+        type=bool,
+        help="Retry missing jobs.",
+        default=False,
+    )
+    parser.add_argument(
+        "--n_jobs",
+        type=int,
+        help="Number of jobs to submit.",
+        default=None,
+    )
+
+    args = parser.parse_args()
+
+    batch_submitter = ArcBatchSubmitter(
+        args.jobs_dir,
+        args.cluster_lst,
+        args.retry_failed,
+        args.retry_stuck,
+        args.retry_empty,
+        args.retry_missing,
+    )
+    batch_submitter.submit(args.n_jobs)

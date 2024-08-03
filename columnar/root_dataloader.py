@@ -16,7 +16,7 @@ from tqdm import tqdm
 from uproot.exceptions import KeyInFileError
 
 from columnar.monitor import WorkerHeartbeat, WorkerLogger
-from columnar.utils.helpers import get_file_size, get_ms_time, list_replace
+from columnar.utils.helpers import get_file_size, get_ms_time
 
 
 class ROOTEventIterator:
@@ -349,7 +349,7 @@ class ROOTFileLoader:
 
 
 class ROOTLoaderGenerator:
-    def __init__(self, event_iterators_dct, worker_id, ravel=False, processors=None, heartbeats=None):
+    def __init__(self, event_iterators_dct, worker_id, processors=None, heartbeats=None):
         """Internal generator class for handling ROOT event iterators and batch processing.
 
         Parameters
@@ -358,19 +358,20 @@ class ROOTLoaderGenerator:
             Dictionary of enumerated ROOT event iterators.
         worker_id : int
             Worker ID provided by torch.
-        ravel : bool, optional
-            Whether to ravel the arrays awkward output (changes to ak.Record), by default False.
         processors : ProcessorsGraph object or list of __call__ objects, optional
             Processors graph to apply to each batch, by default None.
-        heartbeats : tuple
+        heartbeats : tuple or None
             Tuple of WorkerHeartbeat objects for iterator and processor logging.
         """
         self.event_iterators_dct = event_iterators_dct
         self.worker_id = worker_id
-        self.ravel = ravel
         self.processors = processors
 
-        self.iterator_heartbeat, self.processor_heartbeat = heartbeats
+        if heartbeats:
+            self._iterator_heartbeat, self._processor_heartbeat = self.heartbeats
+        else:
+            self.heartbeats = heartbeats
+            self._iterator_heartbeat, self._processor_heartbeat = None, None
 
         if self.processors is not None:
             if self.processors is list:
@@ -398,10 +399,11 @@ class ROOTLoaderGenerator:
 
             iter_out_lst.append(iter_out)
 
-            iter_size = len(iter_out[0])
-            self.iterator_heartbeat.write_heartbeat(
-                [iters, iter_size, iter_size / event_iterator_worker.num_entries_per_mb]
-            )
+            if self.heartbeats:
+                iter_size = len(iter_out[0])
+                self._iterator_heartbeat.write_heartbeat(
+                    [iters, iter_size, iter_size / event_iterator_worker.num_entries_per_mb]
+                )
             iters += 1
 
         return iter_out_lst
@@ -436,17 +438,6 @@ class ROOTLoaderGenerator:
 
         arrays = ak.concatenate(arrays_lst)
 
-        if self.ravel:
-            ravel_arrays = dict()
-
-            for f in arrays.fields:
-                if "." in f:  # handles sub-branches
-                    ravel_arrays[f] = ak.Array(list_replace(arrays[f].to_list()))
-                else:
-                    ravel_arrays[f] = ak.ravel(arrays[f])
-
-            arrays = ak.Record(ravel_arrays)
-
         return arrays, report_lst
 
     def _run_processors(self, event_iterator_worker, arrays, reports):
@@ -469,27 +460,32 @@ class ROOTLoaderGenerator:
         except KeyError:
             raise StopIteration
 
-        self.iterator_heartbeat.open()
+        if self.heartbeats:
+            self._iterator_heartbeat.open()
 
         iter_worker_results = self._exhaust_iterator(event_iterator_worker)
         arrays, reports = self._parse_iterator_results(event_iterator_worker, iter_worker_results)
 
-        self.iterator_heartbeat.close()
+        if self.heartbeats:
+            self._iterator_heartbeat.close()
 
-        self.processor_heartbeat.open()
-        processor_run_start = get_ms_time()
+            self.processor_heartbeat.open()
+            processor_run_start = get_ms_time()
 
         iter_out = self._run_processors(event_iterator_worker, arrays, reports)
 
-        self.processor_heartbeat.write_heartbeat([get_ms_time() - processor_run_start, len(arrays), len(reports)])
-        self.processor_heartbeat.close()
+        if self.heartbeats:
+            self._processor_heartbeat.write_heartbeat([get_ms_time() - processor_run_start, len(arrays), len(reports)])
+            self._processor_heartbeat.close()
 
         logging.debug(f"Yield from {self}.")
         return iter_out
 
 
 class ROOTIterableDataset(IterableDataset):
-    def __init__(self, event_iterators_dct, num_workers, run_name="", ravel=False, processors=None, worker_logger=None):
+    def __init__(
+        self, event_iterators_dct, num_workers, run_name="", processors=None, worker_logger=None, monitor=False
+    ):
         """Torch iterable style dataset for ROOT event iterators.
 
         Parameters
@@ -500,12 +496,12 @@ class ROOTIterableDataset(IterableDataset):
             Number of workers to use for loading event iterators.
         run_name : str, optional
             Name of the run, by default "".
-        ravel : bool, optional
-            Whether to ravel the arrays awkward output (changes to ak.Record), by default False.
         processors : ProcessorsGraph object or list of __call__ objects, optional
             Processors graph to apply to each batch, by default None.
         worker_logger : WorkerLogger object, optional
             Worker logger object for logging worker information, by default None.
+        monitor : bool, optional
+            Flag to enable monitoring, by default False. If True will turn on monitoring.
 
         References
         ----------
@@ -514,9 +510,9 @@ class ROOTIterableDataset(IterableDataset):
         """
         self.event_iterators_dct, self.num_workers = event_iterators_dct, num_workers
         self.run_name = run_name
-        self.ravel = ravel
         self.processors = processors
         self.worker_logger = worker_logger
+        self.monitor = monitor
 
         self.start_time = get_ms_time()
 
@@ -539,14 +535,16 @@ class ROOTIterableDataset(IterableDataset):
         worker_info = torch.utils.data.get_worker_info()
         worker_id = worker_info.id
 
-        heartbeats = self._init_heartbeats(worker_id)
+        if self.monitor:
+            heartbeats = self._init_heartbeats(worker_id)
+        else:
+            heartbeats = None
 
         if worker_info is None:
             logging.info("Using single-process loading!")
             return ROOTLoaderGenerator(
                 self.event_iterators_dct,
                 0,
-                ravel=self.ravel,
                 processors=self.processors,
                 heartbeats=heartbeats,
             )
@@ -558,13 +556,12 @@ class ROOTIterableDataset(IterableDataset):
 
         worker_dct = {i: v for i, v in enumerate(event_iterators_shard)}
 
-        if self.worker_logger is not None:
+        if self.monitor and self.worker_logger is not None:
             self.worker_logger(worker_dct, worker_id, self.start_time)
 
         return ROOTLoaderGenerator(
             worker_dct,
             worker_id,
-            ravel=self.ravel,
             processors=self.processors,
             heartbeats=heartbeats,
         )
@@ -580,9 +577,9 @@ def get_root_dataloader(
     filter_name=None,
     filter_branch=None,
     description_dct=None,
-    ravel=False,
     processors=None,
     run_name="root_dl",
+    monitor=False,
     num_workers=0,
     prefetch_factor=None,
     **kwargs,
@@ -617,6 +614,9 @@ def get_root_dataloader(
         for f in glob.glob(f"logs/{run_name}/*"):
             os.system(f"rm -rf {f}")
 
+    if monitor:
+        logging.info("[yellow]Monitoring enabled![/yellow]")
+
     root_file_loader = ROOTFileLoader(
         root_files=root_files,
         name=name,
@@ -637,9 +637,9 @@ def get_root_dataloader(
         event_iterators_dct,
         num_workers,
         run_name=run_name,
-        ravel=ravel,
         processors=processors,
         worker_logger=WorkerLogger(num_workers, run_name=run_name),
+        monitor=monitor,
     )
 
     root_dataloader = DataLoader(

@@ -1,5 +1,6 @@
 import awkward as ak
 import numpy as np
+import vector
 from numba import njit
 
 
@@ -61,12 +62,6 @@ def ak_abs(array):
     return abs(array)
 
 
-def ak_dr(eta, phi):
-    eta_flat, phi_flat = ak.flatten(eta), ak.flatten(phi)
-    eta_diff2, phi_diff2 = (eta_flat[0::2] - eta_flat[1::2]) ** 2, (phi_flat[0::2] - phi_flat[1::2]) ** 2
-    return (eta_diff2 + phi_diff2) ** 0.5
-
-
 def ak_sum(array):
     return ak.sum(array, axis=1)
 
@@ -76,7 +71,21 @@ def ak_leading(array):
 
 
 def ak_subleading(array):
-    return ak.fill_none(ak.sort(array, axis=1, ascending=False)[:, 1], 0.0)
+    return ak.fill_none(ak.firsts(ak.sort(array, axis=1, ascending=False)), 0.0)
+
+
+def ak_dr(eta, phi):
+    mask_eta, mask_phi = ak.num(eta) >= 2, ak.num(phi) >= 2
+    mask = mask_eta & mask_phi
+
+    eta, phi = eta[mask], phi[mask]
+
+    eta_leading, eta_subleading = ak_leading(eta), ak_subleading(eta)
+    phi_leading, phi_subleading = ak_leading(phi), ak_subleading(phi)
+
+    dR = ((eta_leading - eta_subleading) ** 2 + (phi_leading - phi_subleading) ** 2) ** 0.5
+
+    return dR
 
 
 def ak_charges(array, charges_lst):
@@ -94,6 +103,9 @@ def ak_charges(array, charges_lst):
     ak.Array
         Mask for given charges.
     """
+    mask = count_event_objects(array) == len(charges_lst[0])
+    array = array[mask]
+
     all_charge_masks = []
     for charge_lst in charges_lst:
         masks = []
@@ -112,3 +124,81 @@ def ak_charges(array, charges_lst):
         combined_charge_mask = combined_charge_mask | charge_mask
 
     return combined_charge_mask
+
+
+@njit
+def _get_unique(ak_arr_builder, ak_arr):
+    for sub_arr in ak_arr:
+        unique = np.unique(np.asarray(sub_arr))
+
+        ak_arr_builder.begin_list()
+        for u in unique:
+            ak_arr_builder.append(u)
+        ak_arr_builder.end_list()
+
+    return ak_arr_builder
+
+
+def ak_unique(ak_arr):
+    ak_arr = ak.fill_none(ak_arr, [])
+
+    builder = ak.ArrayBuilder()
+    _get_unique(builder, ak_arr)
+
+    array = builder.snapshot()
+    return array
+
+
+@njit
+def _add_vectors(array):
+    """This is a fix because ak.sum(v, axis=1).tau is not working as expected in vector==0.8.5 from LCG.
+
+    References
+    ----------
+    [1] - https://github.com/scikit-hep/awkward/issues/1375
+    [2] - https://github.com/scikit-hep/awkward/issues/824
+
+    """
+    output_pt = np.empty(len(array))
+    output_eta = np.empty(len(array))
+    output_phi = np.empty(len(array))
+    output_m = np.empty(len(array))
+
+    for index, single_list in enumerate(array):
+        sum_of_vectors = vector.obj(pt=0.0, eta=0.0, phi=0.0, m=0.0)
+
+        for input_vector in single_list:
+            sum_of_vectors = sum_of_vectors + input_vector
+
+        output_pt[index] = sum_of_vectors.pt
+        output_eta[index] = sum_of_vectors.eta
+        output_phi[index] = sum_of_vectors.phi
+        output_m[index] = sum_of_vectors.mass
+
+    return output_pt, output_eta, output_phi, output_m
+
+
+def ak_inv_mass(pt, eta, phi, m_value, return_zip=False):
+    v = vector.zip(
+        {
+            "pt": pt,
+            "eta": eta,
+            "phi": phi,
+            "m": ak.full_like(pt, m_value),
+        },
+    )
+
+    output_pt, output_eta, output_phi, output_m = _add_vectors(v)
+
+    if return_zip:
+        return ak.zip(
+            {
+                "pt": output_pt,
+                "eta": output_eta,
+                "phi": output_phi,
+                "m": output_m,
+            },
+            with_name="Momentum4D",
+        )
+    else:
+        return output_m

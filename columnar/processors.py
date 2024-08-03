@@ -1,6 +1,7 @@
 import copy
 import logging
 import os
+import time
 from abc import ABC, abstractmethod
 from functools import reduce
 
@@ -91,6 +92,8 @@ class ProcessorsGraph:
         self.graph = nx.DiGraph()
         self.topo_sorted = None
 
+        self._node_predecessors, self._node_successors, self._dependencies = None, None, None
+
     def __getitem__(self, name):
         return self.processors[name]
 
@@ -129,6 +132,10 @@ class ProcessorsGraph:
         self.topo_sorted = list(nx.topological_sort(self.graph))
 
         logging.debug(f"Topological sort: {self.topo_sorted}")
+
+        self._node_predecessors = {name: list(self.graph.predecessors(name)) for name in self.topo_sorted}
+        self._node_successors = {name: list(self.graph.successors(name)) for name in self.topo_sorted}
+        self._dependencies = {name: set(self._node_successors[name]) for name in self.topo_sorted}
 
         return self
 
@@ -208,10 +215,6 @@ class ProcessorsGraph:
         else:
             processors = self.processors
 
-        node_predecessors = {name: list(self.graph.predecessors(name)) for name in self.topo_sorted}
-        node_successors = {name: list(self.graph.successors(name)) for name in self.topo_sorted}
-        dependencies = {name: set(node_successors[name]) for name in self.topo_sorted}
-
         previous_nodes = set()
         for i, node in enumerate(self.topo_sorted):
             processor = processors[node]
@@ -224,7 +227,7 @@ class ProcessorsGraph:
             if i == 0:
                 processor._run(*args, **kwargs)
             else:
-                inputs = [processors[name]._results for name in node_predecessors[node]]
+                inputs = [processors[name]._results for name in self._node_predecessors[node]]
                 input_args = list(filter(None, inputs))
 
                 if len(input_args) == 0:
@@ -234,7 +237,7 @@ class ProcessorsGraph:
                     processor._run(**input_kwargs)
 
                 if self.prune_results:
-                    for prune_node, prune_node_dependencies in dependencies.items():
+                    for prune_node, prune_node_dependencies in self._dependencies.items():
                         if len(prune_node_dependencies) == 0 or processors[prune_node]._results is None:
                             continue
                         if prune_node_dependencies.issubset(previous_nodes):
@@ -296,6 +299,7 @@ class Processor(ABC):
 
         self.worker_id = None
         self.previous_processors = None
+        self.delta_time = None
         self._results = None
 
     @abstractmethod
@@ -305,7 +309,9 @@ class Processor(ABC):
 
     def _run(self, *args, **kwargs):
         """Internal run method."""
+        start_time = time.time()
         self._results = copy.deepcopy(self.run(*args, **kwargs))
+        self.delta_time = time.time() - start_time
         return self
 
     @property
