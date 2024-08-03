@@ -4,7 +4,7 @@ import os
 
 import pandas as pd
 
-CLUSETERS = [
+CLUSTERS = [
     "https://pikolit.ijs.si/batch",
     "https://rebula.ijs.si/batch",
     "https://arc01.vega.izum.si/cpu",
@@ -268,7 +268,6 @@ class ArcBatchSubmitter:
 
         if retry:
             print(f"Will retry the following {len(jobs)} jobs: {jobs}")
-            os.system("act clean -a")
 
         self._submit(n_jobs, jobs)
 
@@ -289,7 +288,7 @@ if __name__ == "__main__":
         type=str,
         nargs="*",
         help="List of sites to use.",
-        default=CLUSETERS,
+        default=CLUSTERS,
     )
     parser.add_argument(
         "--retry_failed",
