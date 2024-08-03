@@ -1,49 +1,64 @@
 import argparse
-import logging
 import os
 import re
 
-from columnar.utils.loggers import setup_logger
+from columnar.submit.arc_submit import ArcBatchSubmitter
 
 
-def arc_get(run_name):
-    os.system("act get -a")
+class ArcBatchGetter:
+    def __init__(self, jobs_dir, retry_empty=False):
+        self.jobs_dir = jobs_dir
 
-    dirs = [f.path[2:] for f in os.scandir(".") if f.is_dir()]
+        if retry_empty:
+            self.submitter = ArcBatchSubmitter(jobs_dir, retry_empty=retry_empty)
+        else:
+            self.submitter = None
 
-    output_dirs = []
-    for d in dirs:
-        match = re.search(r"^(?=.*[a-zA-Z])(?=.*\d)[a-zA-Z\d]+$", d)
-        if match:
-            output_dirs.append(d)
+    def get(self):
+        os.system("act get -a")
 
-    logging.info(f"Found {len(output_dirs)} output directories.")
+        dirs = [f.path[2:] for f in os.scandir(".") if f.is_dir()]
 
-    if len(output_dirs) == 0:
-        logging.warning("No output directories found! Exiting.")
-        return False
+        output_dirs = []
+        for d in dirs:
+            match = re.search(r"^(?=.*[a-zA-Z])(?=.*\d)[a-zA-Z\d]+$", d)
+            if match:
+                output_dirs.append(d)
 
-    os.makedirs(f"batch/{run_name}/out", exist_ok=True)
-    for d in output_dirs:
-        os.system(f"mv {d} batch/{run_name}/out/{d}")
+        print(f"Found {len(output_dirs)} output directories.")
 
-    logging.info(f"Moved output directories to batch/{run_name}/out.")
+        if len(output_dirs) == 0:
+            print("No output directories found!")
 
-    return True
+        os.makedirs(f"{self.jobs_dir}/out", exist_ok=True)
+        for d in output_dirs:
+            os.system(f"mv {d} {self.jobs_dir}/out/{d}")
+
+        if len(output_dirs) != 0:
+            print(f"Moved output directories to {self.jobs_dir}/out.")
+
+        if self.submitter:
+            self.submitter.submit()
+
+        return self
 
 
 if __name__ == "__main__":
-    setup_logger()
-
     parser = argparse.ArgumentParser(description="Batch getter.")
 
     parser.add_argument(
-        "-n",
-        "--run_name",
-        default="run_0",
+        "--jobs_dir",
         type=str,
-        help="Run name.",
+        help="Directory containing .xrsl files.",
+        default="batch/run_0",
+    )
+    parser.add_argument(
+        "--retry_empty",
+        type=bool,
+        help="Retry empty jobs.",
+        default=True,
     )
     args = parser.parse_args()
 
-    arc_get(args.run_name)
+    arc_getter = ArcBatchGetter(args.jobs_dir, args.retry_empty)
+    arc_getter.get()

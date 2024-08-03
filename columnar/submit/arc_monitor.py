@@ -6,13 +6,9 @@ import pandas as pd
 
 
 def read_arc_state():
-    os.system("act stat -a > arc_stat.txt")
-    os.system("mv arc_stat.txt logs/arc_stat.txt")
-
+    os.system("act stat -a > logs/arc_stat.txt")
     df = pd.read_csv("logs/arc_stat.txt", delimiter=r"\s+")
-
     os.system("rm -f logs/arc_stat.txt")
-
     return df
 
 

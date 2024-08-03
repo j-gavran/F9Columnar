@@ -1,10 +1,7 @@
 import argparse
 import glob
-import logging
 import os
 import pickle
-
-from columnar.utils.loggers import setup_logger
 
 
 def load_pickle(name):
@@ -19,57 +16,79 @@ def dump_pickle(name, data):
     return True
 
 
-def arc_merge(run_name, save=True):
-    out_dir = f"batch/{run_name}/out"
+class ArcMerger:
+    def __init__(self, jobs_dir, save=True):
+        self.jobs_dir = jobs_dir
+        self.save = save
 
-    dirs = [f.path for f in os.scandir(out_dir) if f.is_dir()]
+    def merge(self):
+        out_dir = f"{self.jobs_dir}/out"
 
-    output_pickles, dataset_pickles = [], []
-    for d in dirs:
-        p_files = glob.glob(f"{d}/*.p")
+        dirs = [f.path for f in os.scandir(out_dir) if f.is_dir()]
+        print(f"Found {len(dirs)} output directories.")
 
-        output_pickles.append([])
+        output_pickles, dataset_pickles = [], []
+        for d in dirs:
+            p_files = glob.glob(f"{d}/*.p")
 
-        for p_file in p_files:
-            if "_dataset" in p_file:
-                dataset_pickles.append(p_file)
+            output_pickles.append([])
+
+            for p_file in p_files:
+                if "_dataset" in p_file:
+                    dataset_pickles.append(p_file)
+                else:
+                    output_pickles[-1].append(p_file)
+
+            if len(output_pickles[-1]) == 0:
+                print(f"No output pickles found in {d}!")
+
+        assert len(output_pickles) == len(dataset_pickles), "Number of output and dataset pickles do not match!"
+        assert len(dirs) == len(output_pickles), "Number of directories and pickles do not match!"
+
+        merged_outputs, merged_datasets = dict(), dict()
+
+        already_present = set()
+        for output_pickles_lst, dataset_pickle in zip(output_pickles, dataset_pickles):
+
+            check_present = os.path.basename(dataset_pickle)
+            if check_present in already_present:
+                continue
             else:
-                output_pickles[-1].append(p_file)
+                already_present.add(check_present)
 
-    merged_outputs, merged_datasets = dict(), dict()
+            for f_name in output_pickles_lst:
+                key = os.path.basename(f_name)[:-2]
+                if key not in merged_outputs:
+                    merged_outputs[key] = []
 
-    for output_pickles_lst, dataset_pickle in zip(output_pickles, dataset_pickles):
-        for f_name in output_pickles_lst:
-            key = os.path.basename(f_name)[:-2]
-            if key not in merged_outputs:
-                merged_outputs[key] = []
-            merged_outputs[key].append(load_pickle(f_name))
+                merged_outputs[key].append(load_pickle(f_name))
 
-        key = os.path.basename(dataset_pickle)[:-2]
-        if key not in merged_datasets:
-            merged_datasets[key] = []
+            key = os.path.basename(dataset_pickle)[:-2]
+            if key not in merged_datasets:
+                merged_datasets[key] = []
 
-        merged_datasets[key].append(load_pickle(dataset_pickle))
+            merged_datasets[key].append(load_pickle(dataset_pickle))
 
-    if save:
-        logging.info(f"Saving merged outputs to {out_dir}/merged_outputs.p.")
-        dump_pickle(f"{out_dir}/merged_outputs.p", {"outputs": merged_outputs, "datasets": merged_datasets})
+        for k in merged_outputs.keys():
+            print(f"Found {len(merged_outputs[k])} outputs for {k}.")
 
-    return merged_outputs, merged_datasets
+        if self.save:
+            print(f"Saving merged outputs to {out_dir}/merged_outputs.p.")
+            dump_pickle(f"{out_dir}/merged_outputs.p", {"outputs": merged_outputs, "datasets": merged_datasets})
+
+        return merged_outputs, merged_datasets
 
 
 if __name__ == "__main__":
-    setup_logger()
-
     parser = argparse.ArgumentParser(description="Batch merger.")
 
     parser.add_argument(
-        "-n",
-        "--run_name",
-        default="run_0",
+        "--jobs_dir",
         type=str,
-        help="Run name.",
+        help="Directory containing .xrsl files.",
+        default="batch/run_0",
     )
     args = parser.parse_args()
 
-    arc_merge(args.run_name)
+    arc_merger = ArcMerger(args.jobs_dir)
+    arc_merger.merge()

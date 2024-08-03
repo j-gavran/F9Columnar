@@ -15,7 +15,7 @@ def job_template(
     job_name,
     cpu_time=30,
     wall_time=15,
-    memory=4096,
+    memory=12000,
 ):
     return f"""&
 (executable="{executable}")
@@ -79,9 +79,6 @@ class ArcBatchHandler:
 
         self.run_name = run_name
         self.batch_dir = f"batch/{run_name}"
-
-        logging.info(f"Clearing batch directory: {self.batch_dir}.")
-        os.system(f"rm -rf {self.batch_dir}")
 
         os.makedirs(self.batch_dir, exist_ok=True)
 
