@@ -35,7 +35,7 @@ pip install -r requirements.txt
 
 #### aCT
 
-For job submission, the aCT environment must be setup. The following commands will activate the environment and alias `arc_submit`, `arc_get`, `arc_merge` and `arc_monitor` python scripts:
+For job submission, the aCT environment must be setup. The following commands will activate the environment and alias `arc_submit`, `arc_get` and `arc_monitor` python scripts:
 
 ```shell
 source setup_act.sh
@@ -51,8 +51,6 @@ source setup_act.sh
 - `arc_get` - download done jobs
   - `--jobs_dir` (default: `batch/run_0`)
   - `--retry_empty` (default: `True`)
-- `arc_merge` - merge outputs
-  - `--jobs_dir` (default: `batch/run_0`)
 - `arc_monitor` - monitor jobs
 
 ## Getting started
@@ -174,4 +172,3 @@ for processed_graph in dataloader:
 #### ROOT DataLoader schema
 
 <img src="docs/images/root_dataloader.png" width="700">
-
