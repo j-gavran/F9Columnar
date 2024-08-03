@@ -10,8 +10,7 @@ Currently, CentOS7 is still used for local testing. To setup the environment, ru
 
 ```shell
 f9centos7
-setupATLAS
-lsetup "views LCG_104b x86_64-centos7-gcc11-opt"
+source setup.sh
 ```
 
 #### Virtual Environment
@@ -33,6 +32,28 @@ Install the dependencies with:
 ```shell
 pip install -r requirements.txt
 ```
+
+#### aCT
+
+For job submission, the aCT environment must be setup. The following commands will activate the environment and alias `arc_submit`, `arc_get`, `arc_merge` and `arc_monitor` python scripts:
+
+```shell
+source setup_act.sh
+```
+
+- `arc_submit` - submit jobs
+  - `--jobs_dir` (default: `batch/run_0`)
+  - `--cluster_lst` (default: everything in `config`)
+  - `--retry_failed` (default: `False`)
+  - `--retry_stuck` (default: `False`)
+  - `--retry_empty` (default: `False`)
+  - `--retry_missing` (default: `False`)
+- `arc_get` - download done jobs
+  - `--jobs_dir` (default: `batch/run_0`)
+  - `--retry_empty` (default: `True`)
+- `arc_merge` - merge outputs
+  - `--jobs_dir` (default: `batch/run_0`)
+- `arc_monitor` - monitor jobs
 
 ## Getting started
 
@@ -153,3 +174,4 @@ for processed_graph in dataloader:
 #### ROOT DataLoader schema
 
 <img src="docs/images/root_dataloader.png" width="700">
+
