@@ -4,16 +4,16 @@
 
 ##  Setup
 
-#### LCG
+### LCG
 
-Currently, CentOS7 is still used for local testing. To setup the environment, run the following commands:
+Currently, CentOS7 is still used for local testing. To setup the environment, run the following commands (LCG will be deprecated entirely in the future):
 
 ```shell
 f9centos7
 source setup.sh
 ```
 
-#### Virtual Environment
+### Virtual Environment
 
 Create a virtual environment:
 
@@ -33,7 +33,52 @@ Install the dependencies with:
 pip install -r requirements.txt
 ```
 
-#### aCT
+### aCT
+
+[ARC](https://doc.vega.izum.si/arc) Control Tower (aCT) is a system for submitting and managing payloads on ARC (and other) Computing Elements. It is used to submit jobs on sites in Slovenia.
+
+#### Configuration
+
+Common aCT config is provided in [`config/act-client/config.yaml`](config/act-client/config.yaml). To use it, copy the file to `~/.config/act-client/config.yaml`.
+
+#### Installation
+
+First get the python binary path from the environment you use using `which python`.
+
+Then **outside** the LCG environment make the virtual environment using this binary:
+
+```shell
+/cvmfs/sft.cern.ch/lcg/views/LCG_104b/x86_64-el9-gcc13-opt/bin/python3 -m venv act_venv
+```
+
+In the newly created environment install [aCT](https://github.com/ARCControlTower/aCT):
+
+```shell
+source act_venv/bin/activate
+pip install "git+https://github.com/ARCControlTower/aCT.git@test#subdirectory=src/act/client/aCT-client"
+```
+
+The command `act` is available in `PATH` as the virtual environment is activated.
+
+#### Voms proxy setup
+
+Note that it is recommended to be in `/atlas/si` group and make the proxy with it. Active it using (in a separate terminal):
+
+```shell
+setupATLAS
+lsetup emi
+voms-proxy-init --valid 96:0 --voms atlas:/atlas/si
+```
+
+To propagate the proxy to the system use 
+
+```shell
+act proxy
+```
+
+At this point you are ready to use aCT.
+
+#### Analysis specific setup
 
 For job submission, the aCT environment must be setup. The following commands will activate the environment and alias `arc_submit`, `arc_get` and `arc_monitor` python scripts:
 
@@ -52,6 +97,19 @@ source setup_act.sh
   - `--jobs_dir` (default: `batch/run_0`)
   - `--retry_empty` (default: `True`)
 - `arc_monitor` - monitor jobs
+
+#### General commands
+
+Most commands accept either job ID using `-i <ID>` or a full list is toggled using `-a` and can be filtered by job name using `-n <NAME>` (partial match is also available). Please consult the help for each command.
+
+The following commands are useful (see `act --help` for more):
+
+- `act stat` - list all jobs and their statuses
+- `act cat` - show job log (works also while job is running)
+- `act kill` - kill selected jobs
+- `act clean` - clean selected jobs, mainly used after killing
+- `act resub` - resubmit selected jobs if failed due to a glitch
+- `act get --noclean` - get the output of selected jobs without cleaning the job
 
 ## Getting started
 
