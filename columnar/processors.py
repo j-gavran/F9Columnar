@@ -97,14 +97,25 @@ class ProcessorsGraph:
     def __getitem__(self, name):
         return self.processors[name]
 
+    @property
+    def last_node(self):
+        return self.processors_edges[-1][1]
+
     def add(self, *processors):
         for processor in processors:
             if processor.name not in self.processors:
                 self.processors[f"{processor.name}{self.identifier}"] = processor
+                processor.name = f"{processor.name}{self.identifier}"
             else:
                 raise ValueError(f"Node with name {processor.name} already exists. Node names must be unique!")
 
         return self
+
+    def __add__(self, other):
+        if type(other) is list:
+            return self.add(*other)
+        else:
+            return self.add(other)
 
     def connect(self, processor_edges=None):
         if processor_edges is None:

@@ -6,6 +6,7 @@ import awkward as ak
 import hist
 import matplotlib.pyplot as plt
 import mplhep as hep
+import numpy as np
 
 from columnar.plotting import add_atlas_label, make_subplots_grid
 from columnar.processors import Postprocessor, Processor
@@ -166,9 +167,7 @@ class HistogramProcessor(Processor):
         if not self.is_data:
             weight = arrays[self.weights_field]
         else:
-            weight = ak.ones_like(arrays[arrays.fields[-1]])
-            if len(weight) != 0:
-                weight = ak.firsts(weight)
+            weight = ak.Array(np.ones(len(arrays), dtype=np.float32))
 
         return pass_run, weight
 

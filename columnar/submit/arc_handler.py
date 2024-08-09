@@ -13,9 +13,10 @@ def job_template(
     input_files,
     output_files,
     job_name,
-    cpu_time=30,
-    wall_time=15,
+    cpu_time=40,
+    wall_time=20,
     memory=12000,
+    count=2,
 ):
     return f"""&
 (executable="{executable}")
@@ -29,6 +30,7 @@ def job_template(
 (cpuTime="{cpu_time}")
 (wallTime="{wall_time}")
 (memory="{memory}")
+(count="{count}")
 (runtimeenvironment="ENV/SINGULARITY" "/cvmfs/atlas.cern.ch/repo/containers/fs/singularity/x86_64-almalinux9")"""
 
 
@@ -94,7 +96,11 @@ class ArcBatchHandler:
 
         self.executable = executable
 
-        self.input_files += ['("F9Columnar.tar.gz" "")', f'("{self.executable}" "")']
+        self.input_files += [
+            '("F9Columnar.tar" "")',
+            '("batch_venv.tar" "davs://dcache.sling.si:2880/atlas/jang/batch_venv.tar" "cache=invariant")',
+            f'("{self.executable}" "")',
+        ]
         self.output_files += self._get_output_files()
 
     def _get_output_files(self):
@@ -125,7 +131,7 @@ class ArcBatchHandler:
                 base_root_file = rucio_root_file.split("/")[-1]
 
                 root_files.append(base_root_file)
-                dataset_input_files.append(f'("{base_root_file}" "{rucio_root_file}")')
+                dataset_input_files.append(f'("{base_root_file}" "{rucio_root_file}" "cache=invariant")')
 
             if dataset.is_data:
                 input_files["data"].append(dataset_input_files)
@@ -148,10 +154,10 @@ class ArcBatchHandler:
             dataset.postprocessors = self.postprocessors
 
             if dataset.is_data:
-                name = f"data_{dataset.year}_{data_count}"
+                name = f"data{dataset.year}_{data_count}"
                 data_count += 1
             else:
-                name = f"mc_{dataset.dsid}_{dataset.name}_{mc_count}"
+                name = f"{dataset.campaign}_{dataset.dsid}_{dataset.name}_{mc_count}"
                 mc_count += 1
 
             self._dump(dataset, f"{self.batch_dir}/{name}_dataset.p")
@@ -175,7 +181,7 @@ class ArcBatchHandler:
 
             job_input_files = "".join(self.input_files) + mc_saved_dataset + "".join(mc_input_files)
             job_output_files = "".join(self.output_files) + f'("{mc_saved_dataset.split("/")[-1]}'
-            job_name = f"mc_{mc_dataset.dsid}_{mc_dataset.name}_{i}"
+            job_name = f"{mc_dataset.campaign}_{mc_dataset.dsid}_{mc_dataset.name}_{i}"
 
             job = job_template(self.executable, self.run_name, job_input_files, job_output_files, job_name)
 
@@ -186,7 +192,7 @@ class ArcBatchHandler:
 
             job_input_files = "".join(self.input_files) + data_saved_dataset + "".join(data_input_files)
             job_output_files = "".join(self.output_files) + f'("{data_saved_dataset.split("/")[-1]}'
-            job_name = f"data_{data_dataset.year}_{i}"
+            job_name = f"data{data_dataset.year}_{i}"
 
             job = job_template(self.executable, self.run_name, job_input_files, job_output_files, job_name)
 

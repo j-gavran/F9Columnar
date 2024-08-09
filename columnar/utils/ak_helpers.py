@@ -11,7 +11,7 @@ def _ak_num(arrays):
         return ak.num(arrays, axis=0)  # is already flat
 
 
-def count_event_objects(arrays):
+def ak_count_event_objects(arrays):
     counts = dict()
 
     if len(arrays.fields) == 0:
@@ -36,7 +36,7 @@ def ak_replace(array, replace_dct):
 
 
 @njit
-def make_mask_empty(array):
+def _make_mask_empty(array):
     mask = np.empty(len(array), np.bool_)
 
     for i, list_of_records in enumerate(array):
@@ -49,7 +49,7 @@ def make_mask_empty(array):
 
 
 def ak_fill_empty(array, fill_value=None):
-    mask = make_mask_empty(array)
+    mask = _make_mask_empty(array)
     array = array.mask[mask]
 
     if fill_value is not None:
@@ -67,14 +67,38 @@ def ak_sum(array):
 
 
 def ak_leading(array):
-    return ak.fill_none(ak.max(array, axis=1), 0.0)
+    return ak.fill_none(ak.max(array, axis=1), np.float32(np.nan))
+
+
+@njit
+def _get_subleading(sorted_array):
+    subleading_array = np.empty(len(sorted_array))
+
+    for i, sub_array in enumerate(sorted_array):
+        if len(sub_array) == 1:
+            subleading_array[i] = sub_array[0]
+        else:
+            subleading_array[i] = sub_array[1]
+
+    return subleading_array
 
 
 def ak_subleading(array):
-    return ak.fill_none(ak.firsts(ak.sort(array, axis=1, ascending=False)), 0.0)
+    assert not ak.any(ak.num(array) == 0), "Arrays should not be empty."
+
+    array = ak.sort(array, axis=1, ascending=False)
+
+    subleading_array = _get_subleading(array)
+    subleading_array = ak.Array(subleading_array)
+
+    subleading_array = ak.fill_none(subleading_array, np.float32(np.nan))
+
+    return subleading_array
 
 
 def ak_dr(eta, phi):
+    """Calculate delta R between leading and subleading objects in array."""
+
     mask_eta, mask_phi = ak.num(eta) >= 2, ak.num(phi) >= 2
     mask = mask_eta & mask_phi
 
@@ -86,44 +110,6 @@ def ak_dr(eta, phi):
     dR = ((eta_leading - eta_subleading) ** 2 + (phi_leading - phi_subleading) ** 2) ** 0.5
 
     return dR
-
-
-def ak_charges(array, charges_lst):
-    """Get mask for charges.
-
-    Parameters
-    ----------
-    array : ak.Array
-        Input jagged event array of charges. Inner arrays should have the same length.
-    charges_lst : list of lists
-        List of lists of charges to match. Example: [[1, 1], [-1, -1]].
-
-    Returns
-    -------
-    ak.Array
-        Mask for given charges.
-    """
-    mask = count_event_objects(array) == len(charges_lst[0])
-    array = array[mask]
-
-    all_charge_masks = []
-    for charge_lst in charges_lst:
-        masks = []
-        for i, charge in enumerate(charge_lst):
-            mask = array[:, i] == charge
-            masks.append(mask)
-
-        charge_mask = masks.pop(0)
-        for mask in masks:
-            charge_mask = charge_mask & mask
-
-        all_charge_masks.append(charge_mask)
-
-    combined_charge_mask = all_charge_masks.pop(0)
-    for charge_mask in all_charge_masks:
-        combined_charge_mask = combined_charge_mask | charge_mask
-
-    return combined_charge_mask
 
 
 @njit
@@ -149,35 +135,6 @@ def ak_unique(ak_arr):
     return array
 
 
-@njit
-def _add_vectors(array):
-    """This is a fix because ak.sum(v, axis=1).tau is not working as expected in vector==0.8.5 from LCG.
-
-    References
-    ----------
-    [1] - https://github.com/scikit-hep/awkward/issues/1375
-    [2] - https://github.com/scikit-hep/awkward/issues/824
-
-    """
-    output_pt = np.empty(len(array))
-    output_eta = np.empty(len(array))
-    output_phi = np.empty(len(array))
-    output_m = np.empty(len(array))
-
-    for index, single_list in enumerate(array):
-        sum_of_vectors = vector.obj(pt=0.0, eta=0.0, phi=0.0, m=0.0)
-
-        for input_vector in single_list:
-            sum_of_vectors = sum_of_vectors + input_vector
-
-        output_pt[index] = sum_of_vectors.pt
-        output_eta[index] = sum_of_vectors.eta
-        output_phi[index] = sum_of_vectors.phi
-        output_m[index] = sum_of_vectors.mass
-
-    return output_pt, output_eta, output_phi, output_m
-
-
 def ak_inv_mass(pt, eta, phi, m_value, return_zip=False):
     v = vector.zip(
         {
@@ -188,17 +145,30 @@ def ak_inv_mass(pt, eta, phi, m_value, return_zip=False):
         },
     )
 
-    output_pt, output_eta, output_phi, output_m = _add_vectors(v)
-
     if return_zip:
-        return ak.zip(
-            {
-                "pt": output_pt,
-                "eta": output_eta,
-                "phi": output_phi,
-                "m": output_m,
-            },
-            with_name="Momentum4D",
-        )
+        return ak.sum(v, axis=1)
     else:
-        return output_m
+        return ak.to_numpy(ak.sum(v, axis=1).mass)
+
+
+def ak_to_flat_jagged_arrays(arrays, flat_branches=None, is_flat_func=None):
+    if flat_branches is None:
+        flat_branches = []
+
+    if is_flat_func is None:
+        is_flat_func = lambda b: True if b in flat_branches else False
+
+    fields = arrays.fields
+    flat_fields = [field for field in fields if is_flat_func(field, flat_branches)]
+    jagged_fields = [field for field in fields if field not in flat_fields]
+
+    return arrays[flat_fields], arrays[jagged_fields]
+
+
+def ak_combine_flat_jagged_arrays(flat_arrays, jagged_arrays):
+    flat_arrays = {field: flat_arrays[field] for field in flat_arrays.fields}
+    jagged_arrays = {field: jagged_arrays[field] for field in jagged_arrays.fields}
+
+    arrays = ak.Array(flat_arrays | jagged_arrays)
+
+    return arrays
