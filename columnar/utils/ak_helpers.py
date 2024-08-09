@@ -135,35 +135,6 @@ def ak_unique(ak_arr):
     return array
 
 
-@njit
-def _add_vectors(array):
-    """This is a fix because ak.sum(v, axis=1).tau is not working as expected in vector==0.8.5 from LCG.
-
-    References
-    ----------
-    [1] - https://github.com/scikit-hep/awkward/issues/1375
-    [2] - https://github.com/scikit-hep/awkward/issues/824
-
-    """
-    output_pt = np.empty(len(array))
-    output_eta = np.empty(len(array))
-    output_phi = np.empty(len(array))
-    output_m = np.empty(len(array))
-
-    for index, single_list in enumerate(array):
-        sum_of_vectors = vector.obj(pt=0.0, eta=0.0, phi=0.0, m=0.0)
-
-        for input_vector in single_list:
-            sum_of_vectors = sum_of_vectors + input_vector
-
-        output_pt[index] = sum_of_vectors.pt
-        output_eta[index] = sum_of_vectors.eta
-        output_phi[index] = sum_of_vectors.phi
-        output_m[index] = sum_of_vectors.mass
-
-    return output_pt, output_eta, output_phi, output_m
-
-
 def ak_inv_mass(pt, eta, phi, m_value, return_zip=False):
     v = vector.zip(
         {
@@ -174,20 +145,10 @@ def ak_inv_mass(pt, eta, phi, m_value, return_zip=False):
         },
     )
 
-    output_pt, output_eta, output_phi, output_m = _add_vectors(v)
-
     if return_zip:
-        return ak.zip(
-            {
-                "pt": output_pt,
-                "eta": output_eta,
-                "phi": output_phi,
-                "m": output_m,
-            },
-            with_name="Momentum4D",
-        )
+        return ak.sum(v, axis=1)
     else:
-        return output_m
+        return ak.to_numpy(ak.sum(v, axis=1).mass)
 
 
 def ak_to_flat_jagged_arrays(arrays, flat_branches=None, is_flat_func=None):
