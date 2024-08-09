@@ -96,7 +96,11 @@ class ArcBatchHandler:
 
         self.executable = executable
 
-        self.input_files += ['("F9Columnar.tar.gz" "")', f'("{self.executable}" "")']
+        self.input_files += [
+            '("F9Columnar.tar" "")',
+            '("batch_venv.tar" "davs://dcache.sling.si:2880/atlas/jang/batch_venv.tar" "cache=invariant")',
+            f'("{self.executable}" "")',
+        ]
         self.output_files += self._get_output_files()
 
     def _get_output_files(self):
@@ -127,7 +131,7 @@ class ArcBatchHandler:
                 base_root_file = rucio_root_file.split("/")[-1]
 
                 root_files.append(base_root_file)
-                dataset_input_files.append(f'("{base_root_file}" "{rucio_root_file}")')
+                dataset_input_files.append(f'("{base_root_file}" "{rucio_root_file}" "cache=invariant")')
 
             if dataset.is_data:
                 input_files["data"].append(dataset_input_files)

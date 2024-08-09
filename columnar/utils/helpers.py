@@ -184,7 +184,7 @@ def make_tar_file(base_path=None, tar_name=None, exclude=None, include=None):
         base_path = os.path.basename(current_dir)
 
     if tar_name is None:
-        tar_name = f"{base_path}.tar.gz"
+        tar_name = f"{base_path}.tar"
 
     try:
         os.remove(tar_name)

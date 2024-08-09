@@ -4,15 +4,6 @@
 
 ##  Setup
 
-### LCG
-
-Currently, CentOS7 is still used for local testing. To setup the environment, run the following commands (LCG will be deprecated entirely in the future):
-
-```shell
-f9centos7
-source setup.sh
-```
-
 ### Virtual Environment
 
 Create a virtual environment:
@@ -33,19 +24,21 @@ Install the dependencies with:
 pip install -r requirements.txt
 ```
 
+This environment is duplicated on dCache and is used for batch processing.
+
 ### aCT
 
 [ARC](https://doc.vega.izum.si/arc) Control Tower (aCT) is a system for submitting and managing payloads on ARC (and other) Computing Elements. It is used to submit jobs on sites in Slovenia.
 
 #### Configuration
 
-Common aCT config is provided in [`config/act-client/config.yaml`](config/act-client/config.yaml). To use it, copy the file to `~/.config/act-client/config.yaml`.
+Common aCT config is provided in [`config/act-client/config.yaml`](columnar/submit/config/act-client/config.yaml). To use it, copy the file to `~/.config/act-client/config.yaml`.
 
 #### Installation
 
 First get the python binary path from the environment you use using `which python`.
 
-Then **outside** the LCG environment make the virtual environment using this binary:
+Make the virtual environment using this binary:
 
 ```shell
 /cvmfs/sft.cern.ch/lcg/views/LCG_104b/x86_64-el9-gcc13-opt/bin/python3 -m venv act_venv
@@ -111,7 +104,7 @@ The following commands are useful (see `act --help` for more):
 - `act resub` - resubmit selected jobs if failed due to a glitch
 - `act get --noclean` - get the output of selected jobs without cleaning the job
 
-## Getting started
+## Getting started example
 
 ### Basic example
 
@@ -227,6 +220,111 @@ for processed_graph in dataloader:
     # ... do something with the histograms and arrays
 ```
 
-#### ROOT DataLoader schema
+### Ntuple analysis example
+
+TODO
+
+### ROOT DataLoader schema
 
 <img src="docs/images/root_dataloader.png" width="700">
+
+## Development
+
+### Making a portable venv with conda
+
+Make sure you have [Miniconda](https://docs.anaconda.com/miniconda/) installed:
+
+```shell
+mkdir miniconda3
+wget https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -O miniconda3/miniconda.sh
+bash miniconda3/miniconda.sh -b -u -p miniconda3
+rm -rf miniconda3/miniconda.sh
+miniconda3/bin/conda init bash
+```
+
+`init` command will add some path variables to your `~/.bashrc` that you can delete when done.
+
+To test conda install use:
+
+```shell
+conda -V 
+```
+
+Next, make a virtual environment and install the required packages:
+
+```shell
+conda create -n batch_venv python=3.12.4
+source activate batch_venv
+pip install -r requirements.txt
+```
+
+In order to make this environment portable use [conda-pack](https://conda.github.io/conda-pack/):
+
+```shell
+conda install conda-pack
+conda pack
+source deactivate
+```
+
+On remote machine unpack the environment:
+
+```shell
+tar -xzf batch_venv.tar.gz
+source batch_venv/bin/activate
+conda-unpack
+```
+
+If there are problems with the `.gz` file, unpack it and tar it again without compression:
+
+```shell
+mkdir -p batch_venv
+tar -xzf batch_venv.tar.gz -C batch_ven
+tar -cvf batch_venv.tar batch_venv
+```
+
+### dCache
+
+Basic instructions can be found [here](https://doc.sling.si/en/navodila/podatki/). 
+
+To upload the above described venv to dCache use:
+
+```shell
+arccp batch_venv.tar davs://dcache.sling.si:2880/atlas/jang/
+```
+
+where you can make your own directory with `arcmkdir`.
+
+### lxplus venv setup
+
+Log into lxplus:
+```shell
+ssh <name>@lxplus.cern.ch
+```
+
+Since we want custom python packages and installing on `afs` is not recommended, we will use `eos`:
+```shell
+cd /eos/user/j/jgavrano
+```
+
+Source an LCG release to use as base:
+```shell
+setupATLAS
+lsetup "views LCG_105b x86_64-el9-gcc13-opt"
+```
+
+Setup `venv` and install required packages from `requirements`:
+```shell
+PYTHONUSERBASE=/eos/user/j/jgavrano/F9Columnar/ pip3 install --user --no-cache-dir -r requirements.txt
+```
+
+Test with libraries in `eos`:
+```shell
+PYTHONPATH=/eos/user/j/jgavrano/F9Columnar/lib/python3.9/site-packages/:$PYTHONPATH python3 <script_name>.py
+```
+
+Setup python with custom `venv`:
+```shell
+export PYTHONPATH=/eos/user/j/jgavrano/F9Columnar/lib/python3.9/site-packages/:$PYTHONPATH
+```
+
+To make it public go to cernbox website and share it with `atlas-current-physicists`.
