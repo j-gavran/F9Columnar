@@ -100,15 +100,6 @@ class CutFlow:
             ax.set_ylabel(f"Cut flow for {name}")
             ax.set_yscale("log")
 
-            ax.annotate(
-                f"Final cut: {y_values[-1]}",
-                (x_values[-1], y_values[-1]),
-                textcoords="offset points",
-                xytext=(0, 10),
-                ha="center",
-                fontsize=8,
-            )
-
             fig.tight_layout()
 
             i = 0
@@ -162,10 +153,10 @@ class TimeFlow(CutFlow):
             y_values = np.array(y_values)[sort_idx]
             processor_names = np.array(processor_names)[sort_idx]
 
-            ax.bar(x_values, y_values)
+            ax.bar(x_values, 1000 * y_values)
             ax.set_xticks(x_values)
             ax.set_xticklabels(processor_names, rotation=90)
-            ax.set_ylabel(f"Time flow for {name}")
+            ax.set_ylabel(f"Time flow for {name} [ms/cpu]", fontsize=8)
             ax.set_yscale("log")
 
             fig.tight_layout()
@@ -199,6 +190,8 @@ class EventTensorLoop:
             PostprocessorsGraph instance, by default None.
         fit_postprocessors : bool, optional
             Flag to fit postprocessors, by default True.
+        cut_flow : bool, optional
+            Flag to enable cut (and time) flow. This is for logging only, by default False.
         """
         self.mc_datasets = mc_datasets
         self.data_datasets = data_datasets
@@ -235,7 +228,12 @@ class EventTensorLoop:
         for dataset in tqdm(datasets, total=len(datasets), desc=desc_ds, leave=True):
             dataloader, num_entries = dataset.dataloader, dataset.num_entries
 
-            bar = tqdm(total=num_entries, desc=f"{desc_dl} for {dataset.name}", leave=False)
+            if is_data:
+                desc = f"{desc_dl} for {dataset.name}"
+            else:
+                desc = f"{desc_dl} for {dataset.name} with {dataset.dsid}"
+
+            bar = tqdm(total=num_entries, desc=desc, leave=False)
 
             if dataloader is not None:
                 for fitted_processors in dataloader:
@@ -273,7 +271,7 @@ class EventTensorLoop:
         else:
             return save_fitted_processors
 
-    @timeit(unit="min")
+    @timeit(unit="s")
     def run(self, mc_only=False, data_only=False):
         assert not (mc_only and data_only), "Cannot run both MC and data only!"
 

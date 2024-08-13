@@ -296,7 +296,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
     def __init__(
         self,
         *args,
-        path=None,
+        ntuple_path=None,
         processors=None,
         debug=None,
         use_single_files=False,
@@ -307,13 +307,17 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
         Parameters
         ----------
-        path : str, optional
+        ntuple_path : str, optional
             Path to the ntuples directory (if None check path in yaml config), by default None.
+        processors : ProcessorsGraph, optional
+            Processors graph for the dataloaders, by default None.
         debug : int or None, optional
             Debug flag, if True will take only 1 file from mc and data, by default None.
         use_single_files : bool, optional
             Use single ROOT file for each dataloader, by default False. If False will use all root files coresponding to
             a DSID in a dataloader. This is used when submitting jobs in batches.
+        max_root_files : int or None, optional
+            Maximum number of root files in a dataloader, by default None.
 
         Note
         ----
@@ -323,11 +327,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
         super().__init__(*args, **kwargs)
         assert not (use_single_files and max_root_files), "Cannot use both single files and max root files!"
 
-        if path is None:
-            assert "path" in self.sample_config.keys(), "Path not found in sample config!"
-            self.path = self.sample_config["path"]
-        else:
-            self.path = path
+        self.ntuple_path = ntuple_path
 
         self.processors = processors
         self.debug = debug
