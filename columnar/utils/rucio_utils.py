@@ -1,20 +1,17 @@
 import json
-import logging
 import os
-
-from tqdm import tqdm
 
 DATASET_PATH = "columnar/submit/config"
 
 
 def make_datasets_rse(dataset_path=DATASET_PATH):
     if not os.path.exists(f"{dataset_path}/datasets_rse.txt"):
-        logging.info("Making datasets_rse.txt...")
+        print("Making datasets_rse.txt...")
 
         os.system("rucio list-datasets-rse SIGNET_LOCALGROUPDISK > datasets_rse.txt")
         os.system(f"mv datasets_rse.txt {dataset_path}/datasets_rse.txt")
     else:
-        logging.info("datasets_rse.txt already exists!")
+        print("datasets_rse.txt already exists!")
 
     return True
 
@@ -34,7 +31,7 @@ def get_rucio_datasets(match_str, dataset_path=DATASET_PATH):
 def get_rucio_files(datasets, dataset_path=DATASET_PATH):
     dataset_files = dict()
 
-    for dataset in tqdm(datasets):
+    for i, dataset in enumerate(datasets):
         os.system(f"rucio list-files {dataset} --csv > files.txt")
 
         dataset_files[dataset] = []
@@ -42,6 +39,9 @@ def get_rucio_files(datasets, dataset_path=DATASET_PATH):
         with open("files.txt") as f:
             for line in f:
                 dataset_files[dataset].append(line.split(",")[0])
+
+        if i % 10 == 0:
+            print(f"Processed {i / len(datasets) * 100:.2f}%")
 
     os.system("rm files.txt")
 
@@ -57,6 +57,7 @@ def local_download(match_str, download_path, dataset_path=DATASET_PATH, hist_onl
     if dataset_dirs is None:
         dataset_dirs = get_rucio_datasets(match_str, dataset_path)
 
+    current_dir = os.getcwd()
     os.chdir(download_path)
 
     n_dirs = len(dataset_dirs)
@@ -64,10 +65,10 @@ def local_download(match_str, download_path, dataset_path=DATASET_PATH, hist_onl
         if hist_only and "_hist" not in d:
             continue
 
-        logging.info(f"\nDownloading {i}/{n_dirs}: {d}\n")
+        print(f"\nDownloading {i}/{n_dirs}: {d}\n")
         os.system(f"rucio download {d}")
 
-    logging.info("\nDONE")
+    os.chdir(current_dir)
 
 
 def validate_local_download(match_str, download_path, dataset_path=DATASET_PATH, hist_only=False):
@@ -80,10 +81,8 @@ def validate_local_download(match_str, download_path, dataset_path=DATASET_PATH,
     downloaded_dirs = [name for name in os.listdir(".") if os.path.isdir(os.path.join("", name))]
 
     if len(dataset_dirs) == 0:
-        logging.info("No datasets found!")
+        print("No datasets found!")
         return None
-    else:
-        logging.info(f"Downloaded: {len(downloaded_dirs)/len(dataset_dirs) * 100:.5f} %")
 
     missing, missing_idx = [], []
     for i, d in enumerate(dataset_dirs_split):
@@ -93,9 +92,9 @@ def validate_local_download(match_str, download_path, dataset_path=DATASET_PATH,
 
             missing.append(dataset_dirs[i])
             missing_idx.append(i)
-            logging.warning(f"Missing: {d}")
+            print(f"Missing: {d}")
 
-    logging.info(f"Missing {len(missing)} datasets")
+    print(f"Missing {len(missing)} datasets")
 
     missing_dirs = []
     for i in missing_idx:

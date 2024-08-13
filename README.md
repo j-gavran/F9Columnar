@@ -89,6 +89,7 @@ source setup_act.sh
 - `arc_get` - download done jobs
   - `--jobs_dir` (default: `batch/run_0`)
   - `--retry_empty` (default: `True`)
+  - `--include_finishing` (default: `False`)
 - `arc_monitor` - monitor jobs
 
 #### General commands
@@ -263,7 +264,7 @@ In order to make this environment portable use [conda-pack](https://conda.github
 ```shell
 conda install conda-pack
 conda pack
-source deactivate
+conda deactivate
 ```
 
 On remote machine unpack the environment:
@@ -278,7 +279,7 @@ If there are problems with the `.gz` file, unpack it and tar it again without co
 
 ```shell
 mkdir -p batch_venv
-tar -xzf batch_venv.tar.gz -C batch_ven
+tar -xzf batch_venv.tar.gz -C batch_venv
 tar -cvf batch_venv.tar batch_venv
 ```
 

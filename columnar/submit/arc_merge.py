@@ -40,7 +40,8 @@ class ArcMerger:
                     output_pickles[-1].append(p_file)
 
             if len(output_pickles[-1]) == 0:
-                print(f"No output pickles found in {d}!")
+                print(f"No output pickles found in {d}. Will remove directory!")
+                os.system(f"rm -r {d}")
 
         assert len(output_pickles) == len(dataset_pickles), "Number of output and dataset pickles do not match!"
         assert len(dirs) == len(output_pickles), "Number of directories and pickles do not match!"

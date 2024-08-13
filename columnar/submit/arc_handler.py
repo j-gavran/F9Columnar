@@ -13,10 +13,10 @@ def job_template(
     input_files,
     output_files,
     job_name,
-    cpu_time=40,
-    wall_time=20,
-    memory=12000,
-    count=2,
+    cpu_time=15,
+    wall_time=15,
+    memory=4096,
+    count=1,
 ):
     return f"""&
 (executable="{executable}")
@@ -204,6 +204,9 @@ class ArcBatchHandler:
     def make_code_tar(exclude, include):
         logging.info("Making code tar file.")
         make_tar_file(exclude=exclude, include=include)
+
+        logging.info("Copying tar file to dCache.")
+        os.system("arccp -f F9Columnar.tar davs://dcache.sling.si:2880/atlas/jang/")
 
     def prepare(self, exclude=None, include=None):
         logging.info("[green]Preparing batch submission![/green]")
