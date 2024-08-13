@@ -67,7 +67,8 @@ def ak_sum(array):
 
 
 def ak_leading(array):
-    return ak.fill_none(ak.max(array, axis=1), np.float32(np.nan))
+    idx = ak.argsort(abs(array), axis=1, ascending=False)
+    return ak.fill_none(ak.firsts(array[idx]), np.float32(np.nan))
 
 
 @njit
@@ -86,9 +87,9 @@ def _get_subleading(sorted_array):
 def ak_subleading(array):
     assert not ak.any(ak.num(array) == 0), "Arrays should not be empty."
 
-    array = ak.sort(array, axis=1, ascending=False)
+    idx = ak.argsort(abs(array), axis=1, ascending=False)
 
-    subleading_array = _get_subleading(array)
+    subleading_array = _get_subleading(array[idx])
     subleading_array = ak.Array(subleading_array)
 
     subleading_array = ak.fill_none(subleading_array, np.float32(np.nan))
