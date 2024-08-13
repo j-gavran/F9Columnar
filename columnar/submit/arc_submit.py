@@ -5,16 +5,16 @@ import os
 import pandas as pd
 
 CLUSTERS = [
-    "https://pikolit.ijs.si/batch",
+    # "https://pikolit.ijs.si/batch",
     "https://rebula.ijs.si/batch",
     "https://arc01.vega.izum.si/cpu",
     "https://arc02.vega.izum.si/cpu",
-    "https://arc01.vega.izum.si/largemem",
-    "https://arc02.vega.izum.si/largemem",
+    # "https://arc01.vega.izum.si/largemem",
+    # "https://arc02.vega.izum.si/largemem",
     "https://hpc.arnes.si/all",
     "https://nsc.ijs.si/gridlong",
     # "https://maister1.hpc-rivr.um.si/long",
-    "https://situla.fis.unm.si/compute",
+    # "https://situla.fis.unm.si/compute",
 ]
 
 
@@ -22,7 +22,7 @@ class ArcBatchSubmitter:
     def __init__(
         self,
         jobs_dir,
-        cluster_lst=None,
+        cluster_lst=CLUSTERS,
         retry_failed=False,
         retry_stuck=False,
         retry_empty=False,
@@ -292,25 +292,25 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--retry_failed",
-        type=bool,
+        type=lambda x: str(x).lower() == "true",
         help="Retry failed jobs.",
         default=False,
     )
     parser.add_argument(
         "--retry_stuck",
-        type=bool,
+        type=lambda x: str(x).lower() == "true",
         help="Retry stuck jobs.",
         default=False,
     )
     parser.add_argument(
         "--retry_empty",
-        type=bool,
+        type=lambda x: str(x).lower() == "true",
         help="Retry empty jobs.",
         default=False,
     )
     parser.add_argument(
         "--retry_missing",
-        type=bool,
+        type=lambda x: str(x).lower() == "true",
         help="Retry missing jobs.",
         default=False,
     )
