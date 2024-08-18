@@ -5,5 +5,12 @@ clusters:
     - https://rebula.ijs.si/batch
     - https://arc01.vega.izum.si/cpu
     - https://arc02.vega.izum.si/cpu
+    - https://arc01.vega.izum.si/largemem
+    - https://arc02.vega.izum.si/largemem
     - https://hpc.arnes.si/all
+    - https://nsc.ijs.si/gridlong
+    - https://maister1.hpc-rivr.um.si/long
+    - https://situla.fis.unm.si/compute
+  use:
+    - https://rebula.ijs.si/batch
     - https://nsc.ijs.si/gridlong

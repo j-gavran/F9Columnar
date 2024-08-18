@@ -21,16 +21,6 @@ class CutFlow:
         os.makedirs(self.save_dir, exist_ok=True)
 
     @staticmethod
-    def _mc_name(dataset):
-        name, dsid, year = dataset.name, dataset.dsid, dataset.year
-        return f"{name}{year}_{dsid}"
-
-    @staticmethod
-    def _data_name(dataset):
-        year = dataset.year
-        return f"data{year}"
-
-    @staticmethod
     def _get_n(cut_processors):
         processors_cut_dct = dict()
 
@@ -54,18 +44,13 @@ class CutFlow:
 
         return self
 
-    def add(self, dataset, cut_processors, is_data=False):
+    def add(self, cut_processors, is_data=False):
         n_dct = self._get_n(cut_processors)
 
         if is_data:
-            name = self._data_name(dataset)
+            self._add_to_cut_flow("Data", "data", n_dct)
         else:
-            name = self._mc_name(dataset)
-
-        if is_data:
-            self._add_to_cut_flow(name, "data", n_dct)
-        else:
-            self._add_to_cut_flow(name, "mc", n_dct)
+            self._add_to_cut_flow("MC", "mc", n_dct)
 
         return self
 
@@ -248,8 +233,8 @@ class EventTensorLoop:
                         total += n_events
 
                     if self.cut_flow:
-                        self.cut_flow.add(dataset, fitted_processors, is_data)
-                        self.time_flow.add(dataset, fitted_processors, is_data)
+                        self.cut_flow.add(fitted_processors, is_data)
+                        self.time_flow.add(fitted_processors, is_data)
 
                     if self.fit_postprocessors:
                         for k in fitted_processors.keys():

@@ -1,4 +1,5 @@
 import datetime
+import itertools
 import json
 import logging
 import os
@@ -8,23 +9,23 @@ import tarfile
 import time
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import requests
+import uproot
 import yaml
 from tqdm import tqdm
 
 
-def pickle_save(path, name, obj):
-    with open(path + name, "wb") as f:
-        pickle.dump(obj, f)
-    return obj
+def load_pickle(name):
+    with open(name, "rb") as f:
+        data = pickle.load(f)
+    return data
 
 
-def pickle_load(path, name):
-    with open(path + name, "rb") as f:
-        obj = pickle.load(f)
-    return obj
+def dump_pickle(name, data):
+    with open(name, "wb") as f:
+        pickle.dump(data, f)
+    return True
 
 
 def load_json(path):
@@ -38,7 +39,7 @@ def dump_json(dct, path, indent=2):
         json.dump(dct, f, indent=indent)
 
 
-def read_yaml(file_path):
+def load_yaml(file_path):
     with open(file_path, "r") as f:
         try:
             dct = yaml.safe_load(f)
@@ -49,31 +50,26 @@ def read_yaml(file_path):
     return dct
 
 
-def list_replace(lst, replace_value=np.nan):
-    new_lst = []
-
-    for el in lst:
-        if len(el) == 0:
-            new_lst.append(replace_value)
-        else:
-            new_lst += el
-
-    return new_lst
+def get_ms_time():
+    return time.time_ns() // 1_000_000
 
 
-def iqr_remove_outliers(data, q1_set=25, q3_set=75):
-    """https://en.wikipedia.org/wiki/Interquartile_range"""
-    q1 = np.percentile(data, q1_set)
-    q3 = np.percentile(data, q3_set)
-    iqr = q3 - q1
-    lower_bound = q1 - 1.5 * iqr
-    upper_bound = q3 + 1.5 * iqr
-    return data[(data >= lower_bound) & (data <= upper_bound)]
+def get_ms_datetime():
+    ms_time = get_ms_time()
+    return datetime.datetime.fromtimestamp(int(ms_time) // 1000)
 
 
-def filter_array(arr):
-    invalid_mask = np.logical_or(np.isnan(arr), np.isinf(arr))
-    return arr[~invalid_mask]
+def get_file_size(f, convert_to="gb"):
+    byte_size = os.path.getsize(f)
+
+    if convert_to.lower() == "gb":
+        return byte_size / 1024 / 1024 / 1024
+    elif convert_to.lower() == "mb":
+        return byte_size / 1024 / 1024
+    elif convert_to.lower() == "kb":
+        return byte_size / 1024
+    else:
+        return byte_size
 
 
 def set_df_print(max_rows=None, max_cols=None, width=None, max_colwidth=None):
@@ -81,6 +77,32 @@ def set_df_print(max_rows=None, max_cols=None, width=None, max_colwidth=None):
     pd.set_option("display.max_columns", max_cols)
     pd.set_option("display.width", width)
     pd.set_option("max_colwidth", max_colwidth)
+
+
+def flatten_list(lst):
+    return list(itertools.chain(*lst))
+
+
+def load_luminosity(path):
+    lumi_dct = load_json(path)
+
+    lumi = {int(k): float(v) for k, v in lumi_dct["lumi"].items()}
+    lumi_scale = {int(k): float(v) for k, v in lumi_dct["lumi_scale"].items()}
+
+    return {"lumi": lumi, "lumi_scale": lumi_scale}
+
+
+def open_root_file(file_path, branches=None, to_arrays=True, key="physics"):
+    if branches is not None:
+        assert type(branches) is list
+
+    with uproot.open(file_path) as f:
+        f_data = f[key]
+
+    if to_arrays:
+        return f_data.arrays(branches if branches else f_data.keys())
+    else:
+        return f_data
 
 
 def url_download(url, data_dir, fname=None, chunk_size=1024):
@@ -130,51 +152,6 @@ def url_download(url, data_dir, fname=None, chunk_size=1024):
         logging.info(f"Already downloaded {fname}!")
 
     return fname
-
-
-def load_dataset_variables(file_dir):
-    json_path = file_dir + "/variables.json"
-
-    with open(json_path, "r") as j:
-        contents = json.loads(j.read())
-
-    return contents
-
-
-def get_file_size(f, convert_to="gb"):
-    byte_size = os.path.getsize(f)
-
-    if convert_to.lower() == "gb":
-        return byte_size / 1024 / 1024 / 1024
-    elif convert_to.lower() == "mb":
-        return byte_size / 1024 / 1024
-    elif convert_to.lower() == "kb":
-        return byte_size / 1024
-    else:
-        return byte_size
-
-
-def get_ms_time():
-    return time.time_ns() // 1_000_000
-
-
-def get_ms_datetime():
-    ms_time = get_ms_time()
-    return datetime.datetime.fromtimestamp(int(ms_time) // 1000)
-
-
-def get_dsid_config(dsid_file):
-    dsid_dct = read_yaml(dsid_file)
-    return dsid_dct
-
-
-def load_luminosity(path):
-    lumi_dct = load_json(path)
-
-    lumi = {int(k): float(v) for k, v in lumi_dct["lumi"].items()}
-    lumi_scale = {int(k): float(v) for k, v in lumi_dct["lumi_scale"].items()}
-
-    return {"lumi": lumi, "lumi_scale": lumi_scale}
 
 
 def make_tar_file(base_path=None, tar_name=None, exclude=None, include=None):

@@ -5,6 +5,7 @@ import pickle
 
 from columnar.run import EventTensorLoop
 from columnar.utils.helpers import make_tar_file
+from columnar.utils.rucio_utils import make_rucio_url
 
 
 def job_template(
@@ -34,7 +35,7 @@ def job_template(
 (runtimeenvironment="ENV/SINGULARITY" "/cvmfs/atlas.cern.ch/repo/containers/fs/singularity/x86_64-almalinux9")"""
 
 
-class ArcBatchHandler:
+class ActBatchHandler:
     def __init__(
         self,
         dataset_builder,
@@ -97,7 +98,7 @@ class ArcBatchHandler:
         self.executable = executable
 
         self.input_files += [
-            '("F9Columnar.tar" "")',
+            '("F9Columnar.tar" "davs://dcache.sling.si:2880/atlas/jang/F9Columnar.tar" "cache=no")',
             '("batch_venv.tar" "davs://dcache.sling.si:2880/atlas/jang/batch_venv.tar" "cache=invariant")',
             f'("{self.executable}" "")',
         ]
@@ -127,11 +128,12 @@ class ArcBatchHandler:
 
         for dataset in datasets:
             root_files, dataset_input_files = [], []
-            for rucio_root_file in dataset.root_files:
-                base_root_file = rucio_root_file.split("/")[-1]
+            for root_file in dataset.root_files:
+                user = root_file.split(".")[1]
+                rucio_root_file = make_rucio_url(user, root_file)
 
-                root_files.append(base_root_file)
-                dataset_input_files.append(f'("{base_root_file}" "{rucio_root_file}" "cache=invariant")')
+                root_files.append(root_file)
+                dataset_input_files.append(f'("{root_file}" "{rucio_root_file}" "cache=invariant")')
 
             if dataset.is_data:
                 input_files["data"].append(dataset_input_files)
@@ -154,10 +156,18 @@ class ArcBatchHandler:
             dataset.postprocessors = self.postprocessors
 
             if dataset.is_data:
-                name = f"data{dataset.year}_{data_count}"
+                try:
+                    name = f"data{dataset.year}_{data_count}"
+                except AttributeError:
+                    name = f"data_{data_count}"
+
                 data_count += 1
             else:
-                name = f"{dataset.campaign}_{dataset.dsid}_{dataset.name}_{mc_count}"
+                try:
+                    name = f"{dataset.campaign}_{dataset.dsid}_{dataset.name}_{mc_count}"
+                except AttributeError:
+                    name = f"mc16_{mc_count}"
+
                 mc_count += 1
 
             self._dump(dataset, f"{self.batch_dir}/{name}_dataset.p")
@@ -181,7 +191,11 @@ class ArcBatchHandler:
 
             job_input_files = "".join(self.input_files) + mc_saved_dataset + "".join(mc_input_files)
             job_output_files = "".join(self.output_files) + f'("{mc_saved_dataset.split("/")[-1]}'
-            job_name = f"{mc_dataset.campaign}_{mc_dataset.dsid}_{mc_dataset.name}_{i}"
+
+            try:
+                job_name = f"mc16_{mc_dataset.dsid}_{mc_dataset.name}_{i}"
+            except AttributeError:
+                job_name = f"mc_{i}"
 
             job = job_template(self.executable, self.run_name, job_input_files, job_output_files, job_name)
 
@@ -192,7 +206,11 @@ class ArcBatchHandler:
 
             job_input_files = "".join(self.input_files) + data_saved_dataset + "".join(data_input_files)
             job_output_files = "".join(self.output_files) + f'("{data_saved_dataset.split("/")[-1]}'
-            job_name = f"data{data_dataset.year}_{i}"
+
+            try:
+                job_name = f"data{data_dataset.year}_{i}"
+            except AttributeError:
+                job_name = f"data_{i}"
 
             job = job_template(self.executable, self.run_name, job_input_files, job_output_files, job_name)
 
@@ -220,7 +238,7 @@ class ArcBatchHandler:
         self.prepare(*args, **kwargs)
 
 
-class ArcBatchRunner:
+class ActBatchRunner:
     def __init__(self, run_name, save_dir="out"):
         """Class for running batch jobs on clusters. Runs the EventTensorLoop using pickled datasets.
 

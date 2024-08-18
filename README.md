@@ -73,24 +73,24 @@ At this point you are ready to use aCT.
 
 #### Analysis specific setup
 
-For job submission, the aCT environment must be setup. The following commands will activate the environment and alias `arc_submit`, `arc_get` and `arc_monitor` python scripts:
+For job submission, the aCT environment must be setup. The following commands will activate the environment and alias `act_submit`, `act_get` and `act_monitor` python scripts:
 
 ```shell
 source setup_act.sh
 ```
 
-- `arc_submit` - submit jobs
+- `act_submit` - submit jobs
   - `--jobs_dir` (default: `batch/run_0`)
   - `--cluster_lst` (default: everything in `config`)
   - `--retry_failed` (default: `False`)
   - `--retry_stuck` (default: `False`)
   - `--retry_empty` (default: `False`)
   - `--retry_missing` (default: `False`)
-- `arc_get` - download done jobs
+- `act_get` - download done jobs
   - `--jobs_dir` (default: `batch/run_0`)
   - `--retry_empty` (default: `True`)
   - `--include_finishing` (default: `False`)
-- `arc_monitor` - monitor jobs
+- `act_monitor` - monitor jobs
 
 #### General commands
 

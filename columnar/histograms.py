@@ -10,7 +10,7 @@ import numpy as np
 
 from columnar.plotting import add_atlas_label, make_subplots_grid
 from columnar.processors import Postprocessor, Processor
-from columnar.utils.helpers import get_dsid_config
+from columnar.utils.helpers import load_yaml
 
 
 class HistogramProcessor(Processor):
@@ -211,7 +211,7 @@ class HistogramMergerPostprocessor(Postprocessor):
         self.sample_config_path = sample_config_path
 
         if sample_config_path is not None:
-            self.sample_config = get_dsid_config(self.sample_config_path)
+            self.sample_config = load_yaml(self.sample_config_path)
         else:
             self.sample_config = sample_config
 

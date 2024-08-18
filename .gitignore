@@ -402,6 +402,8 @@ TSWLatexianTemp*
 # Example code in package build process
 *-Ex.R
 
+
+
 # Output files from R CMD check
 /*.Rcheck/
 
@@ -452,7 +454,7 @@ logs/
 # htcondor
 condor/
 
-# arc
+# act
 batch/
 
 # tar files

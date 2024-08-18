@@ -15,7 +15,7 @@ from torch.utils.data import DataLoader, IterableDataset
 from tqdm import tqdm
 from uproot.exceptions import KeyInFileError
 
-from columnar.monitor import WorkerHeartbeat, WorkerLogger
+from columnar.dataloader_monitor import WorkerHeartbeat, WorkerLogger
 from columnar.utils.helpers import get_file_size, get_ms_time
 
 
@@ -135,7 +135,7 @@ class ROOTFileLoader:
         root_files,
         name,
         dataloader_workers=None,
-        desc_dct=None,
+        root_files_desc_dct=None,
         chunks=None,
         workers=1,
         show_progress=False,
@@ -150,7 +150,7 @@ class ROOTFileLoader:
             Arbitrary name for iterators connected to this loader.
         dataloader_workers : int, optional
             Number of workers used by the dataloader. Needs to be provided for auto chunking, by default None.
-        desc_dct : dict, optional
+        root_files_desc_dct : dict, optional
             Description dictionary for additional information, by default None.
         chunks : int, optional
             Additional partitioning of iterators, by default None.
@@ -158,12 +158,23 @@ class ROOTFileLoader:
             Number of workers to use for loading event iterators, by default 1.
         show_progress : bool, optional
             Whether to show progress bar, by default False.
+
+        Note
+        ----
+        In order to pass information about the ROOT files, a description dictionary can be provided. This dictionary
+        should have the following structure: {root_file: {key: value, ...}, ...}.
+
         """
-        self.root_files = self._setup_root_files(root_files)
-        self.name, self.desc_dct = name, desc_dct
+        if root_files_desc_dct is not None:
+            for v in root_files_desc_dct.values():
+                assert isinstance(v, dict), "Description dictionary must be a dictionary of dictionaries!"
+
+        self.name, self.root_files_desc_dct = name, root_files_desc_dct
         self.chunks = chunks
         self.workers = workers
         self.show_progress = show_progress
+
+        self.root_files = self._setup_root_files(root_files)
 
         self.root_file_sizes = self._get_root_file_sizes(self.root_files)
         self.total_file_size = sum(self.root_file_sizes.values())
@@ -217,6 +228,16 @@ class ROOTFileLoader:
         filter_branch=None,
     ):
         for root_file in self.root_files:
+            if self.root_files_desc_dct is not None:
+                if "../" in root_file:
+                    key_root_file = root_file.split("/")[-1]
+                else:
+                    key_root_file = root_file
+
+                desc_dct = self.root_files_desc_dct[key_root_file]
+            else:
+                desc_dct = None
+
             event_iterator = ROOTEventIterator(
                 root_file,
                 self.name,
@@ -226,7 +247,7 @@ class ROOTFileLoader:
                 entry_stop=None,
                 filter_name=filter_name,
                 filter_branch=filter_branch,
-                desc_dct=self.desc_dct,
+                desc_dct=desc_dct,
             )
             self.event_iterators.append(event_iterator)
 
@@ -367,11 +388,12 @@ class ROOTLoaderGenerator:
         self.worker_id = worker_id
         self.processors = processors
 
-        if heartbeats:
-            self._iterator_heartbeat, self._processor_heartbeat = self.heartbeats
+        if heartbeats is not None:
+            self._iterator_heartbeat, self._processor_heartbeat = heartbeats
         else:
-            self.heartbeats = heartbeats
             self._iterator_heartbeat, self._processor_heartbeat = None, None
+
+        self.heartbeats = heartbeats
 
         if self.processors is not None:
             if self.processors is list:
@@ -469,7 +491,7 @@ class ROOTLoaderGenerator:
         if self.heartbeats:
             self._iterator_heartbeat.close()
 
-            self.processor_heartbeat.open()
+            self._processor_heartbeat.open()
             processor_run_start = get_ms_time()
 
         iter_out = self._run_processors(event_iterator_worker, arrays, reports)
@@ -576,12 +598,12 @@ def get_root_dataloader(
     postifx="NOMINAL",
     filter_name=None,
     filter_branch=None,
-    description_dct=None,
+    root_files_desc_dct=None,
     processors=None,
     run_name="root_dl",
-    monitor=False,
+    monitor=True,
     num_workers=0,
-    prefetch_factor=None,
+    prefetch_factor=2,
     **kwargs,
 ):
     """Utility function for setting up ROOT dataloader.
@@ -623,7 +645,7 @@ def get_root_dataloader(
         chunks=chunks,
         workers=setup_workers,
         dataloader_workers=num_workers,
-        desc_dct=description_dct,
+        root_files_desc_dct=root_files_desc_dct,
     )
     root_file_loader.setup_iterators(
         step_size=step_size,
