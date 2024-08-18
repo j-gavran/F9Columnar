@@ -126,12 +126,6 @@ class Cut(Processor):
         self.end_n, self.delta_time = len(self._results["arrays"]), time.time() - start_time
         return self
 
-    def _run(self, arrays, **kwargs):
-        self.start_n, start_time = len(arrays), time.time()
-        self._results = copy.deepcopy(self.run(arrays, **kwargs))
-        self.end_n, self.delta_time = len(self._results["arrays"]), time.time() - start_time
-        return self
-
     @abstractmethod
     def run(self):
         pass
