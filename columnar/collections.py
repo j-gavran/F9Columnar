@@ -118,50 +118,13 @@ class Cut(Processor):
 
     def __init__(self):
         super().__init__(self.name)
-        try:
-            self._periods = load_json("columnar/data/periods.json")["periods"]
-            self._periods = {int(k): v for k, v in self._periods.items()}
-        except FileNotFoundError:
-            logging.warning("Periods file not found. Run numbers will not be available.")
-            self._periods = None
-
         self.start_n, self.end_n = None, None
 
-    def get_run_number(self, arrays):
-        if self.is_data:
-            branch_name = "runNumber"
-        else:
-            branch_name = "randomRunNumber"
-
-        run_number = arrays[branch_name]
-
-        if len(run_number) == 0:
-            return None
-        else:
-            return arrays[branch_name]
-
-    def get_years(self, arrays, return_run_number=False):
-        run_number = self.get_run_number(arrays)
-
-        if run_number is None:
-            if return_run_number:
-                return None, None
-            else:
-                return None
-
-        years = []
-        for year, (start, end) in self._periods.items():
-            if ak.any((start <= run_number) & (run_number <= end)):
-                years.append(year)
-
-        if len(years) == 0:
-            logging.warning(f"Could not get year for run number {run_number} and file {self.reports[0]['file']}.")
-            years = None
-
-        if return_run_number:
-            return years, run_number
-        else:
-            return years
+    def _run(self, arrays, **kwargs):
+        self.start_n, start_time = len(arrays), time.time()
+        self._results = copy.deepcopy(self.run(arrays, **kwargs))
+        self.end_n, self.delta_time = len(self._results["arrays"]), time.time() - start_time
+        return self
 
     def _run(self, arrays, **kwargs):
         self.start_n, start_time = len(arrays), time.time()

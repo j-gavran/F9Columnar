@@ -3,26 +3,14 @@ import glob
 import os
 
 import pandas as pd
-
-CLUSTERS = [
-    # "https://pikolit.ijs.si/batch",
-    "https://rebula.ijs.si/batch",
-    "https://arc01.vega.izum.si/cpu",
-    "https://arc02.vega.izum.si/cpu",
-    # "https://arc01.vega.izum.si/largemem",
-    # "https://arc02.vega.izum.si/largemem",
-    "https://hpc.arnes.si/all",
-    "https://nsc.ijs.si/gridlong",
-    # "https://maister1.hpc-rivr.um.si/long",
-    # "https://situla.fis.unm.si/compute",
-]
+import yaml
 
 
-class ArcBatchSubmitter:
+class ActBatchSubmitter:
     def __init__(
         self,
         jobs_dir,
-        cluster_lst=CLUSTERS,
+        cluster_lst=None,
         retry_failed=False,
         retry_stuck=False,
         retry_empty=False,
@@ -82,6 +70,12 @@ class ArcBatchSubmitter:
         self.jobs_dir = jobs_dir
         self.run_name = jobs_dir.split("/")[-1]
 
+        if cluster_lst is None:
+            with open("columnar/submit/config/act-client/config.yaml", "r") as f:
+                config = yaml.safe_load(f)
+
+            cluster_lst = config["clusters"]["use"]
+
         self.cluster_lst = ",".join(cluster_lst) if cluster_lst is not None else None
 
         self.retry_failed = retry_failed
@@ -105,10 +99,10 @@ class ArcBatchSubmitter:
         return filtered_jobs
 
     def _get_failed_jobs(self):
-        os.system("act stat -a > arc_stat_retry.txt")
-        df = pd.read_csv("arc_stat_retry.txt", delimiter=r"\s+")
+        os.system("act stat -a > act_stat_retry.txt")
+        df = pd.read_csv("act_stat_retry.txt", delimiter=r"\s+")
 
-        os.system("rm -f arc_stat_retry.txt")
+        os.system("rm -f act_stat_retry.txt")
 
         failed_jobs = []
 
@@ -288,7 +282,7 @@ if __name__ == "__main__":
         type=str,
         nargs="*",
         help="List of sites to use.",
-        default=CLUSTERS,
+        default=None,
     )
     parser.add_argument(
         "--retry_failed",
@@ -323,7 +317,7 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
 
-    batch_submitter = ArcBatchSubmitter(
+    batch_submitter = ActBatchSubmitter(
         args.jobs_dir,
         args.cluster_lst,
         args.retry_failed,

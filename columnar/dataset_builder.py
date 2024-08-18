@@ -1,16 +1,13 @@
 import copy
 import hashlib
 import logging
-import multiprocessing
 import os
 import pickle
 from abc import ABC, abstractmethod
-from concurrent.futures import ProcessPoolExecutor
-
-import numpy as np
 
 from columnar.root_dataloader import get_root_dataloader
-from columnar.utils.helpers import get_dsid_config, load_json
+from columnar.utils.helpers import load_json, load_yaml
+from columnar.utils.regex_helpers import extract_campaign_from_file
 
 
 class PhysicsDataset:
@@ -23,27 +20,78 @@ class PhysicsDataset:
         self.root_files = root_files
         self.is_data = is_data
 
-        self.dataloader, self.num_entries = None, None
+        self.root_files_desc_dct = None
+        self.dataloader_config, self.dataloader, self.num_entries = None, None, None
+
+    def _setup_root_files_desc_dct(self):
+        pop_attrs = ["root_files", "dataloader", "num_entries", "root_files_desc_dct", "sample_weights_builder"]
+        root_files_desc_dct = dict()
+
+        for root_file in self.root_files:
+            dct = copy.deepcopy(self.__dict__)
+
+            for attr in pop_attrs:
+                dct.pop(attr, None)
+
+            root_files_desc_dct[root_file] = dct
+
+        return root_files_desc_dct
 
     def setup_dataloader(self, **kwargs):
-        assert "processors" not in kwargs, "processors should not be passed in setup_dataloader!"
+        assert "processors" not in kwargs, "Processors should not be passed in setup_dataloader!"
         self.dataloader_config = kwargs
+
+        if self.root_files_desc_dct is None:
+            self.root_files_desc_dct = self._setup_root_files_desc_dct()
+        else:
+            assert set(self.root_files) == set(self.root_files_desc_dct.keys()), "Desc. dct keys mismatch!"
+
         return self
 
-    def init_dataloader(self, processors=None, description_dct=None):
-        if description_dct is not None:
-            description_dct = description_dct | self.__dict__
-        else:
-            description_dct = self.__dict__
-
-        description_dct.pop("dataloader")
-        description_dct.pop("num_entries")
-        description_dct.pop("sample_weights_builder", None)
-
+    def init_dataloader(self, processors=None):
         self.dataloader, self.num_entries = get_root_dataloader(
             self.root_files,
             self.name,
-            description_dct=description_dct,
+            root_files_desc_dct=self.root_files_desc_dct,
+            processors=processors,
+            **self.dataloader_config,
+        )
+        return self
+
+
+class MergedPhysicsDataset:
+    def __init__(self, name, datasets, is_data):
+        self.name = name
+        self.datasets = datasets
+        self.is_data = is_data
+
+        self.root_files, self.root_files_desc_dct = [], dict()
+        self.dataloader_config, self.dataloader, self.num_entries = None, None, None
+
+    def merge(self):
+        dataloader_configs = []
+
+        for dataset in self.datasets:
+            dataloader_configs.append(dataset.dataloader_config)
+            self.root_files += dataset.root_files
+
+            if set(dataset.root_files_desc_dct).issubset(set(self.root_files_desc_dct.keys())):
+                logging.warning("Root files already in merged dataset! Overwriting...")
+
+            self.root_files_desc_dct.update(dataset.root_files_desc_dct)
+
+        logging.info(f"[green]Merged {len(self.datasets)} datasets into {self.name} dataset![/green]")
+
+        self.dataloader_config = dataloader_configs[0]
+        logging.info("Using first dataloader config.")
+
+        return self
+
+    def init_dataloader(self, processors=None):
+        self.dataloader, self.num_entries = get_root_dataloader(
+            self.root_files,
+            self.name,
+            root_files_desc_dct=self.root_files_desc_dct,
             processors=processors,
             **self.dataloader_config,
         )
@@ -57,7 +105,7 @@ class MCSampleWeightsBuilder(ABC):
         self.sample_weights = None
 
     @abstractmethod
-    def build_weights(self, is_data, dsid, campaign):
+    def build_weights(self, dsid, campaign):
         pass
 
 
@@ -67,13 +115,13 @@ class MCDataset(PhysicsDataset):
         name,
         root_files,
         dsid,
-        campaign=None,
+        campaigns_dct,
         is_signal=False,
         sample_weights_builder=None,
     ):
         super().__init__(name, root_files, False)
         self.dsid = dsid
-        self.campaign, self.year = campaign, int(campaign[2:4])
+        self.campaigns_dct = campaigns_dct
         self.is_signal = is_signal
 
         self.sample_weights_builder = sample_weights_builder
@@ -81,12 +129,12 @@ class MCDataset(PhysicsDataset):
         self.sample_weights = None
 
     def setup_weights(self):
-        self.sample_weights_builder.build_weights(
-            self.is_data,
-            self.dsid,
-            self.campaign,
-        )
-        self.sample_weights = self.sample_weights_builder.sample_weights
+        self.sample_weights = dict()
+
+        for f, campaign in self.campaigns_dct.items():
+            weight = self.sample_weights_builder.build_weights(self.dsid, campaign)
+            self.sample_weights[f] = weight
+
         return self
 
     def __str__(self):
@@ -155,7 +203,7 @@ class DatasetBuilder(ABC):
         self.sample_config_path = sample_config_path
 
         if sample_config_path is not None:
-            self.sample_config = get_dsid_config(self.sample_config_path)
+            self.sample_config = load_yaml(self.sample_config_path)
         else:
             self.sample_config = sample_config
 
@@ -293,16 +341,7 @@ class DatasetBuilder(ABC):
 
 
 class NtupleDatasetBuilder(DatasetBuilder):
-    def __init__(
-        self,
-        *args,
-        ntuple_path=None,
-        processors=None,
-        debug=None,
-        use_single_files=False,
-        max_root_files=None,
-        **kwargs,
-    ):
+    def __init__(self, ntuple_path=None, processors=None, max_root_files=None, local_run=True, **kwargs):
         """Base class for building datasets from ntuples.
 
         Parameters
@@ -311,30 +350,21 @@ class NtupleDatasetBuilder(DatasetBuilder):
             Path to the ntuples directory (if None check path in yaml config), by default None.
         processors : ProcessorsGraph, optional
             Processors graph for the dataloaders, by default None.
-        debug : int or None, optional
-            Debug flag, if True will take only 1 file from mc and data, by default None.
-        use_single_files : bool, optional
-            Use single ROOT file for each dataloader, by default False. If False will use all root files coresponding to
-            a DSID in a dataloader. This is used when submitting jobs in batches.
         max_root_files : int or None, optional
             Maximum number of root files in a dataloader, by default None.
+        local_run : bool, optional
+            If running locally. If False will take base names of root files, by default True.
 
         Note
         ----
         Only the build_sample_map method needs to be implemented in the derived class.
 
         """
-        super().__init__(*args, **kwargs)
-        assert not (use_single_files and max_root_files), "Cannot use both single files and max root files!"
-
+        super().__init__(**kwargs)
         self.ntuple_path = ntuple_path
-
         self.processors = processors
-        self.debug = debug
-        self.use_single_files = use_single_files
         self.max_root_files = max_root_files
-
-        self.setup_workers = None
+        self.local_run = local_run
 
         self.sample_map = None
 
@@ -360,25 +390,15 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
         return self
 
-    def _split_max_root_files(self, root_files):
-        split_root_files = []
-
-        for i in range(len(root_files) // self.max_root_files + 1):
-            split = root_files[i * self.max_root_files : (i + 1) * self.max_root_files]
-            if len(split) != 0:
-                split_root_files.append(split)
-
-        return split_root_files
-
-    def _build_mc_dataset(self, root_files, sample_name, dsid, campaign, sample_weights_builder):
+    def _build_mc_dataset(self, root_files, sample_name, dsid, campaigns_dct, sample_weights_builder):
         datasets = []
 
-        for root_file in root_files:
+        for root_file in root_files:  # root_files is a list of lists or just a list
             mc_dataset = MCDataset(
                 sample_name,
                 root_file,
                 dsid,
-                campaign,
+                campaigns_dct,
                 sample_weights_builder=sample_weights_builder,
             )
 
@@ -402,38 +422,54 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
         return datasets
 
+    def _split_max_root_files(self, root_files):
+        split_root_files = []
+
+        for i in range(len(root_files) // self.max_root_files + 1):
+            split = root_files[i * self.max_root_files : (i + 1) * self.max_root_files]
+            if len(split) != 0:
+                split_root_files.append(split)
+
+        return split_root_files
+
     def build_mc_datasets(self):
         logging.info("[green]Building MC datasets![/green]")
 
         mc_sample_map = self.sample_map["mc"]
         samples = self.sample_config["samples"]
-        campaigns = self.sample_config["campaigns"]
+
+        sample_name_lst = list(samples.keys())
 
         mc_datasets, num_root_files = [], 0
-        for campaign, sample_name_lst in campaigns.items():
-            for sample_name in sample_name_lst:
-                dsids = samples[sample_name]
-                for dsid in dsids:
-                    root_files = mc_sample_map[dsid]
-                    num_root_files += len(root_files)
+        for sample_name in sample_name_lst:
 
-                    logging.info(
-                        f"Setting up {campaign} {sample_name} sample with DSID {dsid} and {len(root_files)} root files!"
-                    )
+            dsids = samples[sample_name]
+            for dsid in dsids:
+                if dsid not in mc_sample_map.keys():
+                    logging.info(f"[yellow]Skipping {sample_name} sample with DSID {dsid}[/yellow]")
+                    continue
 
-                    if not self.use_single_files and not self.max_root_files:
-                        root_files = [root_files]
+                root_files = mc_sample_map[dsid]
+                num_root_files += len(root_files)
+                campaigns_dct = {os.path.basename(f): extract_campaign_from_file(f) for f in root_files}
 
-                    if self.max_root_files:
-                        root_files = self._split_max_root_files(root_files)
+                if not self.local_run:
+                    root_files = [os.path.basename(f) for f in root_files]
 
-                    mc_datasets += self._build_mc_dataset(
-                        root_files,
-                        sample_name,
-                        dsid,
-                        campaign,
-                        self.sample_weights_builder,
-                    )
+                logging.info(f"Setting up {sample_name} sample with DSID {dsid} and {len(root_files)} root files!")
+
+                if self.max_root_files:
+                    root_files = self._split_max_root_files(root_files)
+                else:
+                    root_files = [root_files]
+
+                mc_datasets += self._build_mc_dataset(
+                    root_files,
+                    sample_name,
+                    dsid,
+                    campaigns_dct,
+                    self.sample_weights_builder,
+                )
 
         logging.info(f"Built {len(mc_datasets)} MC datasets from {num_root_files} root files!")
         return mc_datasets
@@ -447,13 +483,15 @@ class NtupleDatasetBuilder(DatasetBuilder):
         for year, root_files in data.items():
             num_root_files += len(root_files)
 
-            logging.info(f"Setting up data for year {year} with {len(root_files)} root files!")
+            if not self.local_run:
+                root_files = [os.path.basename(f) for f in root_files]
 
-            if not self.use_single_files and not self.max_root_files:
-                root_files = [root_files]
+            logging.info(f"Setting up data for year {year} with {len(root_files)} root files!")
 
             if self.max_root_files:
                 root_files = self._split_max_root_files(root_files)
+            else:
+                root_files = [root_files]
 
             data_datasets += self._build_data_dataset(root_files, year)
 
@@ -483,61 +521,22 @@ class NtupleDatasetBuilder(DatasetBuilder):
         return datasets
 
     def _dataloaders_init_executor(self, datasets):
-        if self.debug:
-            datasets = [datasets[0]]
-            datasets[0].root_files = datasets[0].root_files[0]
-
-        if self.setup_workers == 1 or self.setup_workers is None:
-            dataset_results = self._dataloader_init(datasets, self.processors)
-            return dataset_results
-
-        if len(datasets) < self.setup_workers:
-            setup_workers = len(datasets)
-        else:
-            setup_workers = self.setup_workers
-
-        jobs_split = np.array_split(datasets, setup_workers)
-
-        with ProcessPoolExecutor(max_workers=setup_workers) as executor:
-            futures = []
-            for job in jobs_split:
-                futures.append(executor.submit(self._dataloader_init, job, self.processors))
-
-        dataset_results = []
-        for future in futures:
-            for result in future.result():
-                dataset_results.append(result)
-
+        dataset_results = self._dataloader_init(datasets, self.processors)
         return dataset_results
 
-    def init_dataloaders(self, n_slices, cache=False, additional_cache_args=None):
+    def init_dataloaders(self, cache=False):
         logging.info("[green]Initializing MC dataloaders![/green]")
-        mc_datasets_init = self._dataloaders_init_executor(
-            copy.deepcopy(self.mc_datasets[n_slices["mc"][0] : n_slices["mc"][1]]),
-        )
+        mc_datasets_init = self._dataloaders_init_executor(copy.deepcopy(self.mc_datasets))
 
         logging.info("[green]Initializing data dataloaders![/green]")
-        data_datasets_init = self._dataloaders_init_executor(
-            copy.deepcopy(self.data_datasets[n_slices["data"][0] : n_slices["data"][1]]),
-        )
+        data_datasets_init = self._dataloaders_init_executor(copy.deepcopy(self.data_datasets))
 
         if cache:
-            self._dump_to_cache(mc_datasets_init, data_datasets_init, additional_cache_args)
+            self._dump_to_cache(mc_datasets_init, data_datasets_init)
 
         return mc_datasets_init, data_datasets_init
 
-    def build(self, dataloader_config=None, use_setup_workers=True):
-        if use_setup_workers:
-            self.setup_workers = dataloader_config.get("setup_workers", 1)
-
-            logging.info("Setting workers to None in dataloader config!")
-            dataloader_config["setup_workers"] = None
-
-            if self.setup_workers == -1:
-                self.setup_workers = multiprocessing.cpu_count()
-
-            logging.info(f"Setting {self.setup_workers} workers in DatasetBuilder!")
-
+    def build(self, dataloader_config=None, merge=False):
         self.sample_map = self.build_sample_map()
         self._validate_sample_map()
 
@@ -546,41 +545,31 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
         self.setup_dataloaders(dataloader_config)
 
+        if merge:
+            self.mc_datasets = [MergedPhysicsDataset("MC", self.mc_datasets, is_data=False).merge()]
+            self.data_datasets = [MergedPhysicsDataset("Data", self.data_datasets, is_data=True).merge()]
+
         return self
 
-    def init(self, branches=None, n_slices=None, cache=False):
-        if n_slices is None:
-            n_slices = {"mc": [0, len(self.mc_datasets)], "data": [0, len(self.data_datasets)]}
-
-        if n_slices["mc"][1] == -1:
-            n_slices["mc"][1] = len(self.mc_datasets)
-
-        if n_slices["data"][1] == -1:
-            n_slices["data"][1] = len(self.data_datasets)
-
+    def init(self, branches=None, cache=False):
         run_init = False
 
-        if cache and self.debug:
-            logging.warning("Debug mode is on, not caching datasets!")
-            run_init = True
-        elif cache:
+        if cache:
             assert branches is not None, "Branches must be passed for caching!"
             self.branches = branches
 
-            cached_datasets = self._load_from_cache(
-                self.mc_datasets[n_slices["mc"][0] : n_slices["mc"][1]],
-                self.data_datasets[n_slices["data"][0] : n_slices["data"][1]],
-            )
-            if cached_datasets is not None:
+            cached_datasets = self._load_from_cache(self.mc_datasets, self.data_datasets)
+
+            if cached_datasets is None:
+                run_init = True
+            else:
                 mc_datasets, data_datasets = cached_datasets
                 run_init = False
-            else:
-                run_init = True
         else:
             run_init = True
 
         if run_init:
-            mc_datasets, data_datasets = self.init_dataloaders(n_slices, cache if not self.debug else False)
+            mc_datasets, data_datasets = self.init_dataloaders(cache)
 
         logging.info(f"Initialized {len(mc_datasets)} MC datasets and {len(data_datasets)} data datasets!")
 

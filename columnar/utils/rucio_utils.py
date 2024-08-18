@@ -105,6 +105,29 @@ def validate_local_download(match_str, download_path, dataset_path=DATASET_PATH,
     return missing_dirs
 
 
+def make_rucio_url(user, file):
+    """Make a rucio URL for batch processing.
+
+    Example
+    -------
+    rucio://rucio-lb-prod.cern.ch/replicas/user.jedebevc/user.jedebevc.00278912.physics_Main.r9264_p3083_p5314.39484806._000035.tree.root
+
+    Parameters
+    ----------
+    user : str
+        Rucio user.
+    file : str
+        Root file.
+
+    Returns
+    -------
+    str
+        URL for rucio file.
+    """
+    base_url = "rucio://rucio-lb-prod.cern.ch/replicas"
+    return f"{base_url}/user.{user}/{file}"
+
+
 if __name__ == "__main__":
     from columnar.utils.loggers import setup_logger
 
