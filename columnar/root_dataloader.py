@@ -16,7 +16,7 @@ from tqdm import tqdm
 from uproot.exceptions import KeyInFileError
 
 from columnar.dataloader_monitor import WorkerHeartbeat, WorkerLogger
-from columnar.utils.helpers import get_file_size, get_ms_time
+from columnar.utils.helpers import get_file_size, get_ms_time, get_num_entries
 
 
 class ROOTEventIterator:
@@ -134,9 +134,11 @@ class ROOTFileLoader:
         self,
         root_files,
         name,
-        dataloader_workers=None,
+        postifx="NOMINAL",
         root_files_desc_dct=None,
         chunks=None,
+        max_auto_chunks=None,
+        dataloader_workers=None,
         workers=1,
         show_progress=False,
     ):
@@ -148,12 +150,16 @@ class ROOTFileLoader:
             Path to ROOT files or list of paths. Can also be a directory. If directory, all ROOT files will be loaded.
         name : str
             Arbitrary name for iterators connected to this loader.
-        dataloader_workers : int, optional
-            Number of workers used by the dataloader. Needs to be provided for auto chunking, by default None.
+        postifx : str, optional
+            ROOT file postfix, by default "NOMINAL".
         root_files_desc_dct : dict, optional
             Description dictionary for additional information, by default None.
         chunks : int, optional
             Additional partitioning of iterators, by default None.
+        max_auto_chunks : int, optional
+            Maximum number of auto chunks. If not given will use dataloader_workers, by default None.
+        dataloader_workers : int, optional
+            Number of workers used by the dataloader. Needs to be provided for auto chunking, by default None.
         workers : int, optional
             Number of workers to use for loading event iterators, by default 1.
         show_progress : bool, optional
@@ -169,28 +175,43 @@ class ROOTFileLoader:
             for v in root_files_desc_dct.values():
                 assert isinstance(v, dict), "Description dictionary must be a dictionary of dictionaries!"
 
-        self.name, self.root_files_desc_dct = name, root_files_desc_dct
+        self.name = name
+        self.postfix = postifx
+        self.root_files_desc_dct = root_files_desc_dct
         self.chunks = chunks
         self.workers = workers
         self.show_progress = show_progress
 
         self.root_files = self._setup_root_files(root_files)
 
-        self.root_file_sizes = self._get_root_file_sizes(self.root_files)
-        self.total_file_size = sum(self.root_file_sizes.values())
+        logging.info("Getting sizes for all ROOT files!")
 
-        logging.info(f"Found {len(self.root_files)} ROOT files! Total size: {self.total_file_size:.3f} GB.")
+        self.root_files_sizes = self._get_root_files_sizes()
+        self.total_files_size = sum(self.root_files_sizes.values())
+
+        logging.info("Getting number of entries for all ROOT files!")
+
+        self.root_files_num_entries = self._get_root_files_num_entries()
+        self.total_num_entries = sum(self.root_files_num_entries.values())
+
+        self._log_info()
 
         if chunks == "auto":
-            assert dataloader_workers is not None, "Number of dataloader workers must be provided for auto chunking!"
-
-            self.root_file_chunks = self._setup_auto_chunking(dataloader_workers)
-            logging.info(f"Auto chunking using: {list(self.root_file_chunks.values())}.")
+            self.root_file_chunks = self._setup_auto_chunking(max_auto_chunks, dataloader_workers)
+            logging.info(f"Auto chunking setup with {list(self.root_file_chunks.values())} chunks per file!")
         else:
             self.root_file_chunks = None
 
-        self.total_num_entries = None
         self.event_iterators = []
+
+    def _log_info(self):
+        info_str = "\n" + 15 * "=" + " info " + 15 * "="
+        info_str += f"\nName: {self.name}\n"
+        info_str += f"Number of ROOT files: {len(self.root_files)}\n"
+        info_str += f"Total size: {self.total_files_size:.3f} GB\n"
+        info_str += f"Total number of entries: {self.total_num_entries}\n"
+        info_str += 36 * "="
+        logging.info(info_str)
 
     @staticmethod
     def _setup_root_files(root_files):
@@ -203,7 +224,7 @@ class ROOTFileLoader:
         else:
             raise ValueError("Invalid input for root files!")
 
-    def _get_root_file_sizes(self, root_file):
+    def _get_root_files_sizes(self):
         root_file_sizes = dict()
 
         for root_file in self.root_files:
@@ -211,22 +232,33 @@ class ROOTFileLoader:
 
         return root_file_sizes
 
-    def _setup_auto_chunking(self, dataloader_workers):
-        size_chunk = self.total_file_size / dataloader_workers
-        root_file_chunks = dict()
+    def _get_root_files_num_entries(self):
+        root_file_num_entries = dict()
 
-        for root_file, root_file_size in self.root_file_sizes.items():
-            root_file_chunks[root_file] = int(np.ceil(root_file_size / size_chunk))
+        for root_file in self.root_files:
+            root_file_num_entries[root_file] = get_num_entries(root_file, key=self.postfix)
+
+        return root_file_num_entries
+
+    def _setup_auto_chunking(self, max_auto_chunks, dataloader_workers):
+        if dataloader_workers is None and max_auto_chunks is None:
+            raise ValueError("Number of dataloader workers or max chunks must be provided for auto chunking!")
+
+        if max_auto_chunks is not None:
+            max_chunks = max_auto_chunks
+        else:
+            max_chunks = dataloader_workers
+
+        max_num_entry = max(list(self.root_files_num_entries.values()))
+        chunks_array = np.linspace(0, max_num_entry, max_chunks).astype(int)
+
+        root_file_chunks = dict()
+        for root_file, num_entries in self.root_files_num_entries.items():
+            root_file_chunks[root_file] = np.searchsorted(chunks_array, num_entries).item()
 
         return root_file_chunks
 
-    def setup_iterators(
-        self,
-        step_size="100 MB",
-        postifx="NOMINAL",
-        filter_name=None,
-        filter_branch=None,
-    ):
+    def setup_iterators(self, step_size="100 MB", filter_name=None, filter_branch=None):
         for root_file in self.root_files:
             if self.root_files_desc_dct is not None:
                 if "../" in root_file:
@@ -242,7 +274,7 @@ class ROOTFileLoader:
                 root_file,
                 self.name,
                 step_size,
-                postifx,
+                self.postfix,
                 entry_start=None,
                 entry_stop=None,
                 filter_name=filter_name,
@@ -314,17 +346,11 @@ class ROOTFileLoader:
 
         return event_iterators_dct
 
-    def _log_info(self):
-        self.total_num_entries = sum([iterator.num_entries for iterator in self.event_iterators.values()])
-        logging.info(f"Number of entries: {self.total_num_entries}")
-        return self.total_file_size, self.total_num_entries
-
     def _collect_root_iterators_executor(self):
         logging.info(f"Collecting ROOT iterators using {self.workers} workers!")
 
         if self.workers == 1 or self.workers is None:
             self.event_iterators = self._collect_root_iterators(self.event_iterators, None, None)
-            self._log_info()
             return self
 
         jobs_split = np.array_split(self.event_iterators, self.workers)
@@ -342,8 +368,6 @@ class ROOTFileLoader:
             results.append(future.result())
 
         self.event_iterators = {k: v for d in results for k, v in d.items()}
-
-        self._log_info()
 
         return self
 
@@ -506,7 +530,14 @@ class ROOTLoaderGenerator:
 
 class ROOTIterableDataset(IterableDataset):
     def __init__(
-        self, event_iterators_dct, num_workers, run_name="", processors=None, worker_logger=None, monitor=False
+        self,
+        event_iterators_dct,
+        num_workers,
+        run_name="",
+        processors=None,
+        sharding_strategy="random",
+        worker_logger=None,
+        monitor=False,
     ):
         """Torch iterable style dataset for ROOT event iterators.
 
@@ -520,6 +551,8 @@ class ROOTIterableDataset(IterableDataset):
             Name of the run, by default "".
         processors : ProcessorsGraph object or list of __call__ objects, optional
             Processors graph to apply to each batch, by default None.
+        sharding_strategy : str, optional
+            Strategy for sharding (splitting) event iterators, by default "uniform".
         worker_logger : WorkerLogger object, optional
             Worker logger object for logging worker information, by default None.
         monitor : bool, optional
@@ -535,6 +568,13 @@ class ROOTIterableDataset(IterableDataset):
         self.processors = processors
         self.worker_logger = worker_logger
         self.monitor = monitor
+
+        assert sharding_strategy in ["uniform", "random"], "Invalid sharding strategy!"
+
+        if sharding_strategy == "uniform":
+            self._sharding_idx = np.arange(len(event_iterators_dct))
+        else:
+            self._sharding_idx = np.random.permutation(len(event_iterators_dct))
 
         self.start_time = get_ms_time()
 
@@ -573,7 +613,7 @@ class ROOTIterableDataset(IterableDataset):
 
         event_iterators = np.array([i for i in self.event_iterators_dct.values()])
 
-        worker_shard = [i for i in range(len(event_iterators))][worker_id :: self.num_workers]
+        worker_shard = self._sharding_idx[worker_id :: self.num_workers]
         event_iterators_shard = event_iterators[worker_shard]
 
         worker_dct = {i: v for i, v in enumerate(event_iterators_shard)}
@@ -593,6 +633,7 @@ def get_root_dataloader(
     root_files,
     name,
     chunks=None,
+    max_auto_chunks=None,
     setup_workers=1,
     step_size="100 MB",
     postifx="NOMINAL",
@@ -601,9 +642,9 @@ def get_root_dataloader(
     root_files_desc_dct=None,
     processors=None,
     run_name="root_dl",
-    monitor=True,
+    monitor=False,
     num_workers=0,
-    prefetch_factor=2,
+    prefetch_factor=None,
     **kwargs,
 ):
     """Utility function for setting up ROOT dataloader.
@@ -642,14 +683,16 @@ def get_root_dataloader(
     root_file_loader = ROOTFileLoader(
         root_files=root_files,
         name=name,
-        chunks=chunks,
-        workers=setup_workers,
-        dataloader_workers=num_workers,
+        postifx=postifx,
         root_files_desc_dct=root_files_desc_dct,
+        chunks=chunks,
+        max_auto_chunks=max_auto_chunks,
+        dataloader_workers=num_workers,
+        workers=setup_workers,
+        show_progress=False,
     )
     root_file_loader.setup_iterators(
         step_size=step_size,
-        postifx=postifx,
         filter_name=filter_name,
         filter_branch=filter_branch,
     )

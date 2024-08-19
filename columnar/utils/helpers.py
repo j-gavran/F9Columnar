@@ -105,6 +105,13 @@ def open_root_file(file_path, branches=None, to_arrays=True, key="physics"):
         return f_data
 
 
+def get_num_entries(file_path, key="physics"):
+    with uproot.open(file_path) as f:
+        f_data = f[key]
+        num_entries = f_data.num_entries
+    return num_entries
+
+
 def url_download(url, data_dir, fname=None, chunk_size=1024):
     """Downloads file from url to data_dir.
 
