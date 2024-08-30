@@ -1,5 +1,3 @@
-#!/bin/bash
-
 source act_venv/bin/activate
 export PYTHONPATH=.
 

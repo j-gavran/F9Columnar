@@ -87,7 +87,7 @@ class ObjectCollection:
         return list(self.objects.values())
 
     def __str__(self):
-        str_output = f"Object Collection\n{17*'-'}\n"
+        str_output = f"Object Collection\n{17 * '-'}\n"
 
         for name, obj in self.objects.items():
             str_output += f"{name}: {str(obj)}\n"

@@ -35,7 +35,7 @@ class ActMerger:
         assert len(output_pickles) == len(dataset_pickles), "Number of output and dataset pickles do not match!"
         assert len(dirs) == len(output_pickles), "Number of directories and pickles do not match!"
 
-        merged_outputs, merged_datasets = dict(), dict()
+        merged_outputs, merged_datasets = {}, {}
 
         already_present = set()
         for output_pickles_lst, dataset_pickle in zip(output_pickles, dataset_pickles):

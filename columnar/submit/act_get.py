@@ -44,9 +44,9 @@ class ActBatchGetter:
 
     def _get(self, clean=False):
         if clean:
-            os.system("act get -a")
+            os.system("act get -a --use-jobname")
         else:
-            os.system("act get -a --noclean")
+            os.system("act get -a --noclean --use-jobname")
 
         if self.include_finishing:
             self._get_finishing(clean)
@@ -55,8 +55,7 @@ class ActBatchGetter:
 
         output_dirs = []
         for d in dirs:
-            match = re.search(r"^(?=.*[a-zA-Z])(?=.*\d)[a-zA-Z\d]+$", d)
-            if match:
+            if "mc" in d or "data" in d:
                 output_dirs.append(d)
 
         print(f"Found {len(output_dirs)} output directories.")
@@ -85,9 +84,9 @@ class ActBatchGetter:
         for job_id, job_name in zip(finshing_id, finishing_job_name):
             print(f"Getting finishing job {job_name}.")
             if clean:
-                os.system(f"act get -i {job_id}")
+                os.system(f"act get -i {job_id} --use-jobname")
             else:
-                os.system(f"act get -i {job_id} --noclean")
+                os.system(f"act get -i {job_id} --noclean --use-jobname")
 
     def _get_done(self):
         os.system("act stat -a > act_stat_done.txt")

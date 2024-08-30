@@ -157,7 +157,7 @@ class LiveMonitor:
         self.dir_name = f"logs/{run_name}/heartbeat"
         assert os.path.exists(self.dir_name), f"Directory {self.dir_name} does not exist!"
 
-        self.heartbeat_files, self.data_dct, self.colors, self.start_time = None, dict(), None, None
+        self.heartbeat_files, self.data_dct, self.colors, self.start_time = None, {}, None, None
         self._setup()
 
         self.fig, self.axs = plt.subplots(1, 2, figsize=figsize, dpi=1920 / 16)

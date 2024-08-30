@@ -14,9 +14,9 @@ def job_template(
     input_files,
     output_files,
     job_name,
-    cpu_time=15,
-    wall_time=15,
-    memory=4096,
+    cpu_time=20,
+    wall_time=20,
+    memory=2000,
     count=1,
 ):
     return f"""&
@@ -98,7 +98,7 @@ class ActBatchHandler:
         self.executable = executable
 
         self.input_files += [
-            '("F9Columnar.tar" "davs://dcache.sling.si:2880/atlas/jang/F9Columnar.tar" "cache=no")',
+            '("F9Columnar.tar" "")',
             '("batch_venv.tar" "davs://dcache.sling.si:2880/atlas/jang/batch_venv.tar" "cache=invariant")',
             f'("{self.executable}" "")',
         ]

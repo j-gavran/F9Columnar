@@ -87,7 +87,7 @@ class ProcessorsGraph:
         self.prune_results = prune_results
         self.identifier = identifier
 
-        self.processors = dict()
+        self.processors = {}
         self.processors_edges = []
         self.graph = nx.DiGraph()
         self.topo_sorted = None
