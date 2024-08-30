@@ -212,7 +212,7 @@ class NtupleHDF5Writer(HDF5Writer):
         assert write_mc or write_data, "At least one of write_mc or write_data must be True!"
         self.write_mc, self.write_data = write_mc, write_data
 
-        self.hdf5_kwargs = dict() if hdf5_kwargs is None else hdf5_kwargs
+        self.hdf5_kwargs = {} if hdf5_kwargs is None else hdf5_kwargs
 
         self._current_shape = chunk_shape
 
@@ -221,7 +221,7 @@ class NtupleHDF5Writer(HDF5Writer):
     def create_ntuple_datasets(self):
         logging.info("Creating hdf5 ntuple datasets!")
 
-        metadata = dict()
+        metadata = {}
 
         if self.mc_labels:
             shape = (self.chunk_shape, len(self.column_names) + len(self.mc_labels))

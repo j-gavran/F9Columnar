@@ -74,7 +74,7 @@ class ROOTEventIterator:
         self.filter_name, self.filter_branch = filter_name, filter_branch
 
         if desc_dct is None:
-            self.desc_dct = dict()
+            self.desc_dct = {}
         else:
             self.desc_dct = desc_dct
 
@@ -225,7 +225,7 @@ class ROOTFileLoader:
             raise ValueError("Invalid input for root files!")
 
     def _get_root_files_sizes(self):
-        root_file_sizes = dict()
+        root_file_sizes = {}
 
         for root_file in self.root_files:
             root_file_sizes[root_file] = get_file_size(root_file)
@@ -233,7 +233,7 @@ class ROOTFileLoader:
         return root_file_sizes
 
     def _get_root_files_num_entries(self):
-        root_file_num_entries = dict()
+        root_file_num_entries = {}
 
         for root_file in self.root_files:
             root_file_num_entries[root_file] = get_num_entries(root_file, key=self.postfix)
@@ -252,7 +252,7 @@ class ROOTFileLoader:
         max_num_entry = max(list(self.root_files_num_entries.values()))
         chunks_array = np.linspace(0, max_num_entry, max_chunks).astype(int)
 
-        root_file_chunks = dict()
+        root_file_chunks = {}
         for root_file, num_entries in self.root_files_num_entries.items():
             root_file_chunks[root_file] = np.searchsorted(chunks_array, num_entries).item()
 
@@ -308,7 +308,7 @@ class ROOTFileLoader:
         return chunked_root_loaders
 
     def _collect_root_iterators(self, event_iterators, lock, pos):
-        event_iterators_dct = dict()
+        event_iterators_dct = {}
 
         if lock is not None and self.show_progress:
             with lock:
@@ -374,7 +374,7 @@ class ROOTFileLoader:
     def _enumerate_root_iterators(self):
         logging.info("Enumerating ROOT iterators!")
 
-        event_iterators_dct = dict()
+        event_iterators_dct = {}
         for i, iterator in enumerate(self.event_iterators.values()):
             event_iterators_dct[i] = iterator
 

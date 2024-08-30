@@ -22,7 +22,7 @@ class CutFlow:
 
     @staticmethod
     def _get_n(cut_processors):
-        processors_cut_dct = dict()
+        processors_cut_dct = {}
 
         for processor_name, processor in cut_processors.items():
             if isinstance(processor, Cut):
@@ -33,7 +33,7 @@ class CutFlow:
 
     def _add_to_cut_flow(self, name, dct_key, n_dct):
         if name not in self.cut_flow[dct_key]:
-            n_counts = dict()
+            n_counts = {}
             for processor_name in n_dct.keys():
                 n_counts[processor_name] = []
 
@@ -105,7 +105,7 @@ class TimeFlow(CutFlow):
 
     @staticmethod
     def _get_n(cut_processors):
-        processors_cut_dct = dict()
+        processors_cut_dct = {}
 
         for processor_name, processor in cut_processors.items():
             delta_time = processor.delta_time

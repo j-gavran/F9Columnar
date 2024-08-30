@@ -29,7 +29,7 @@ def get_rucio_datasets(match_str, dataset_path=DATASET_PATH):
 
 
 def get_rucio_files(datasets, dataset_path=DATASET_PATH):
-    dataset_files = dict()
+    dataset_files = {}
 
     for i, dataset in enumerate(datasets):
         os.system(f"rucio list-files {dataset} --csv > files.txt")

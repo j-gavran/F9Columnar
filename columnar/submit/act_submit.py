@@ -163,28 +163,19 @@ class ActBatchSubmitter:
         out_dir = f"batch/{self.run_name}/out"
 
         dirs = [f.path for f in os.scandir(out_dir) if f.is_dir()]
+        present_jobs = set([os.path.basename(d) for d in dirs])
 
-        present_jobs = []
-        for d in dirs:
-            out_files = os.listdir(d)
+        xrsl_files = self._get_xrsl_files()
+        all_jobs = set([os.path.basename(f)[:-5] for f in xrsl_files])
 
-            out_file = None
-            for f in out_files:
-                if "_dataset.p" in f:
-                    out_file = "_".join(f[:-2].split("_")[:-1])
-                    present_jobs.append(out_file)
-                    break
+        print(f"Present jobs: {len(present_jobs)}, all jobs: {len(all_jobs)}")
+        missing_jobs = list(all_jobs - present_jobs)
 
-            if out_file is None:
-                print(f"No output file found in {d}!")
+        missing_jobs_xrsl_files = []
+        for missing_job in missing_jobs:
+            missing_jobs_xrsl_files.append(f"{self.jobs_dir}/{missing_job}.xrsl")
 
-        xrsl_jobs = set(self._get_xrsl_files())
-        present_jobs = set(self._filter_jobs(present_jobs, xrsl_jobs))
-
-        print(f"Present jobs: {len(present_jobs)}, all jobs: {len(xrsl_jobs)}")
-        missing_jobs = list(xrsl_jobs - present_jobs)
-
-        return missing_jobs
+        return missing_jobs_xrsl_files
 
     def _submit(self, n_jobs, jobs):
         if len(jobs) == 0:

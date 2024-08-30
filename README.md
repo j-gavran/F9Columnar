@@ -49,6 +49,7 @@ In the newly created environment install [aCT](https://github.com/ARCControlTowe
 ```shell
 source act_venv/bin/activate
 pip install "git+https://github.com/ARCControlTower/aCT.git@test#subdirectory=src/act/client/aCT-client"
+pip install pandas
 ```
 
 The command `act` is available in `PATH` as the virtual environment is activated.
@@ -63,7 +64,7 @@ lsetup emi
 voms-proxy-init --valid 96:0 --voms atlas:/atlas/si
 ```
 
-To propagate the proxy to the system use 
+To propagate the proxy to the system use
 
 ```shell
 act proxy
@@ -171,7 +172,7 @@ class CutVisibleMass(Cut): # Cut is a Processor
     def run(self, arrays):
         mask = (arrays["tau_vis_mass"] > self.cut_lower) & (arrays["tau_vis_mass"] < self.cut_upper)
         arrays = arrays[mask] # apply the cut
-        
+
         return {"arrays": arrays} # return must be a dictionary with key name for the argument of the next processor
 
 class Histograms(HistogramProcessor):
@@ -203,7 +204,7 @@ graph.add(
 # build a processor graph
 graph.connect(
     [
-        ("input", "vis_mass"), 
+        ("input", "vis_mass"),
         ("vis_mass", "vis_mass_cut"),
         ("vis_mass_cut", "output"),
         ("output", "histograms"),
@@ -248,7 +249,7 @@ miniconda3/bin/conda init bash
 To test conda install use:
 
 ```shell
-conda -V 
+conda -V
 ```
 
 Next, make a virtual environment and install the required packages:
@@ -285,7 +286,7 @@ tar -cvf batch_venv.tar batch_venv
 
 ### dCache
 
-Basic instructions can be found [here](https://doc.sling.si/en/navodila/podatki/). 
+Basic instructions can be found [here](https://doc.sling.si/en/navodila/podatki/).
 
 To upload the above described venv to dCache use:
 

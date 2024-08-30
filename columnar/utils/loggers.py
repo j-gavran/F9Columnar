@@ -145,7 +145,6 @@ def timeit(unit="s", repeat=1):
     """
 
     def decorator(f):
-
         @wraps(f)
         def wrapper(*args, **kw):
             ts = time.time()

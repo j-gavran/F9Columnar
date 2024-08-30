@@ -25,7 +25,7 @@ class PhysicsDataset:
 
     def _setup_root_files_desc_dct(self):
         pop_attrs = ["root_files", "dataloader", "num_entries", "root_files_desc_dct", "sample_weights_builder"]
-        root_files_desc_dct = dict()
+        root_files_desc_dct = {}
 
         for root_file in self.root_files:
             dct = copy.deepcopy(self.__dict__)
@@ -65,7 +65,7 @@ class MergedPhysicsDataset:
         self.datasets = datasets
         self.is_data = is_data
 
-        self.root_files, self.root_files_desc_dct = [], dict()
+        self.root_files, self.root_files_desc_dct = [], {}
         self.dataloader_config, self.dataloader, self.num_entries = None, None, None
 
     def merge(self):
@@ -129,7 +129,7 @@ class MCDataset(PhysicsDataset):
         self.sample_weights = None
 
     def setup_weights(self):
-        self.sample_weights = dict()
+        self.sample_weights = {}
 
         for f, campaign in self.campaigns_dct.items():
             weight = self.sample_weights_builder.build_weights(self.dsid, campaign)

@@ -12,7 +12,7 @@
     ],
     "flake8.args": [
         "--max-line-length=120",
-        "--ignore=E731, E203"
+        "--ignore=E731, E203, E402"
     ],
     "flake8.severity": {
         "E": "Hint",
@@ -21,8 +21,8 @@
         "W": "Hint"
     },
     "isort.args": [
-        "--profile",
-        "black"
+        "--profile=black",
+        "--line-length=120",
     ],
     "autoDocstring.docstringFormat": "numpy",
     "terminal.integrated.env.linux": {

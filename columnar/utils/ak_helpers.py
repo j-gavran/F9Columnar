@@ -7,12 +7,12 @@ from numba import njit
 def _ak_num(arrays):
     try:
         return ak.num(arrays, axis=1)
-    except Exception as e:
+    except Exception:
         return ak.num(arrays, axis=0)  # is already flat
 
 
 def ak_count_event_objects(arrays):
-    counts = dict()
+    counts = {}
 
     if len(arrays.fields) == 0:
         return _ak_num(arrays)

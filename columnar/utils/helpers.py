@@ -14,6 +14,7 @@ import requests
 import uproot
 import yaml
 from tqdm import tqdm
+from uproot.exceptions import KeyInFileError
 
 
 def load_pickle(name):
@@ -106,10 +107,14 @@ def open_root_file(file_path, branches=None, to_arrays=True, key="physics"):
 
 
 def get_num_entries(file_path, key="physics"):
-    with uproot.open(file_path) as f:
-        f_data = f[key]
-        num_entries = f_data.num_entries
-    return num_entries
+    try:
+        with uproot.open(file_path) as f:
+            f_data = f[key]
+            num_entries = f_data.num_entries
+        return num_entries
+    except KeyInFileError:
+        logging.error(f"Key {key} not found in file {file_path}.")
+        return 0
 
 
 def url_download(url, data_dir, fname=None, chunk_size=1024):

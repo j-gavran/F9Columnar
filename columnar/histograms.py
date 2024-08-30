@@ -40,7 +40,7 @@ class HistogramProcessor(Processor):
         self.weights_field = weights_field
         self.auto_fill = auto_fill
 
-        self.hists, self.hists_metadata = dict(), dict()
+        self.hists, self.hists_metadata = {}, {}
 
     def get_regular_binning(self, hist_name, nbins, lower, upper):
         return hist.axis.Regular(nbins, lower, upper, name=hist_name)
@@ -218,7 +218,7 @@ class HistogramMergerPostprocessor(Postprocessor):
         self.mc_hist_name, self.data_hist_name = mc_hist_name, data_hist_name
 
         self.mc_dsids_dct = self._build_mc_dsids_dct()
-        self.merged_hists = dict()
+        self.merged_hists = {}
 
     def _build_mc_dsids_dct(self):
         """Build a dictionary of MC sample names and their corresponding DSIDs.
@@ -228,7 +228,7 @@ class HistogramMergerPostprocessor(Postprocessor):
         dict
             {mc_name1: [dsid1, dsid2, ...], mc_name2: [dsid1, dsid2, ...], ...}
         """
-        mc_dsids_dct = dict()
+        mc_dsids_dct = {}
 
         for name, dsids_lst in self.sample_config["samples"].items():
             mc_dsids_dct[name] = dsids_lst
@@ -305,7 +305,7 @@ class HistogramMergerPostprocessor(Postprocessor):
         dict
             {mc_name1: {hist_name1: [hist1, hist2, ...], hist_name2: [hist1, hist2, ...], ...}, mc_name2: {...}, ...}
         """
-        group_merged_hists_dct = {k: dict() for k in merged_hists_dct.keys()}
+        group_merged_hists_dct = {k: {} for k in merged_hists_dct.keys()}
 
         for mc_name, hists_lst in merged_hists_dct.items():
             for hist_obj in hists_lst:
@@ -354,7 +354,7 @@ class HistogramMergerPostprocessor(Postprocessor):
         merged_hists_dct = self._build_merged_hists_dct(hists_processor)
         group_merged_hists_dct = self._group_hists(merged_hists_dct)
 
-        merged_final_hists = {k: dict() for k in merged_hists_dct.keys()}
+        merged_final_hists = {k: {} for k in merged_hists_dct.keys()}
 
         for mc_name, hists_dct in group_merged_hists_dct.items():
             for hist_name, hist_lst in hists_dct.items():
@@ -436,14 +436,14 @@ def merge_batch_histograms(merged_pickle, output_key, return_data=True):
     outputs = merged["outputs"]
     hists = outputs[output_key]
 
-    merge_hist_dct = dict()
+    merge_hist_dct = {}
     for hs in hists:
         for hist_name, hist_dct in hs.items():
             if len(hist_dct) == 0:
                 continue
 
             if hist_name not in merge_hist_dct:
-                merge_hist_dct[hist_name] = dict()
+                merge_hist_dct[hist_name] = {}
 
             for var_name, var_hist in hist_dct.items():
                 if var_name not in merge_hist_dct[hist_name]:
