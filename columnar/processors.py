@@ -99,13 +99,18 @@ class ProcessorsGraph:
 
     @property
     def last_node(self):
-        return self.processors_edges[-1][1]
+        nodes = [node for node in self.graph.nodes() if self.graph.out_degree(node) == 0]
+        if len(nodes) == 1:
+            return nodes[0]
+        else:
+            return nodes
 
     def add(self, *processors):
         for processor in processors:
             if processor.name not in self.processors:
-                self.processors[f"{processor.name}{self.identifier}"] = processor
-                processor.name = f"{processor.name}{self.identifier}"
+                name = f"{processor.name}{self.identifier}"
+                self.processors[name] = processor
+                processor.name = name
             else:
                 raise ValueError(f"Node with name {processor.name} already exists. Node names must be unique!")
 
@@ -128,7 +133,7 @@ class ProcessorsGraph:
                 self.processors_edges = processor_edges
 
         for edge in processor_edges:
-            parent, child = f"{edge[0]}{self.identifier}", f"{edge[1]}{self.identifier}"
+            parent, child = edge[0], edge[1]
 
             if parent not in self.graph:
                 self.graph.add_node(parent)
@@ -321,8 +326,12 @@ class Processor(ABC):
     def _run(self, *args, **kwargs):
         """Internal run method."""
         start_time = time.time()
-        self._results = copy.deepcopy(self.run(*args, **kwargs))
+
+        args, kwargs = copy.deepcopy(args), copy.deepcopy(kwargs)
+        self._results = self.run(*args, **kwargs)
+
         self.delta_time = time.time() - start_time
+
         return self
 
     @property
@@ -427,7 +436,8 @@ class Postprocessor(ABC):
 
     def _run(self, *args, **kwargs):
         """Internal run method."""
-        self._results = copy.deepcopy(self.run(*args, **kwargs))
+        args, kwargs = copy.deepcopy(args), copy.deepcopy(kwargs)
+        self._results = self.run(*args, **kwargs)
         return self
 
     def save(self):
