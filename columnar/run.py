@@ -213,12 +213,7 @@ class EventTensorLoop:
         for dataset in tqdm(datasets, total=len(datasets), desc=desc_ds, leave=True):
             dataloader, num_entries = dataset.dataloader, dataset.num_entries
 
-            if is_data:
-                desc = f"{desc_dl} for {dataset.name}"
-            else:
-                desc = f"{desc_dl} for {dataset.name} with {dataset.dsid}"
-
-            bar = tqdm(total=num_entries, desc=desc, leave=False)
+            bar = tqdm(total=num_entries, desc=f"{desc_dl} for {dataset.name}", leave=False)
 
             if dataloader is not None:
                 for fitted_processors in dataloader:

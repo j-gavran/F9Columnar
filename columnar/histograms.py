@@ -165,7 +165,10 @@ class HistogramProcessor(Processor):
             pass_run = False
 
         if not self.is_data:
-            weight = arrays[self.weights_field]
+            if self.weights_field is not None:
+                weight = arrays[self.weights_field]
+            else:
+                weight = None
         else:
             weight = ak.Array(np.ones(len(arrays), dtype=np.float32))
 

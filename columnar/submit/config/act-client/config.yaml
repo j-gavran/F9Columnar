@@ -12,5 +12,5 @@ clusters:
     - https://maister1.hpc-rivr.um.si/long
     - https://situla.fis.unm.si/compute
   use:
-    - https://rebula.ijs.si/batch
-    - https://nsc.ijs.si/gridlong
+    - https://arc01.vega.izum.si/cpu
+    - https://arc02.vega.izum.si/cpu
