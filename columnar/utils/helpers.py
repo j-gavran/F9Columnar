@@ -9,11 +9,13 @@ import tarfile
 import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import requests
 import uproot
 import yaml
 from tqdm import tqdm
+from uncertainties import unumpy
 from uproot.exceptions import KeyInFileError
 
 
@@ -115,6 +117,22 @@ def get_num_entries(file_path, key="physics"):
     except KeyInFileError:
         logging.error(f"Key {key} not found in file {file_path}.")
         return 0
+
+
+def hist_to_unumpy(h, flatten=False, zero_to_nan=False, std=True):
+    if flatten:
+        values, err = h.values().flatten(), h.variances().flatten()
+    else:
+        values, err = h.values(), h.variances()
+
+    if zero_to_nan:
+        values[np.where(values == 0.0)[0]] = np.nan
+        err[np.where(err == 0.0)[0]] = np.nan
+
+    if std:
+        err = np.sqrt(err)
+
+    return unumpy.uarray(values, err)
 
 
 def url_download(url, data_dir, fname=None, chunk_size=1024):
