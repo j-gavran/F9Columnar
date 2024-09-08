@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
 import seaborn as sns
+from matplotlib import rc
 from matplotlib.patches import Rectangle
 
 TRANSPARENT_COLORS = ["#0000ff80", "#ee00ee80", "#ff000080", "#eeee0080", "#00ff0080", "#00eeee80"]
@@ -269,6 +270,11 @@ def style_setup(seaborn_pallete="deep", use_mplhep=True):
         plt.style.use([hep.style.ATLAS])
 
     sns.set_palette(seaborn_pallete)
+
+
+def set_default_font_family():
+    """Set the matplotlib default font family to Latin Modern sans."""
+    rc("font", **{"family": "serif", "serif": ["Latin Modern sans"]})
 
 
 def make_subplots_grid(n_plots, ratio=1 / 1.618):
