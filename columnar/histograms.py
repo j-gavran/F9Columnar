@@ -1,16 +1,160 @@
 import logging
 import pickle
 from abc import abstractmethod
+from dataclasses import dataclass
+from typing import List
 
 import awkward as ak
 import hist
-import matplotlib.pyplot as plt
-import mplhep as hep
 import numpy as np
 
-from columnar.plotting import add_atlas_label, make_subplots_grid
 from columnar.processors import Postprocessor, Processor
 from columnar.utils.helpers import load_yaml
+
+
+@dataclass
+class Hist1d:
+    """Dataclass for a 1D histogram. Wraps the hist.Hist object.
+
+    Parameters
+    ----------
+    name : str
+        Name of the histogram.
+    nbins : int, optional
+        Number of bins, by default None.
+    lower : float, optional
+        Lower edge of the histogram, by default None.
+    upper : float, optional
+        Upper edge of the histogram, by default None.
+    bins : list | np.ndarray, optional
+        Custom bin edges, by default None.
+    storage : str, optional
+        Storage type, by default "double". Options: "double", "weight". Used for weights and uncertainties. See [1].
+    underflow : bool, optional
+        Include underflow bin, by default False.
+    overflow : bool, optional
+        Include overflow bin, by default False.
+    log : bool, optional
+        Logarithmic binning, by default False. If True, nbins, lower, and upper are needed.
+    hist : hist.Hist
+        Histogram object. Assigned in post init.
+
+    Note
+    ----
+    - If bins is provided, nbins, lower, and upper are ignored.
+    - If bins is not provided, nbins, lower, and upper are required.
+
+    References
+    ----------
+    [1] - https://hist.readthedocs.io/en/latest/user-guide/storages.html
+
+    """
+
+    name: str
+    nbins: int | None = None
+    lower: float | None = None
+    upper: float | None = None
+    bins: list | np.ndarray | None = None
+    storage: str = "double"
+    underflow: bool = False
+    overflow: bool = False
+    log: bool = False
+    hist = None
+
+    def _get_regular_binning(self):
+        if self.log:
+            bins = np.logspace(np.log(self.lower), np.log(self.upper), self.nbins, base=np.e)
+            binning = hist.axis.Variable(
+                bins,
+                name=self.name,
+                underflow=self.underflow,
+                overflow=self.overflow,
+            )
+        else:
+            binning = hist.axis.Regular(
+                self.nbins,
+                self.lower,
+                self.upper,
+                name=self.name,
+                underflow=self.underflow,
+                overflow=self.overflow,
+            )
+
+        return binning
+
+    def _get_variable_binning(self):
+        binning = hist.axis.Variable(
+            self.bins,
+            name=self.name,
+            underflow=self.underflow,
+            overflow=self.overflow,
+        )
+        return binning
+
+    def _get_storage(self):
+        if self.storage.lower() == "double":
+            return hist.storage.Double()
+        elif self.storage.lower() == "weight":
+            return hist.storage.Weight()
+        else:
+            raise NotImplementedError(f"Storage type {self.storage} not implemented.")
+
+    def _get_hist(self):
+        storage = self._get_storage()
+
+        if self.bins is not None:
+            assert self.nbins is None and self.lower is None and self.upper is None
+            binning = self._get_variable_binning()
+        elif self.nbins is not None and self.lower is not None and self.upper is not None:
+            binning = self._get_regular_binning()
+        else:
+            raise ValueError("Please provide either nbins, lower, and upper or bins.")
+
+        return hist.Hist(binning, name=self.name, storage=storage)
+
+    def __post_init__(self):
+        self.hist = self._get_hist()
+
+
+@dataclass
+class HistNd:
+    """Dataclass for an N-dimensional histogram. Wraps the hist.Hist object.
+
+    Parameters
+    ----------
+    name : str
+        Name of the histogram.
+    hists1d : List[Hist1d]
+        List of 1D histograms to build the N-dimensional histogram.
+    hist : hist.Hist
+        Histogram object. Assigned in post init.
+    """
+
+    name: str
+    hists1d: List[Hist1d]
+    hist = None
+
+    def _get_hist(self):
+        axes, storage = [], []
+        for hist1d in self.hists1d:
+            axes.append(hist1d.hist.axes[hist1d.name])
+            storage.append(hist1d.storage)
+
+        storage = list(set(storage))
+        assert len(storage) == 1
+        storage = storage[0]
+
+        if storage.lower() == "double":
+            storage = hist.storage.Double()
+        elif storage.lower() == "weight":
+            storage = hist.storage.Weight()
+        else:
+            raise NotImplementedError(f"Storage type {self.storage} not implemented.")
+
+        return hist.Hist(*axes, name=self.name, storage=storage)
+
+    def __post_init__(self):
+        self.hist = self._get_hist()
 
 
 class HistogramProcessor(Processor):
@@ -42,48 +186,109 @@ class HistogramProcessor(Processor):
 
         self.hists, self.hists_metadata = {}, {}
 
-    def get_regular_binning(self, hist_name, nbins, lower, upper):
-        return hist.axis.Regular(nbins, lower, upper, name=hist_name)
-
-    def get_variable_binning(self, hist_name, bins):
-        return hist.axis.Variable(bins, name=hist_name)
-
-    def make_hist1d(self, hist_name, *args, binning_type="regular", storage_type=None):
-        if storage_type is None and self.as_data is not None:
+    def _get_storage_type(self):
+        if self.as_data is not None:
             storage_type = "weight"  # need to add unity weights for data!
-        elif storage_type is None and self.as_data is None:
+        else:
             storage_type = "double"
-        else:
-            pass
 
-        if storage_type.lower() == "double":
-            storage = hist.storage.Double()
-        elif storage_type.lower() == "weight":
-            storage = hist.storage.Weight()
-        else:
-            raise NotImplementedError(f"Storage type {storage_type} not implemented.")
+        return storage_type
 
-        if binning_type == "regular":
-            hist_obj = hist.Hist(self.get_regular_binning(hist_name, *args), storage=storage)
-        elif binning_type == "variable":
-            hist_obj = hist.Hist(self.get_variable_binning(hist_name, *args), storage=storage)
-        else:
-            raise NotImplementedError(f"Binning type {binning_type} not implemented.")
+    def make_hist1d(
+        self,
+        hist_name,
+        nbins=None,
+        lower=None,
+        upper=None,
+        bins=None,
+        underflow=False,
+        overflow=False,
+        log=False,
+        hist_kwargs_dct=None,
+        storage_type=None,
+        return_hist1d=False,
+    ):
+        """Make a 1D histogram object and store it in the hists dictionary.
 
-        self.hists[hist_name] = hist_obj
+        Parameters
+        ----------
+        hist_name : str
+            Name of the 1D histogram.
+        hist_kwargs_dct : dict, optional
+            Dictionary for building the 1D histogram, by default None.
+        storage_type : str, optional
+            Storage type, by default None. Options: "double", "weight" or None.
+        return_hist1d : bool, optional
+            Return the Hist1d dataclass object, by default False.
+
+        Note
+        ----
+        If hist_kwargs_dct is provided, the other histogram parameters are ignored. If storage_type is None, it is
+        determined by the as_data flag. If as_data is True or False, the storage type is "weight". If as_data is None,
+        the storage type is "double".
+
+        Warning
+        -------
+        Unity weights are automatically added for data histograms.
+
+        """
+        if storage_type is None:
+            storage_type = self._get_storage_type()
+
+        if hist_kwargs_dct is not None:
+            hist1d = Hist1d(hist_name, storage=storage_type, **hist_kwargs_dct)
+        else:
+            hist1d = Hist1d(hist_name, nbins, lower, upper, bins, storage_type, underflow, overflow, log)
+
+        if return_hist1d:
+            return hist1d
+
+        self.hists[hist_name] = hist1d.hist
 
         return self
 
-    def make_hist2d(self, *args, **kwargs):
-        raise NotImplementedError("2D histograms not implemented yet.")
+    def make_histNd(self, hist_name, hist1d_kwargs_dcts, storage_type=None):
+        """Make an N-dimensional histogram object and store it in the hists dictionary.
+
+        Parameters
+        ----------
+        hist_name : str
+            Name of the N-dimensional histogram.
+        hist1d_kwargs_dcts : dict
+            Dictionary of 1D histogram kwargs for building the N-dimensional histogram.
+        storage_type : str, optional
+            Storage type, by default None. Options: "double", "weight" or None.
+
+        """
+        if storage_type is None:
+            storage_type = self._get_storage_type()
+
+        hists1d = []
+        for hist1d_name, hist_kwargs_dct in hist1d_kwargs_dcts.items():
+            hist1d = self.make_hist1d(
+                hist1d_name,
+                storage_type=storage_type,
+                hist_kwargs_dct=hist_kwargs_dct,
+                return_hist1d=True,
+            )
+            hists1d.append(hist1d)
+
+        histNd = HistNd(hist_name, hists1d)
+        self.hists[hist_name] = histNd.hist
+
+        return self
 
     def fill_hist1d(self, hist_name, data, weight=None, metadata=None):
+        """Fill a 1D histogram with data and weight. Optionally store metadata."""
         self.hists[hist_name].fill(data, weight=weight)
         self.hists_metadata[hist_name] = metadata
         return self
 
-    def fill_hist2d(self, *args, **kwargs):
-        raise NotImplementedError("2D histograms not implemented yet.")
+    def fill_histNd(self, hist_name, data_lst, weight=None, metadata=None):
+        """Fill an N-dimensional histogram with data and weight. Optionally store metadata."""
+        self.hists[hist_name].fill(*data_lst, weight=weight)
+        self.hists_metadata[hist_name] = metadata
+        return self
 
     def get_hist(self, hist_name):
         return self.hists[hist_name]
@@ -104,53 +309,8 @@ class HistogramProcessor(Processor):
             "variances": self.hists[hist_name].variances(),
         }
 
-    def plot_hist1d(self, hist_name, ax=None, fig=None, save=None, add_logo=True, **kwargs):
-        if ax is None and fig is None:
-            fig, ax = plt.subplots()
-
-        hep.histplot(self.hists[hist_name], ax=ax, **kwargs)
-
-        if add_logo:
-            add_atlas_label(llabel="Work in progress")
-
-        if save:
-            fig.tight_layout()
-            fig.savefig(save)
-
-        return ax, fig
-
-    def plot_all_hist1d(self, ax=None, fig=None, save=None, add_logo=True, **kwargs):
-        n_hists = len(self.hists)
-
-        if ax is None and fig is None:
-            fig, axs = plt.subplots(*make_subplots_grid(n_hists))
-            axs = axs.flatten()
-
-        for i, hist_name in enumerate(self.hists.keys()):
-            if i == n_hists and save is not None:
-                _save = save
-            else:
-                _save = None
-
-            self.plot_hist1d(
-                hist_name,
-                ax=axs[i],
-                fig=fig,
-                add_logo=True if i == 0 and add_logo else False,
-                save=_save,
-                **kwargs,
-            )
-
-        return axs, fig
-
     def __getitem__(self, hist_name):
         return self.get_hist(hist_name)
-
-    def __str__(self):
-        s = ""
-        for k, v in self.hists.items():
-            s += f"{k}\n{v.__str__()}\n"
-        return s
 
     def auto_fill_hist(self, arrays, weight):
         for hist_name in self.hists.keys():
@@ -159,10 +319,26 @@ class HistogramProcessor(Processor):
         return None
 
     def init_run(self, arrays):
+        """Initializes the run method by checking if the processor should run. If not, returns True and None.
+
+        Note
+        ----
+        If the as_data flag is different from the is_data flag, the processor will not run. This is useful for
+        separating MC and data histograms.
+
+        Warning
+        -------
+        This method should be called at the beginning of the run method in the derived class to correctly check if the
+        processor should run and assign the weight array.
+
+        """
         if self.as_data != self.is_data:
             pass_run = True
         else:
             pass_run = False
+
+        if pass_run:
+            return pass_run, None
 
         if not self.is_data:
             if self.weights_field is not None:
@@ -312,7 +488,7 @@ class HistogramMergerPostprocessor(Postprocessor):
 
         for mc_name, hists_lst in merged_hists_dct.items():
             for hist_obj in hists_lst:
-                hist_name = hist_obj.axes.name[0]
+                hist_name = hist_obj.name
 
                 if hist_name not in group_merged_hists_dct[mc_name]:
                     group_merged_hists_dct[mc_name][hist_name] = []
@@ -416,7 +592,7 @@ class HistogramMergerPostprocessor(Postprocessor):
 
 
 def merge_batch_histograms(merged_pickle, output_key, return_data=True):
-    """Merge output histograms from arc_merge.
+    """Merge output histograms from act_merge.
 
     Parameters
     ----------
