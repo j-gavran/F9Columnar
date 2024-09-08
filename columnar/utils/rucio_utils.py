@@ -126,15 +126,3 @@ def make_rucio_url(user, file):
     """
     base_url = "rucio://rucio-lb-prod.cern.ch/replicas"
     return f"{base_url}/user.{user}/{file}"
-
-
-if __name__ == "__main__":
-    from columnar.utils.loggers import setup_logger
-
-    setup_logger()
-
-    match_str = "user.jedebevc:user.jedebevc.seesawR21.v1.seesawNominal"
-    local_path = "/ceph/grid/home/atlas/jang/seesaw-ntuples/v1/nominal/"
-
-    local_download(match_str, local_path)
-    validate_local_download(match_str, local_path)

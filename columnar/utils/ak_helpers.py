@@ -4,25 +4,6 @@ import vector
 from numba import njit
 
 
-def _ak_num(arrays):
-    try:
-        return ak.num(arrays, axis=1)
-    except Exception:
-        return ak.num(arrays, axis=0)  # is already flat
-
-
-def ak_count_event_objects(arrays):
-    counts = {}
-
-    if len(arrays.fields) == 0:
-        return _ak_num(arrays)
-
-    for f in arrays.fields:
-        counts[f] = _ak_num(arrays[f])
-
-    return counts
-
-
 def ak_replace(array, replace_dct):
     """https://stackoverflow.com/questions/65729150/efficient-method-to-replace-values-in-awkward-array-according-to-a-dictionary"""
     flattened, num = ak.flatten(array), ak.num(array)
@@ -33,37 +14,6 @@ def ak_replace(array, replace_dct):
     lookup_index = np.searchsorted(np.asarray(keys), np.asarray(flattened), side="left")
 
     return ak.unflatten(values[keys[lookup_index]], num)
-
-
-@njit
-def _make_mask_empty(array):
-    mask = np.empty(len(array), np.bool_)
-
-    for i, list_of_records in enumerate(array):
-        if len(list_of_records) == 0:
-            mask[i] = False
-        else:
-            mask[i] = True
-
-    return mask
-
-
-def ak_fill_empty(array, fill_value=None):
-    mask = _make_mask_empty(array)
-    array = array.mask[mask]
-
-    if fill_value is not None:
-        array = ak.fill_none(array, fill_value, axis=0)
-
-    return array
-
-
-def ak_abs(array):
-    return abs(array)
-
-
-def ak_sum(array):
-    return ak.sum(array, axis=1)
 
 
 def ak_leading(array):
@@ -173,3 +123,21 @@ def ak_combine_flat_jagged_arrays(flat_arrays, jagged_arrays):
     arrays = ak.Array(flat_arrays | jagged_arrays)
 
     return arrays
+
+
+def check_numpy_type(array, assert_1d=True):
+    if type(array) is ak.Array and type(array.type.content) is ak.types.NumpyType:
+        return True
+    elif type(array) is np.ndarray:
+        if assert_1d:
+            assert array.ndim == 1, "Array must be 1D!"
+        return True
+    else:
+        return False
+
+
+def check_list_type(array):
+    if type(array) is ak.Array and type(array.type.content) is ak.types.ListType:
+        return True
+    else:
+        return False
