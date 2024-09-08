@@ -7,24 +7,7 @@ import awkward as ak
 import numpy as np
 
 from columnar.processors import Processor
-
-
-def check_numpy_type(array, assert_1d=True):
-    if type(array) is ak.Array and type(array.type.content) is ak.types.NumpyType:
-        return True
-    elif type(array) is np.ndarray:
-        if assert_1d:
-            assert array.ndim == 1, "Array must be 1D!"
-        return True
-    else:
-        return False
-
-
-def check_list_type(array):
-    if type(array) is ak.Array and type(array.type.content) is ak.types.ListType:
-        return True
-    else:
-        return False
+from columnar.utils.ak_helpers import check_list_type, check_numpy_type
 
 
 @dataclass
@@ -61,8 +44,12 @@ class BaseArrays:
     def __getitem__(self, value):
         if type(value) is str:
             return self.array[value]
+        elif type(value) is int:
+            return self.array[value]
         elif type(value) is ak.Array or type(value) is np.ndarray:
             return self.mask(value)
+        elif type(value) is slice:
+            return self.array[value]
         else:
             raise ValueError("Value must be a field name or an array mask!")
 
@@ -137,6 +124,8 @@ class Arrays:
         Mask flat arrays.
     mask_jagged(mask, inplace=True)
         Mask jagged arrays.
+    remove_empty(inplace=True, return_mask=False)
+        Remove empty sub arrays.
 
     Warning
     -------
@@ -184,27 +173,22 @@ class Arrays:
         else:
             return self.jagged_arrays.mask(mask, inplace=False)
 
-    def remove_empty(self, inplace=True):
+    def remove_empty(self, inplace=True, return_mask=False):
         non_empty_mask = self.jagged_arrays._get_non_empty_mask()
-        return self.mask_flat(non_empty_mask, inplace=inplace)
-
-    def _check_type(self, array):
-        if check_numpy_type(array):
-            return "numpy"
-        elif check_list_type(array):
-            return "list"
+        if return_mask:
+            return self.mask_flat(non_empty_mask, inplace=inplace), non_empty_mask
         else:
-            return None
+            return self.mask_flat(non_empty_mask, inplace=inplace)
 
     def __setitem__(self, field, new_array):
-        new_array_type = self._check_type(new_array)
-
-        if new_array_type == "numpy":
+        if check_numpy_type(new_array):
             self.flat_arrays[field] = new_array
-        elif new_array_type == "list":
+        elif check_list_type(new_array):
             self.jagged_arrays[field] = new_array
         else:
             raise ValueError("Array is not of the correct type!")
+
+        self.update_fields()
 
         return self
 
@@ -215,6 +199,9 @@ class Arrays:
             return self.jagged_arrays[field]
         else:
             raise KeyError(f"Field {field} not found in flat or jagged fields!")
+
+    def _get_by_slice(self, slice_idx):
+        return self.flat_arrays[slice_idx], self.jagged_arrays[slice_idx]
 
     def _get_by_mask(self, mask):
         if check_numpy_type(mask):
@@ -229,10 +216,14 @@ class Arrays:
     def __getitem__(self, value):
         if type(value) is str:
             return self._get_by_field(value)
+        elif type(value) is int:
+            return self._get_by_slice(value)
         elif type(value) is ak.Array or type(value) is np.ndarray:
             return self._get_by_mask(value)
+        elif type(value) is slice:
+            return self._get_by_slice(value)
         else:
-            raise ValueError("Value must be a field name or an array mask!")
+            raise ValueError("Value must be a field name, int, array mask or slice!")
 
     def __len__(self):
         len_flat, len_jagged = len(self.flat_arrays), len(self.jagged_arrays)
@@ -257,7 +248,14 @@ class Arrays:
 
 class ArrayProcessor(Processor):
     def __init__(self):
-        """Processor to separate flat and jagged fields into two arrays from an awkward array."""
+        """Processor to separate flat and jagged fields into two arrays from an awkward array.
+
+        Note
+        ----
+        This will modify the input arrays. It is intended to be used as the first processor in the analysis chain in
+        the case of ntuples that contain both flat and jagged fields.
+
+        """
         super().__init__(name="arrayProcessor")
         self.flat_fields, self.jagged_fields, self.other_fields = [], [], []
 
