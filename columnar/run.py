@@ -7,7 +7,8 @@ import mplhep as hep
 import numpy as np
 from tqdm import tqdm
 
-from columnar.collections import Cut
+from columnar.object_collections import Cut
+from columnar.plotting import set_default_font_family
 from columnar.utils.helpers import dump_json, get_ms_datetime
 from columnar.utils.loggers import timeit
 
@@ -55,6 +56,8 @@ class CutFlow:
         return self
 
     def plot(self, is_data=False, n_start=False):
+        set_default_font_family()
+
         if is_data:
             flow_dct, postfix = self.cut_flow["data"], "data"
         else:
@@ -76,8 +79,8 @@ class CutFlow:
                 else:
                     y_values.append(np.sum(cut_values[:, 1]))
 
-            fig, ax = plt.subplots()
-            hep.atlas.label(loc=0, llabel="Work in Progress", rlabel="", ax=ax)
+            fig, ax = plt.subplots(figsize=(len(processor_names) * 0.5, 8))
+            hep.atlas.label(loc=0, llabel="Work in Progress", rlabel="", ax=ax, fontname="Latin Modern sans")
 
             ax.bar(x_values, y_values)
             ax.set_xticks(x_values)
@@ -114,6 +117,8 @@ class TimeFlow(CutFlow):
         return processors_cut_dct
 
     def plot(self, is_data=False):
+        set_default_font_family()
+
         if is_data:
             flow_dct, postfix = self.cut_flow["data"], "data"
         else:
@@ -131,8 +136,8 @@ class TimeFlow(CutFlow):
                 x_values.append(i)
                 y_values.append(np.sum(time_values))
 
-            fig, ax = plt.subplots()
-            hep.atlas.label(loc=0, llabel="Work in Progress", rlabel="", ax=ax)
+            fig, ax = plt.subplots(figsize=(len(processor_names) * 0.5, 8))
+            hep.atlas.label(loc=0, llabel="Work in Progress", rlabel="", ax=ax, fontname="Latin Modern sans")
 
             sort_idx = np.argsort(y_values)[::-1]
             y_values = np.array(y_values)[sort_idx]
@@ -141,7 +146,7 @@ class TimeFlow(CutFlow):
             ax.bar(x_values, 1000 * y_values)
             ax.set_xticks(x_values)
             ax.set_xticklabels(processor_names, rotation=90)
-            ax.set_ylabel(f"Time flow for {name} [ms/cpu]", fontsize=8)
+            ax.set_ylabel(f"Time flow for {name} [ms/cpu]")
             ax.set_yscale("log")
 
             fig.tight_layout()
