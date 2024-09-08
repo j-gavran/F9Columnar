@@ -14,8 +14,8 @@ def job_template(
     input_files,
     output_files,
     job_name,
-    cpu_time=20,
-    wall_time=20,
+    cpu_time=30,
+    wall_time=30,
     memory=2000,
     count=1,
 ):
@@ -44,6 +44,7 @@ class ActBatchHandler:
         input_files=None,
         output_files=None,
         executable="run.sh",
+        arccp_tar=False,
     ):
         """Class for preparing batch submission for ARC. Makes .xrsl files for submission and pickles datasets.
 
@@ -61,6 +62,8 @@ class ActBatchHandler:
             List of aditional output files, by default None.
         executable : str, optional
             Name of the main run script, by default "run.sh".
+        arccp_tar : bool, optional
+            Flag to copy code tar file to dCache, by default False. If True need proxy.
 
         Note
         ----
@@ -96,12 +99,20 @@ class ActBatchHandler:
             self.output_files = output_files
 
         self.executable = executable
+        self.arccp_tar = arccp_tar
 
         self.input_files += [
-            '("F9Columnar.tar" "")',
             '("batch_venv.tar" "davs://dcache.sling.si:2880/atlas/jang/batch_venv.tar" "cache=invariant")',
             f'("{self.executable}" "")',
         ]
+
+        if self.arccp_tar:
+            self.input_files.append(
+                '("F9Columnar.tar" "davs://dcache.sling.si:2880/atlas/jang/F9Columnar.tar" "cache=renew")'
+            )
+        else:
+            self.input_files.append('("F9Columnar.tar" "")')
+
         self.output_files += self._get_output_files()
 
     def _get_output_files(self):
@@ -218,13 +229,15 @@ class ActBatchHandler:
 
         return self
 
-    @staticmethod
-    def make_code_tar(exclude, include):
+    def make_code_tar(self, exclude, include):
         logging.info("Making code tar file.")
         make_tar_file(exclude=exclude, include=include)
 
-        logging.info("Copying tar file to dCache.")
-        os.system("arccp -f F9Columnar.tar davs://dcache.sling.si:2880/atlas/jang/")
+        if self.arccp_tar:
+            logging.info("Copying tar file to dCache.")
+            os.system("arccp -f F9Columnar.tar davs://dcache.sling.si:2880/atlas/jang/")
+        else:
+            logging.info("Using local tar file.")
 
     def prepare(self, exclude=None, include=None):
         logging.info("[green]Preparing batch submission![/green]")

@@ -86,23 +86,11 @@ class ActBatchSubmitter:
     def _get_xrsl_files(self):
         return glob.glob(f"{self.jobs_dir}/*.xrsl")
 
-    def _filter_jobs(self, jobs, xrsl_jobs=None):
-        if xrsl_jobs is None:
-            xrsl_jobs = self._get_xrsl_files()
-
-        filtered_jobs = []
-        for job in xrsl_jobs:
-            for filter_job in jobs:
-                if filter_job in job:
-                    filtered_jobs.append(job)
-
-        return filtered_jobs
-
     def _get_failed_jobs(self):
-        os.system("act stat -a > act_stat_retry.txt")
-        df = pd.read_csv("act_stat_retry.txt", delimiter=r"\s+")
+        os.system("act stat -a > logs/act_stat_retry.txt")
+        df = pd.read_csv("logs/act_stat_retry.txt", delimiter=r"\s+")
 
-        os.system("rm -f act_stat_retry.txt")
+        os.system("rm -f logs/act_stat_retry.txt")
 
         failed_jobs = []
 
@@ -110,22 +98,27 @@ class ActBatchSubmitter:
             failed = df[(df["State"] == "Failed") & (df["arcstate"] == "failed")]
             failed_jobs += list(failed["jobname"].values)
 
+            print("Cleaning failed jobs...")
+            job_ids = failed["id"].values
+            for job_id in job_ids:
+                os.system(f"act clean -i {job_id} >/dev/null 2>&1")
+
         if self.retry_stuck:
             stuck = df[
                 (df["State"] == "Running") & ((df["arcstate"] == "cancelled") | (df["arcstate"] == "cancelling"))
             ]
             failed_jobs += list(stuck["jobname"].values)
 
-        failed_jobs = self._filter_jobs(failed_jobs)
+        failed_jobs = [f"batch/{self.run_name}/{j}.xrsl" for j in failed_jobs]
 
         return failed_jobs
 
-    def _get_empty_jobs(self, return_dirs=False, xrsl_jobs=None):
+    def _get_empty_jobs(self, return_dirs=False):
         out_dir = f"batch/{self.run_name}/out"
 
         dirs = [f.path for f in os.scandir(out_dir) if f.is_dir()]
 
-        empty_jobs, empty_dirs = [], []
+        empty_dirs = []
         for d in dirs:
             output_log = f"{d}/log/output"
 
@@ -144,15 +137,10 @@ class ActBatchSubmitter:
             out_files = os.listdir(d)
 
             if set(log_lines) != set(out_files):
-                for log_line in log_lines:
-                    if "_dataset.p" in log_line:
-                        empty_jobs.append("_".join(log_line[:-2].split("_")[:-1]))
-                        break
-
                 empty_dirs.append(d)
-                assert len(empty_dirs) == len(empty_jobs)
 
-        empty_jobs = self._filter_jobs(empty_jobs, xrsl_jobs)
+        empty_jobs = [os.path.basename(d) for d in empty_dirs]
+        empty_jobs = [f"batch/{self.run_name}/{j}.xrsl" for j in empty_jobs]
 
         if return_dirs:
             return empty_jobs, empty_dirs
