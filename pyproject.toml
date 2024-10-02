@@ -2,8 +2,8 @@
 requires = ["setuptools >= 61.0"]
 build-backend = "setuptools.build_meta"
 
-[tool.setuptools.packages.find]
-where = ["f9columnar"]
+[tool.setuptools.packages]
+find = {}
 
 [project]
 name = "f9columnar"
