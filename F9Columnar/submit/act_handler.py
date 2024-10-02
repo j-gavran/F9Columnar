@@ -3,9 +3,9 @@ import logging
 import os
 import pickle
 
-from columnar.run import EventTensorLoop
-from columnar.utils.helpers import make_tar_file
-from columnar.utils.rucio_utils import make_rucio_url
+from F9Columnar.run import EventTensorLoop
+from F9Columnar.utils.helpers import make_tar_file
+from F9Columnar.utils.rucio_utils import make_rucio_url
 
 
 def job_template(

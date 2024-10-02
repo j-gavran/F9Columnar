@@ -5,7 +5,7 @@ import time
 
 import pandas as pd
 
-from columnar.submit.act_submit import ActBatchSubmitter
+from F9Columnar.submit.act_submit import ActBatchSubmitter
 
 
 class ActBatchGetter:

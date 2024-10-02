@@ -5,9 +5,9 @@ import os
 import pickle
 from abc import ABC, abstractmethod
 
-from columnar.root_dataloader import get_root_dataloader
-from columnar.utils.helpers import load_json, load_yaml
-from columnar.utils.regex_helpers import extract_campaign_from_file
+from F9Columnar.root_dataloader import get_root_dataloader
+from F9Columnar.utils.helpers import load_json, load_yaml
+from F9Columnar.utils.regex_helpers import extract_campaign_from_file
 
 
 class PhysicsDataset:

@@ -3,7 +3,7 @@ import time
 from abc import abstractmethod
 from collections import OrderedDict
 
-from columnar.processors import Processor
+from F9Columnar.processors import Processor
 
 
 class ObjectCollection:

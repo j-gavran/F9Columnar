@@ -2,7 +2,7 @@ import argparse
 import glob
 import os
 
-from columnar.utils.helpers import dump_pickle, load_pickle
+from F9Columnar.utils.helpers import dump_pickle, load_pickle
 
 
 class ActMerger:

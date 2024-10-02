@@ -7,7 +7,7 @@ from functools import reduce
 
 import networkx as nx
 
-from columnar.plotting import handle_plot_exception
+from F9Columnar.plotting import handle_plot_exception
 
 
 class ProcessorsGraph:

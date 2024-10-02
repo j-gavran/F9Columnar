@@ -8,8 +8,8 @@ import awkward as ak
 import hist
 import numpy as np
 
-from columnar.processors import Postprocessor, Processor
-from columnar.utils.helpers import load_yaml
+from F9Columnar.processors import Postprocessor, Processor
+from F9Columnar.utils.helpers import load_yaml
 
 
 @dataclass
