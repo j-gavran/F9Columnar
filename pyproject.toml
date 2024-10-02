@@ -2,9 +2,6 @@
 requires = ["setuptools >= 61.0"]
 build-backend = "setuptools.build_meta"
 
-[tool.setuptools.packages]
-find = {}
-
 [project]
 name = "f9columnar"
 description = "F9 columnar analysis utils."
