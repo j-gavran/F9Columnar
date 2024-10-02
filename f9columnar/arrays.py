@@ -6,8 +6,8 @@ from typing import List
 import awkward as ak
 import numpy as np
 
-from F9Columnar.processors import Processor
-from F9Columnar.utils.ak_helpers import check_list_type, check_numpy_type
+from f9columnar.processors import Processor
+from f9columnar.utils.ak_helpers import check_list_type, check_numpy_type
 
 
 @dataclass

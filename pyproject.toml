@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 py-modules = []
 
 [project]
-name = "F9Columnar"
+name = "f9columnar"
 description = "F9 columnar analysis utils."
 readme = "README.md"
 version = "0.0.1"

@@ -11,8 +11,8 @@ import mplhep as hep
 import pandas as pd
 import seaborn as sns
 
-from F9Columnar.plotting import set_size
-from F9Columnar.utils.helpers import get_ms_time
+from f9columnar.plotting import set_size
+from f9columnar.utils.helpers import get_ms_time
 
 
 class WorkerHeartbeat:

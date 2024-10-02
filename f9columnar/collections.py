@@ -1,9 +1,13 @@
 import copy
+import logging
 import time
 from abc import abstractmethod
 from collections import OrderedDict
 
-from F9Columnar.processors import Processor
+import awkward as ak
+
+from f9columnar.processors import Processor
+from f9columnar.utils.helpers import load_json
 
 
 class ObjectCollection:
@@ -52,7 +56,7 @@ class ObjectCollection:
                 else:
                     self.objects[obj.name] = obj
 
-        self.branch_names = sorted(list(set(self._get_branch_names())))
+        self.branch_names = self._get_branch_names()
 
         return self
 
@@ -118,12 +122,8 @@ class Cut(Processor):
 
     def _run(self, arrays, **kwargs):
         self.start_n, start_time = len(arrays), time.time()
-
-        arrays, kwargs = copy.deepcopy(arrays), copy.deepcopy(kwargs)
-        self._results = self.run(arrays, **kwargs)
-
+        self._results = copy.deepcopy(self.run(arrays, **kwargs))
         self.end_n, self.delta_time = len(self._results["arrays"]), time.time() - start_time
-
         return self
 
     @abstractmethod

@@ -15,8 +15,8 @@ from torch.utils.data import DataLoader, IterableDataset
 from tqdm import tqdm
 from uproot.exceptions import KeyInFileError
 
-from F9Columnar.dataloader_monitor import WorkerHeartbeat, WorkerLogger
-from F9Columnar.utils.helpers import get_file_size, get_ms_time, get_num_entries
+from f9columnar.dataloader_monitor import WorkerHeartbeat, WorkerLogger
+from f9columnar.utils.helpers import get_file_size, get_ms_time, get_num_entries
 
 
 class ROOTEventIterator:

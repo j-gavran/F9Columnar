@@ -5,7 +5,7 @@ import awkward as ak
 import h5py
 import numpy as np
 
-from F9Columnar.processors import Postprocessor
+from f9columnar.processors import Postprocessor
 
 
 class HDF5Writer(Postprocessor):
