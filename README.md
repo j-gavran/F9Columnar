@@ -21,10 +21,10 @@ source venv/bin/activate
 Install the dependencies with:
 
 ```shell
-pip install -r requirements.txt
+pip install .
 ```
 
-This environment is duplicated on dCache and is used for batch processing.
+This environment is duplicated for batch processing on dCache using `batch_requirements.txt`.
 
 ### aCT
 
@@ -257,7 +257,7 @@ Next, make a virtual environment and install the required packages:
 ```shell
 conda create -n batch_venv python=3.12.4
 source activate batch_venv
-pip install -r requirements.txt
+pip install -r batch_requirements.txt
 ```
 
 In order to make this environment portable use [conda-pack](https://conda.github.io/conda-pack/):

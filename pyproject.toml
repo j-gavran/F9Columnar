@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools >= 61.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = []
+
+[project]
+name = "F9Columnar"
+description = "F9 columnar analysis utils."
+readme = "README.md"
+version = "0.0.1"
+requires-python = ">=3.11"
+dependencies = [
+    "torch==2.4.0",
+    "pandas==2.2.2",
+    "scipy==1.14.0",
+    "sympy==1.13.1",
+    "tables==3.9.2",
+    "uncertainties==3.2.2",
+    "numba==0.60.0",
+    "matplotlib==3.9.1",
+    "seaborn==0.13.2",
+    "corner==2.2.2",
+    "h5py==3.11.0",
+    "requests>=2.28.1",
+    "tqdm>=4.65.0",
+    "rich>=13.7.0",
+    "mplhep>=0.3.50",
+    "plothist>=1.2.5",
+    "uproot==5.3.10",
+    "awkward==2.6.7",
+    "vector==1.4.1",
+    "pyhf==0.7.6",
+    "iminuit==2.28.0",
+    "hist==2.7.3",
+    "pygraphviz>=1.13",
+    "pydot>=1.4.2",
+    "networkx==3.3",
+]
+
+[project.optional-dependencies]
+dev = ["pre-commit>=3.8.0"]
+
+[project.urls]
+Repository = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar"
