@@ -41,4 +41,4 @@ dependencies = [
 dev = ["pre-commit>=3.8.0"]
 
 [project.urls]
-Repository = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar"
+Repository = "https://gitlab.cern.ch/ijs-f9-ljubljana/f9columnar"
