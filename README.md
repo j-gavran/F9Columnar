@@ -4,24 +4,22 @@
 
 ##  Setup
 
-### Virtual Environment
+### User install
 
-Create a virtual environment:
+To install the package use `pip`:
 
 ```shell
-python3 -m venv venv
+pip install f9columnar
 ```
 
-Activate the virtual environment with:
+### Development install
+
+Use [poetry](https://python-poetry.org/) to install the required packages:
 
 ```shell
-source venv/bin/activate
-```
-
-Install the dependencies with:
-
-```shell
-pip install .
+poetry config cache-dir $PWD
+poetry config virtualenvs.in-project true
+poetry install
 ```
 
 This environment is duplicated for batch processing on dCache using `batch_requirements.txt`.
@@ -228,7 +226,7 @@ TODO
 
 ### ROOT DataLoader schema
 
-<img src="docs/images/root_dataloader.png" width="700">
+![ROOT_dl](https://i.imgur.com/dGU2xDL.png)
 
 ## Development
 
