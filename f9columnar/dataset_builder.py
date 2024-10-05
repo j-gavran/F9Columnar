@@ -100,7 +100,7 @@ class MergedPhysicsDataset:
 
 class MCSampleWeightsBuilder(ABC):
     def __init__(self):
-        self.campaign_years = load_json("columnar/data/campaigns.json")["campaigns"]
+        self.campaign_years = load_json("f9columnar/data/campaigns.json")["campaigns"]
         self.n_events = None
         self.sample_weights = None
 

@@ -1,7 +1,7 @@
 import json
 import os
 
-DATASET_PATH = "columnar/submit/config"
+DATASET_PATH = "f9columnar/submit/config"
 
 
 def make_datasets_rse(dataset_path=DATASET_PATH):

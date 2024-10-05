@@ -71,7 +71,7 @@ class ActBatchSubmitter:
         self.run_name = jobs_dir.split("/")[-1]
 
         if cluster_lst is None:
-            with open("columnar/submit/config/act-client/config.yaml", "r") as f:
+            with open("f9columnar/submit/config/act-client/config.yaml", "r") as f:
                 config = yaml.safe_load(f)
 
             cluster_lst = config["clusters"]["use"]
