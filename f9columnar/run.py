@@ -214,7 +214,7 @@ class EventTensorLoop:
         desc_ds = "Iterating over data datasets" if is_data else "Iterating over MC datasets"
         desc_dl = "Iterating over data dataloader" if is_data else "Iterating over MC dataloader"
 
-        save_fitted_processors, total = [], 0
+        total = 0
         for dataset in tqdm(datasets, total=len(datasets), desc=desc_ds, leave=True):
             dataloader, num_entries = dataset.dataloader, dataset.num_entries
 
@@ -224,8 +224,6 @@ class EventTensorLoop:
                 for fitted_processors in dataloader:
                     if self.fit_postprocessors:
                         self._fit_postprocessors(fitted_processors, is_data)
-                    else:
-                        save_fitted_processors.append(fitted_processors)
 
                     if "input" in fitted_processors:
                         n_events = fitted_processors["input"].n_events
@@ -239,10 +237,10 @@ class EventTensorLoop:
                     if self.fit_postprocessors:
                         for k in fitted_processors.keys():
                             fitted_processors[k] = None
-
-                        gc.collect()
             else:
                 logging.warning(f"[yellow]No dataloader found for {dataset.name}![/yellow]")
+
+            gc.collect()
 
         bar.close()
         logging.info(f"Total number of events processed: {total}")
@@ -251,10 +249,7 @@ class EventTensorLoop:
             self.cut_flow.plot(is_data)
             self.time_flow.plot(is_data)
 
-        if self.fit_postprocessors:
-            return self
-        else:
-            return save_fitted_processors
+        return self
 
     @timeit(unit="s")
     def run(self, mc_only=False, data_only=False):
