@@ -257,6 +257,14 @@ class NtupleHDF5Writer(HDF5Writer):
         return self
 
     def run(self, processors):
+        if self.is_data and not self._current_is_data:
+            self._current_is_data = True
+            self._current_idx, self._current_shape = 0, self.chunk_shape
+
+        if not self.is_data and self._current_is_data:
+            self._current_is_data = False
+            self._current_idx, self._current_shape = 0, self.chunk_shape
+
         arrays = processors[self.save_node].arrays
         report = processors["input"]._reports[0]
 
