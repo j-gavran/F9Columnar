@@ -38,6 +38,7 @@ class HDF5Writer(Postprocessor):
         [1] - https://docs.h5py.org/en/stable/high/group.html#h5py.Group.create_dataset
         [2] - https://docs.h5py.org/en/stable/high/dataset.html
         [3] - https://pythonforthelab.com/blog/how-to-use-hdf5-files-in-python/
+        [4] - https://blog.janestreet.com/how-to-shuffle-a-big-dataset/
 
         """
         super().__init__(name=name)
