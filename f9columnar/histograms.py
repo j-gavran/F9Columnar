@@ -9,7 +9,7 @@ import hist
 import numpy as np
 
 from f9columnar.processors import Postprocessor, Processor
-from f9columnar.utils.helpers import load_yaml
+from f9columnar.utils.helpers import dump_pickle, load_yaml
 
 
 @dataclass
@@ -364,6 +364,55 @@ class HistogramProcessor(Processor):
 
 
 class HistogramMergerPostprocessor(Postprocessor):
+    def __init__(self, name, save_path=None, mc_hist_name=None, data_hist_name=None):
+        super().__init__(name)
+        self.save_path = save_path
+        self.mc_hist_name = mc_hist_name
+        self.data_hist_name = data_hist_name
+
+        self.merged_hists = {}
+
+    def _merge_hists(self, hists_processor):
+        hists = hists_processor.hists
+
+        if self.is_data and "data" not in self.merged_hists:
+            self.merged_hists["data"] = hists
+            return self
+
+        if not self.is_data and "mc" not in self.merged_hists:
+            self.merged_hists["mc"] = hists
+            return self
+
+        for hist_name, hist_obj in hists.items():
+            if self.is_data:
+                self.merged_hists["data"][hist_name] += hist_obj
+            else:
+                self.merged_hists["mc"][hist_name] += hist_obj
+
+        return self
+
+    def run(self, processors):
+        if self.is_data:
+            if self.data_hist_name:
+                hists_processor = processors[self.data_hist_name]
+                self._merge_hists(hists_processor)
+        else:
+            if self.mc_hist_name:
+                hists_processor = processors[self.mc_hist_name]
+                self._merge_hists(hists_processor)
+
+        return {"processors": processors}
+
+    def save(self):
+        assert ".p" in self.save_path, "Please provide a .p file extension for saving histograms."
+
+        dump_pickle(self.save_path, self.merged_hists)
+
+        logging.info(f"[green]Saved merged histograms to {self.save_path}![/green]")
+        return self
+
+
+class NtupleHistogramMergerPostprocessor(Postprocessor):
     def __init__(
         self,
         name="histogram_merger",
@@ -584,8 +633,7 @@ class HistogramMergerPostprocessor(Postprocessor):
     def save(self):
         assert ".p" in self.save_path, "Please provide a .p file extension for saving histograms."
 
-        with open(self.save_path, "wb") as f:
-            pickle.dump(self.merged_hists, f)
+        dump_pickle(self.save_path, self.merged_hists)
 
         logging.info(f"[green]Saved merged histograms to {self.save_path}![/green]")
         return self
