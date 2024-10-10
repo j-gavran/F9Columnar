@@ -56,7 +56,7 @@ class HDF5LoaderGenerator:
 
     def __next__(self):
         chunk_arrays = self._load_chunk()
-        report_dct = self._make_report()
+        report_dct = [self._make_report()]
 
         if self.processors is not None:
             return self.processors.fit(chunk_arrays, report_dct)
@@ -109,7 +109,7 @@ class PiledHDF5LoaderGenerator:
 
     def __next__(self):
         pile_arrays = self._load_pile()
-        report_dct = self._make_report()
+        report_dct = [self._make_report()]
 
         if self.processors is not None:
             return self.processors.fit(pile_arrays, report_dct)
