@@ -5,6 +5,7 @@ import os
 import pickle
 from abc import ABC, abstractmethod
 
+from f9columnar.hdf5_dataloader import get_hdf5_dataloader
 from f9columnar.root_dataloader import get_root_dataloader
 from f9columnar.utils.helpers import load_json, load_yaml
 from f9columnar.utils.regex_helpers import extract_campaign_from_file
@@ -53,6 +54,45 @@ class PhysicsDataset:
             self.root_files,
             self.name,
             root_files_desc_dct=self.root_files_desc_dct,
+            processors=processors,
+            **self.dataloader_config,
+        )
+        return self
+
+
+class HDF5PhysicsDataset:
+    def __init__(self, name, file_path, is_data):
+        self.name = name
+        self.file_path = file_path
+        self.is_data = is_data
+
+        self.dataset_name = "data" if is_data else "mc"
+
+        self.hdf_file_desc_dct = None
+        self.dataloader_config, self.dataloader, self.num_entries = None, None, None
+
+    def _setup_hdf_file_desc_dct(self):
+        pop_attrs = ["dataloader", "num_entries", "hdf_file_desc_dct"]
+
+        dct = copy.deepcopy(self.__dict__)
+        for attr in pop_attrs:
+            dct.pop(attr, None)
+
+        return dct
+
+    def setup_dataloader(self, **kwargs):
+        assert "processors" not in kwargs, "Processors should not be passed in setup_dataloader!"
+        self.dataloader_config = kwargs
+
+        self.hdf_file_desc_dct = self._setup_hdf_file_desc_dct()
+
+        return self
+
+    def init_dataloader(self, processors=None):
+        self.dataloader, self.num_entries = get_hdf5_dataloader(
+            self.file_path,
+            self.dataset_name,
+            desc_dct=self.hdf_file_desc_dct,
             processors=processors,
             **self.dataloader_config,
         )
