@@ -68,6 +68,10 @@ class CutFlow:
         for name, processor_dct in flow_dct.items():
             processor_names = list(processor_dct.keys())
 
+            if len(processor_names) == 0:
+                logging.warning("No processors in cut flow!")
+                return None
+
             x_values, y_values = [], []
             for i, cut_values in enumerate(processor_dct.values()):
                 cut_values = np.array(cut_values)
@@ -128,6 +132,10 @@ class TimeFlow(CutFlow):
 
         for name, processor_dct in flow_dct.items():
             processor_names = list(processor_dct.keys())
+
+            if len(processor_names) == 0:
+                logging.warning("No processors in time flow!")
+                return None
 
             x_values, y_values = [], []
             for i, time_values in enumerate(processor_dct.values()):
