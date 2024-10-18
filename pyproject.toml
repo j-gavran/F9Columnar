@@ -13,7 +13,7 @@ torch = {version = "2.4.0", optional = true}
 numpy = "2.0.2"
 pandas = "2.2.2"
 scipy = "1.14.1"
-sympy = "1.13.2"
+sympy = "1.13.1"
 tables = "3.10.1"
 uncertainties = "3.2.2"
 numba = "0.60.0"
