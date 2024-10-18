@@ -1,7 +1,7 @@
 [tool.poetry]
 name = "f9columnar"
-version = "0.1.7"
-description = "F9 columnar analysis utils."
+version = "0.1.8"
+description = "Columnar analysis utils."
 authors = ["Jan Gavranovic <jan.gavranovic@cern.ch>"]
 readme = "README.md"
 repository = "https://gitlab.cern.ch/ijs-f9-ljubljana/f9columnar"
@@ -9,7 +9,7 @@ license = "MIT"
 
 [tool.poetry.dependencies]
 python = "^3.11"
-torch = "2.4.0"
+torch = {version = "2.4.0", optional = true}
 numpy = "2.0.2"
 pandas = "2.2.2"
 scipy = "1.14.1"
@@ -32,9 +32,10 @@ mplhep = "^0.3.50"
 uproot = "5.3.10"
 awkward = "2.6.7"
 vector = "1.4.1"
-pyhf = "0.7.6"
-iminuit = "2.28.0"
 hist = {extras = ["plot"], version = "2.7.3"}
+
+[tool.poetry.extras]
+torch = ["torch"]
 
 [tool.poetry.group.dev.dependencies]
 pre-commit = "^3.8.0"
