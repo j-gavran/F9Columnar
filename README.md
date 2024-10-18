@@ -6,7 +6,20 @@
 
 ### User install
 
-To install the package use `pip`:
+#### With PyTorch GPU
+
+```shell
+pip install f9columnar[torch]
+```
+
+#### With PyTorch CPU
+
+```shell
+pip install f9columnar
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+```
+
+#### Without PyTorch
 
 ```shell
 pip install f9columnar
@@ -19,7 +32,7 @@ Use [poetry](https://python-poetry.org/) to install the required packages:
 ```shell
 poetry config cache-dir $PWD
 poetry config virtualenvs.in-project true
-poetry install
+poetry install -E torch
 ```
 
 This environment is duplicated for batch processing on dCache using `batch_requirements.txt`.
@@ -111,7 +124,7 @@ The following commands are useful (see `act --help` for more):
 The main idea is to have a columnar event loop that returns arrays of events. The code and usage is the same as in a standard torch training loop over epochs, but instead of having epochs we iterate over batches of events.
 
 ```python
-from columnar.root_dataloader import get_root_dataloader
+from f9columnar.root_dataloader import get_root_dataloader
 
 def filter_branch(branch):
     # select only these two branches
@@ -139,9 +152,9 @@ for events in root_dataloader:
 Doing calculations on arrays inside of workers can be done using a `Processor`. Many processors can be chained together into a `ProcessorsGraph` (DAG) to perform more complex calculations. Processors are applied to the arrays in the order given by the topological sort of the DAG. Note that each worker runs the same processor graph on batches of array events and returns the result to the event loop when done. So in the above example there would be 12 (`num_workers`) processor graphs running in parallel on small batches of events. An example of calculating tau visible mass and then applying a cut on this variable is shown below.
 
 ```python
-from columnar.processor import ProcessorsGraph, CheckpointProcessor
-from columnar.collections import Variable, VariableCollection, Cut, CutCollection
-from columnar.histograms import HistogramProcessor
+from f9columnar.processor import ProcessorsGraph, CheckpointProcessor
+from f9columnar.object_collections import Variable, VariableCollection, Cut, CutCollection
+from f9columnar.histograms import HistogramProcessor
 
 class VisibleMass(Variable): # Variable is a Processor
     name = "vis_mass" # processor name
