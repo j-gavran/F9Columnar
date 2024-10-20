@@ -1,11 +1,15 @@
 import logging
+import os
 
 import pandas as pd
 
 
 class XsecDB:
-    def __init__(self, path, names=None, add_effective_xsec=True, add_br=True, correct_higher_order=True):
-        self.path = path
+    def __init__(self, pmg_mc, names=None, add_effective_xsec=True, add_br=True, correct_higher_order=True):
+        assert pmg_mc in ["mc16", "mc21"]
+        file_name = f"PMGxsecDB_{pmg_mc}.txt"
+
+        self.path = f"{os.path.dirname(os.path.abspath(__file__))}/../data/{file_name}"
         self.add_effective_xsec = add_effective_xsec
         self.add_br = add_br
         self.correct_higher_order = correct_higher_order
