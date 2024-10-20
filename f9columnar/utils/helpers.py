@@ -53,6 +53,11 @@ def load_yaml(file_path):
     return dct
 
 
+def dump_yaml(dct, file_path, indent=2):
+    with open(file_path, "w") as f:
+        yaml.dump(dct, f, default_flow_style=False, indent=indent)
+
+
 def get_ms_time():
     return time.time_ns() // 1_000_000
 
@@ -86,8 +91,11 @@ def flatten_list(lst):
     return list(itertools.chain(*lst))
 
 
-def load_luminosity(path):
-    lumi_dct = load_json(path)
+def load_luminosity(json_path=None):
+    if json_path is None:
+        json_path = f"{os.path.dirname(os.path.abspath(__file__))}/../data/luminosity.json"
+
+    lumi_dct = load_json(json_path)
 
     lumi = {int(k): float(v) for k, v in lumi_dct["lumi"].items()}
     lumi_scale = {int(k): float(v) for k, v in lumi_dct["lumi_scale"].items()}
