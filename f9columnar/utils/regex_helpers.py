@@ -32,3 +32,14 @@ def extract_year_from_file(file_name):
         year = None
 
     return year
+
+
+def extract_user_from_file(file_name):
+    match = re.search(r"user\.([^.]+)\.", file_name)
+
+    if match:
+        user = match.group(1)
+    else:
+        user = None
+
+    return user
