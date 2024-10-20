@@ -1,7 +1,8 @@
 import logging
 import os
 
-from f9columnar.utils.helpers import dump_yaml, load_yaml
+import pandas as pd
+
 from f9columnar.utils.rucio_db import RucioDB
 
 
@@ -15,58 +16,58 @@ class NtupleConfigGenerator:
         self.rucio_db = RucioDB()(df_id)
 
     def generate_default_config(self, force=False):
-        yaml_path = f"{self.data_path}/default_config.yaml"
+        csv_path = f"{self.data_path}/default_config.csv"
 
-        if os.path.exists(yaml_path):
-            logging.info("default_config.yaml already exists")
+        if os.path.exists(csv_path):
+            logging.info("default_config.csv already exists")
 
             if not force:
                 return None
             else:
-                logging.warning("Making a new default_config.yaml")
+                logging.warning("Making a new default_config.csv")
 
-        data = self.rucio_db[self.rucio_db["is_data"] == True]["dataset_name"].unique()
-        mc = self.rucio_db[self.rucio_db["is_data"] == False]["dataset_name"].unique()
+        config_selection = self.rucio_db[["dataset_name", "is_data", "version"]].drop_duplicates()
+        config_selection.reset_index(drop=True, inplace=True)
+        config_selection.sort_values(by=["dataset_name", "is_data", "version"], inplace=True)
 
-        yaml_dct = {"data": sorted(data.tolist()), "mc": sorted(mc.tolist())}
-
-        dump_yaml(yaml_dct, yaml_path)
+        config_selection.to_csv(csv_path, index=False)
 
         return self
 
     def load_default_config(self):
-        yaml_path = f"{self.data_path}/default_config.yaml"
+        csv_path = f"{self.data_path}/default_config.csv"
 
-        if not os.path.exists(yaml_path):
+        if not os.path.exists(csv_path):
             logging.error("default_config.yaml does not exist")
             return None
 
-        return load_yaml(yaml_path)
+        return pd.read_csv(csv_path)
 
-    def modify_config(self, new_config_name, data_func=None, mc_func=None):
-        yaml_path = f"{self.data_path}/default_config.yaml"
+    def modify_config(self, new_config_name, data_name_func=None, mc_name_func=None, latest_version=True):
+        csv_path = f"{self.data_path}/default_config.csv"
 
-        if not os.path.exists(yaml_path):
-            logging.error("default_config.yaml does not exist")
+        if not os.path.exists(csv_path):
+            logging.error("default_config.csv does not exist")
             return None
 
-        yaml_dct = load_yaml(yaml_path)
-        new_yaml_dct = {"data": [], "mc": []}
+        config_selection = pd.read_csv(csv_path)
 
-        if data_func is not None:
-            for field in yaml_dct["data"]:
-                result = data_func(field)
-                if result:
-                    new_yaml_dct["data"].append(result)
+        config_data_selection = config_selection[config_selection["is_data"] == True]
+        config_mc_selection = config_selection[config_selection["is_data"] == False]
 
-        if mc_func is not None:
-            for field in yaml_dct["mc"]:
-                result = mc_func(field)
-                if result:
-                    new_yaml_dct["mc"].append(result)
+        if data_name_func is not None:
+            config_data_selection = config_data_selection[config_data_selection["dataset_name"].apply(data_name_func)]
 
-        new_yaml_path = f"{self.data_path}/{new_config_name}.yaml"
+        if mc_name_func is not None:
+            config_mc_selection = config_mc_selection[config_mc_selection["dataset_name"].apply(mc_name_func)]
 
-        dump_yaml(new_yaml_dct, new_yaml_path)
+        config_selection = pd.concat([config_data_selection, config_mc_selection])
+
+        if latest_version:
+            config_selection["version"] = pd.Categorical(config_selection["version"], ordered=True)
+            config_selection = config_selection.sort_values(by=["dataset_name", "version"], ascending=[True, False])
+            config_selection = config_selection.drop_duplicates(subset="dataset_name", keep="first")
+
+        config_selection.to_csv(f"{self.data_path}/{new_config_name}.csv", index=False)
 
         return self

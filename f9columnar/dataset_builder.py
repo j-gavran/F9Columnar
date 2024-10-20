@@ -7,7 +7,6 @@ import pandas as pd
 
 from f9columnar.hdf5_dataloader import get_hdf5_dataloader
 from f9columnar.root_dataloader import get_root_dataloader
-from f9columnar.utils.helpers import load_yaml
 from f9columnar.utils.rucio_db import RucioDB
 from f9columnar.utils.rucio_utils import make_rucio_url
 from f9columnar.utils.xsec_db import XsecDB
@@ -250,7 +249,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
         if config_name is None:
             config_name = "default_config"
 
-        self.config = load_yaml(f"{self.data_path}/{config_name}.yaml")
+        self.config = pd.read_csv(f"{self.data_path}/{config_name}.csv")
 
         if ntuple_location is not None:
             self.ntuple_location = ntuple_location
@@ -267,7 +266,12 @@ class NtupleDatasetBuilder(DatasetBuilder):
         self.mc_datasets, self.data_datasets = [], []
 
     def _apply_config(self):
-        pass
+        dfs = []
+        for dataset_name, version in zip(self.config["dataset_name"], self.config["version"]):
+            mask = (self.rucio_db["dataset_name"] == dataset_name) & (self.rucio_db["version"] == version)
+            dfs.append(self.rucio_db[mask])
+
+        self.rucio_db = pd.concat(dfs)
 
     def _make_root_files(self, files, users=None, return_base_files=False):
         root_base_files = [f"{f}.tree.root" for f in files]
