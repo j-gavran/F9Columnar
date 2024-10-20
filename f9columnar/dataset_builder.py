@@ -263,6 +263,8 @@ class NtupleDatasetBuilder(DatasetBuilder):
         self.rucio_db = RucioDB()(df_id)
         self.xsec_db = XsecDB(pmg_mc)()
 
+        self._apply_config()
+
         self.mc_datasets, self.data_datasets = [], []
 
     def _apply_config(self):
