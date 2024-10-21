@@ -85,7 +85,7 @@ class NtupleConfigGenerator:
                     new_yaml_dct["mc"].pop(mc_name, None)
 
             for name in drop_mc_names:
-                if name in mc_name:
+                if name == mc_name[:-6]:
                     new_yaml_dct["mc"].pop(mc_name, None)
 
         new_yaml_path = f"{self.data_path}/{new_config_name}.yaml"
