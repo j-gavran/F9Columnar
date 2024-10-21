@@ -76,6 +76,25 @@ class RucioHandler:
 
         return rse_files
 
+    def download_from_file_list(self, file_lst, dir_name):
+        files_path = f"{self.data_path}/{dir_name}"
+
+        present_files = glob(f"{files_path}/*")
+        for f in present_files:
+            base_f = os.path.basename(f)
+            if base_f in file_lst:
+                file_lst.remove(base_f)
+
+        if len(file_lst) == 0:
+            logging.warning("All files already downloaded!")
+            return None
+        else:
+            files = " ".join(file_lst)
+
+        os.system(f"rucio download {files} --no-subdir --dir {files_path}")
+
+        return file_lst
+
 
 def make_rucio_url(user, file):
     """Make a rucio URL for batch processing.
