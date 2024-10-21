@@ -2,6 +2,8 @@ import copy
 import logging
 import os
 
+import pandas as pd
+
 from f9columnar.utils.helpers import dump_yaml, load_yaml
 from f9columnar.utils.rucio_db import RucioDB
 
@@ -93,3 +95,30 @@ class NtupleConfigGenerator:
         dump_yaml(new_yaml_dct, new_yaml_path)
 
         return self
+
+
+def apply_config_to_db(config_name, rucio_db, data_path=None):
+    if data_path is not None:
+        data_path = data_path
+    else:
+        data_path = os.environ.get("DATA_PATH", None)
+
+    config = load_yaml(f"{data_path}/{config_name}.yaml")
+
+    dfs = []
+
+    for data_name in config["data"]:
+        data_selection = rucio_db[rucio_db["dataset_name"] == data_name]
+        dfs.append(data_selection)
+
+    for mc_name, dsids in config["mc"].items():
+        mc_selection = rucio_db[rucio_db["dataset_name"] == mc_name]
+
+        for dsid in dsids:
+            dsid_selection = mc_selection[mc_selection["dsid"] == dsid]
+            dfs.append(dsid_selection)
+
+    new_rucio_db = pd.concat(dfs)
+    new_rucio_db.reset_index(drop=True, inplace=True)
+
+    return new_rucio_db

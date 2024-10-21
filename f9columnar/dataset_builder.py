@@ -7,6 +7,7 @@ import pandas as pd
 
 from f9columnar.hdf5_dataloader import get_hdf5_dataloader
 from f9columnar.root_dataloader import get_root_dataloader
+from f9columnar.utils.config_utils import apply_config_to_db
 from f9columnar.utils.helpers import load_yaml
 from f9columnar.utils.rucio_db import RucioDB
 from f9columnar.utils.rucio_utils import make_rucio_url
@@ -244,6 +245,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
         max_root_files=None,
         pmg_mc="mc16",
         df_id="hist",
+        apply_config=True,
     ):
         super().__init__(data_path=data_path)
 
@@ -264,25 +266,10 @@ class NtupleDatasetBuilder(DatasetBuilder):
         self.rucio_db = RucioDB()(df_id)
         self.xsec_db = XsecDB(pmg_mc)()
 
-        self._apply_config()
+        if apply_config:
+            self.rucio_db = apply_config_to_db(config_name, self.rucio_db)
 
         self.mc_datasets, self.data_datasets = [], []
-
-    def _apply_config(self):
-        dfs = []
-
-        for data_name in self.config["data"]:
-            data_selection = self.rucio_db[self.rucio_db["dataset_name"] == data_name]
-            dfs.append(data_selection)
-
-        for mc_name, dsids in self.config["mc"].items():
-            mc_selection = self.rucio_db[self.rucio_db["dataset_name"] == mc_name]
-
-            for dsid in dsids:
-                dsid_selection = mc_selection[mc_selection["dsid"] == dsid]
-                dfs.append(dsid_selection)
-
-        self.rucio_db = pd.concat(dfs)
 
     def _make_root_files(self, files, users=None, return_base_files=False):
         root_base_files = [f"{f}.tree.root" for f in files]
