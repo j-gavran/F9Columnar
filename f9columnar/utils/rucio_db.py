@@ -141,7 +141,7 @@ class RucioDB:
 
         return self
 
-    def to_dataframe(self, df_id=None, save=True, force=False):
+    def to_dataframe(self, df_id=None, save=True, force=False, latest=True):
         if df_id is None:
             df_id = self.df_id
 
@@ -168,6 +168,20 @@ class RucioDB:
                 df_lst.append({**dataset_dct, **data_dct})
 
         self.rucio_db = pd.DataFrame(df_lst)
+
+        if latest:
+            dataset_names, dfs = self.rucio_db["dataset_name"].unique(), []
+
+            for dataset_name in dataset_names:
+                versions = self.rucio_db[self.rucio_db["dataset_name"] == dataset_name]["version"].unique()
+                keep_version = versions[-1]
+                dfs.append(
+                    self.rucio_db[
+                        (self.rucio_db["dataset_name"] == dataset_name) & (self.rucio_db["version"] == keep_version)
+                    ]
+                )
+
+            self.rucio_db = pd.concat(dfs)
 
         if save:
             self.rucio_db.to_csv(csv_path, index=False, sep=",", na_rep="NULL")

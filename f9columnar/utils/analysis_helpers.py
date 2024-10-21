@@ -1,8 +1,8 @@
+import copy
 import logging
 import os
 
-import pandas as pd
-
+from f9columnar.utils.helpers import dump_yaml, load_yaml
 from f9columnar.utils.rucio_db import RucioDB
 
 
@@ -16,58 +16,80 @@ class NtupleConfigGenerator:
         self.rucio_db = RucioDB()(df_id)
 
     def generate_default_config(self, force=False):
-        csv_path = f"{self.data_path}/default_config.csv"
+        yaml_path = f"{self.data_path}/default_config.yaml"
 
-        if os.path.exists(csv_path):
-            logging.info("default_config.csv already exists")
+        if os.path.exists(yaml_path):
+            logging.info("default_config.yaml already exists")
 
             if not force:
                 return None
             else:
-                logging.warning("Making a new default_config.csv")
+                logging.warning("Making a new default_config.yaml")
 
-        config_selection = self.rucio_db[["dataset_name", "is_data", "version"]].drop_duplicates()
-        config_selection.reset_index(drop=True, inplace=True)
-        config_selection.sort_values(by=["dataset_name", "is_data", "version"], inplace=True)
+        data_selection = self.rucio_db[self.rucio_db["is_data"] == True]
+        data = data_selection["dataset_name"].unique()
+        data = sorted(data.tolist())
 
-        config_selection.to_csv(csv_path, index=False)
+        mc_selection = self.rucio_db[self.rucio_db["is_data"] == False]
+        mc = mc_selection["dataset_name"].unique()
+        mc = sorted(mc.tolist())
+
+        mc_dsids = {}
+
+        for mc_name in mc:
+            dsids = mc_selection[mc_selection["dataset_name"] == mc_name]["dsid"].unique()
+            mc_dsids[mc_name] = sorted(dsids.astype(int).tolist())
+
+        yaml_dct = {"data": data, "mc": mc_dsids}
+
+        dump_yaml(yaml_dct, yaml_path)
 
         return self
 
     def load_default_config(self):
-        csv_path = f"{self.data_path}/default_config.csv"
+        yaml_path = f"{self.data_path}/default_config.yaml"
 
-        if not os.path.exists(csv_path):
+        if not os.path.exists(yaml_path):
             logging.error("default_config.yaml does not exist")
             return None
 
-        return pd.read_csv(csv_path)
+        return load_yaml(yaml_path)
 
-    def modify_config(self, new_config_name, data_name_func=None, mc_name_func=None, latest_version=True):
-        csv_path = f"{self.data_path}/default_config.csv"
+    def modify_config(self, new_config_name, drop_years=None, drop_mc_names=None, drop_campaigns=None):
+        yaml_path = f"{self.data_path}/default_config.yaml"
 
-        if not os.path.exists(csv_path):
-            logging.error("default_config.csv does not exist")
+        if not os.path.exists(yaml_path):
+            logging.error("default_config.yaml does not exist")
             return None
 
-        config_selection = pd.read_csv(csv_path)
+        if drop_mc_names is None:
+            drop_mc_names = []
 
-        config_data_selection = config_selection[config_selection["is_data"] == True]
-        config_mc_selection = config_selection[config_selection["is_data"] == False]
+        if drop_years is None:
+            drop_years = []
 
-        if data_name_func is not None:
-            config_data_selection = config_data_selection[config_data_selection["dataset_name"].apply(data_name_func)]
+        if drop_campaigns is None:
+            drop_campaigns = []
 
-        if mc_name_func is not None:
-            config_mc_selection = config_mc_selection[config_mc_selection["dataset_name"].apply(mc_name_func)]
+        yaml_dct = load_yaml(yaml_path)
+        new_yaml_dct = copy.deepcopy(yaml_dct)
 
-        config_selection = pd.concat([config_data_selection, config_mc_selection])
+        for data_year in yaml_dct["data"]:
+            for year in drop_years:
+                if str(year) in data_year:
+                    new_yaml_dct["data"].remove(data_year)
 
-        if latest_version:
-            config_selection["version"] = pd.Categorical(config_selection["version"], ordered=True)
-            config_selection = config_selection.sort_values(by=["dataset_name", "version"], ascending=[True, False])
-            config_selection = config_selection.drop_duplicates(subset="dataset_name", keep="first")
+        for mc_name in yaml_dct["mc"].keys():
+            for campaign in drop_campaigns:
+                if campaign in mc_name:
+                    new_yaml_dct["mc"].pop(mc_name, None)
 
-        config_selection.to_csv(f"{self.data_path}/{new_config_name}.csv", index=False)
+            for name in drop_mc_names:
+                if name in mc_name:
+                    new_yaml_dct["mc"].pop(mc_name, None)
+
+        new_yaml_path = f"{self.data_path}/{new_config_name}.yaml"
+
+        dump_yaml(new_yaml_dct, new_yaml_path)
 
         return self
