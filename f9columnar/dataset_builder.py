@@ -8,7 +8,6 @@ import pandas as pd
 from f9columnar.hdf5_dataloader import get_hdf5_dataloader
 from f9columnar.root_dataloader import get_root_dataloader
 from f9columnar.utils.config_utils import apply_config_to_db
-from f9columnar.utils.helpers import load_yaml
 from f9columnar.utils.rucio_db import RucioDB
 from f9columnar.utils.rucio_utils import make_rucio_url
 from f9columnar.utils.xsec_db import XsecDB
@@ -245,14 +244,8 @@ class NtupleDatasetBuilder(DatasetBuilder):
         max_root_files=None,
         pmg_mc="mc16",
         df_id="hist",
-        apply_config=True,
     ):
         super().__init__(data_path=data_path)
-
-        if config_name is None:
-            config_name = "default_config"
-
-        self.config = load_yaml(f"{self.data_path}/{config_name}.yaml")
 
         if ntuple_location is not None:
             self.ntuple_location = ntuple_location
@@ -261,14 +254,13 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
         assert self.ntuple_location is not None, "NTUPLE_LOCATION not set!"
 
-        self.max_root_files = max_root_files
+        self.rucio_db = RucioDB(data_path=self.data_path)(df_id)
 
-        self.rucio_db = RucioDB()(df_id)
-        self.xsec_db = XsecDB(pmg_mc)()
-
-        if apply_config:
+        if config_name:
             self.rucio_db = apply_config_to_db(config_name, self.rucio_db)
 
+        self.max_root_files = max_root_files
+        self.xsec_db = XsecDB(pmg_mc)()
         self.mc_datasets, self.data_datasets = [], []
 
     def _make_root_files(self, files, users=None, return_base_files=False):
