@@ -134,13 +134,13 @@ class NtupleMCDataset(NtuplePhysicsDataset):
             self.sample_weights = None
 
     def _setup_weights(self):
-        full_file_names = self.dataset_selection["full_file_name"]
+        root_files = self.dataset_selection["root_file"]
         eff_xsecs = self.dataset_selection["eff_xsec"]
 
         sample_weights = {}
 
-        for full_file_name, eff_xsec in zip(full_file_names, eff_xsecs):
-            sample_weights[full_file_name] = eff_xsec
+        for root_file, eff_xsec in zip(root_files, eff_xsecs):
+            sample_weights[os.path.basename(root_file)] = eff_xsec
 
         return sample_weights
 
@@ -389,4 +389,4 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
     def init(self, processors=None):
         self.init_dataloaders(processors=processors)
-        return self
+        return self.mc_datasets, self.data_datasets
