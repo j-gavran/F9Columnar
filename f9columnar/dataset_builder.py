@@ -87,15 +87,15 @@ class NtuplePhysicsDataset(PhysicsDataset):
         pop_attrs = ["dataloader", "num_entries", "file_desc_dct"]
         file_desc_dct = {}
 
-        full_file_names = self.dataset_selection["full_file_name"]
+        root_files = self.dataset_selection["root_file"]
 
-        for full_file_name in full_file_names:
+        for root_file in root_files:
             dct = copy.deepcopy(self.__dict__)
 
             for attr in pop_attrs:
                 dct.pop(attr, None)
 
-            file_desc_dct[full_file_name] = dct
+            file_desc_dct[root_file] = dct
 
         return file_desc_dct
 
@@ -110,7 +110,7 @@ class NtuplePhysicsDataset(PhysicsDataset):
         return self
 
     def init_dataloader(self, processors=None):
-        root_files = self.dataset_selection["root_files"].tolist()
+        root_files = self.dataset_selection["root_file"].tolist()
 
         self.dataloader, self.num_entries = get_root_dataloader(
             root_files,
@@ -183,7 +183,7 @@ class NtupleMergedPhysicsDataset:
 
     def init_dataloader(self, processors=None):
         dataset_selection = pd.concat(self.dataset_selection)
-        root_files = dataset_selection["root_files"].tolist()
+        root_files = dataset_selection["root_file"].tolist()
 
         self.dataloader, self.num_entries = get_root_dataloader(
             root_files,
@@ -303,7 +303,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
             full_file_names = dataset_selection["full_file_name"]
             users = dataset_selection["user"]
 
-            dataset_selection["root_files"] = self._make_root_files(full_file_names, users)
+            dataset_selection["root_file"] = self._make_root_files(full_file_names, users)
 
             dsids = dataset_selection["dsid"].astype(int).tolist()
             eff_xsecs = []
@@ -338,7 +338,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
             full_file_names = dataset_selection["full_file_name"]
             users = dataset_selection["user"]
 
-            dataset_selection["root_files"] = self._make_root_files(full_file_names, users)
+            dataset_selection["root_file"] = self._make_root_files(full_file_names, users)
 
             if self.max_root_files is not None:
                 dataset_selection = self._split_for_max_root_files(dataset_selection)
