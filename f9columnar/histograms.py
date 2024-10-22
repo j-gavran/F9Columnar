@@ -9,7 +9,7 @@ import hist
 import numpy as np
 
 from f9columnar.processors import Postprocessor, Processor
-from f9columnar.utils.helpers import dump_pickle, load_yaml
+from f9columnar.utils.helpers import dump_pickle
 
 
 @dataclass
@@ -363,7 +363,7 @@ class HistogramProcessor(Processor):
         return {"arrays": arrays}
 
 
-class HistogramMergerPostprocessor(Postprocessor):
+class HistogramMerger(Postprocessor):
     def __init__(self, name, save_path=None, mc_hist_name=None, data_hist_name=None):
         super().__init__(name)
         self.save_path = save_path
@@ -412,227 +412,76 @@ class HistogramMergerPostprocessor(Postprocessor):
         return self
 
 
-class NtupleHistogramMergerPostprocessor(Postprocessor):
+class NtupleHistogramMerger(Postprocessor):
     def __init__(
         self,
         name="histogram_merger",
         save_path=None,
-        sample_config_path=None,
-        sample_config=None,
         mc_hist_name=None,
         data_hist_name=None,
+        merge_years=True,
+        merge_campaigns=True,
     ):
-        """Merges histograms for each MC sample and data.
-
-        Parameters
-        ----------
-        sample_config_path : str, optional
-            Path to the sample config yaml file, by default None.
-        sample_config : dict, optional
-            Sample config dict if no yaml file, by default None.
-        mc_hist_name : str, optional
-            Name of the MC histogram processor, by default None.
-        data_hist_name : _type_, optional
-            Name of the data histogram processor, by default None.
-        """
         super().__init__(name, save_path)
-        self.sample_config_path = sample_config_path
-
-        if sample_config_path is not None:
-            self.sample_config = load_yaml(self.sample_config_path)
-        else:
-            self.sample_config = sample_config
+        assert ".p" in self.save_path, "Please provide a .p file extension for saving histograms."
 
         self.mc_hist_name, self.data_hist_name = mc_hist_name, data_hist_name
+        self.merge_years, self.merge_campaigns = merge_years, merge_campaigns
 
-        self.mc_dsids_dct = self._build_mc_dsids_dct()
         self.merged_hists = {}
 
-    def _build_mc_dsids_dct(self):
-        """Build a dictionary of MC sample names and their corresponding DSIDs.
-
-        Returns
-        -------
-        dict
-            {mc_name1: [dsid1, dsid2, ...], mc_name2: [dsid1, dsid2, ...], ...}
-        """
-        mc_dsids_dct = {}
-
-        for name, dsids_lst in self.sample_config["samples"].items():
-            mc_dsids_dct[name] = dsids_lst
-
-        return mc_dsids_dct
-
-    def _search_dsid(self, dsid):
-        """For a given DSID, search for the corresponding MC sample name.
-
-        Parameters
-        ----------
-        dsid : int
-            DSID of the MC sample.
-
-        Returns
-        -------
-        str
-            MC sample name corresponding to the DSID.
-        """
-        for k, v in self.mc_dsids_dct.items():
-            if dsid in v:
-                return k
-        return None
-
-    def _build_merged_hists_dct(self, hists_processor):
-        """Build a dictionary of merged histograms for each MC sample.
-
-        Parameters
-        ----------
-        hists_processor : HistogramProcessor
-            Histogram processor object.
-
-        Raises
-        ------
-        AssertionError
-            If more than one MC sample name or DSID is found.
-
-        Returns
-        -------
-        dict
-            {mc_name1: [hist1, hist2, ...], mc_name2: [hist1, hist2, ...], ...}
-        """
-        merged_hists_dct = {k: [] for k in self.mc_dsids_dct.keys()}
-
-        hists = hists_processor.hists
-        metadata = hists_processor.hists_metadata
+    def _get_name_hists_dct(self, hists, hists_metadata):
+        name_hists_dct = {}
 
         for hist_name, hist_obj in hists.items():
 
-            mc_names, dsids = [], []
-            for metadata_dct in metadata[hist_name]:
-                mc_names.append(metadata_dct["name"])
-                dsids.append(metadata_dct["dsid"])
+            dataset_names = []
+            for metadata_dct in hists_metadata[hist_name]:
+                dataset_names.append(metadata_dct["name"])
 
-            assert len(set(mc_names)) == 1 and len(set(dsids)) == 1
-            dsid = dsids[0]
+            assert len(set(dataset_names)) == 1
+            dataset_name = dataset_names[0]
 
-            key_name = self._search_dsid(dsid)
+            if self.is_data and self.merge_years:
+                dataset_name = "_".join(dataset_name.split("_")[:-1])
 
-            merged_hists_dct[key_name].append(hist_obj)
+            if not self.is_data and self.merge_campaigns:
+                dataset_name = "_".join(dataset_name.split("_")[:-1])
 
-        return merged_hists_dct
+            if dataset_name not in name_hists_dct:
+                name_hists_dct[dataset_name] = {}
 
-    def _group_hists(self, merged_hists_dct):
-        """Group histograms by their name for each MC sample and histogram name (e.g. variable in histogram).
+            name_hists_dct[dataset_name][hist_name] = hist_obj
 
-        Parameters
-        ----------
-        merged_hists_dct : dict
-            Dictionary from _build_merged_hists_dct method.
+        return name_hists_dct
 
-        Returns
-        -------
-        dict
-            {mc_name1: {hist_name1: [hist1, hist2, ...], hist_name2: [hist1, hist2, ...], ...}, mc_name2: {...}, ...}
-        """
-        group_merged_hists_dct = {k: {} for k in merged_hists_dct.keys()}
-
-        for mc_name, hists_lst in merged_hists_dct.items():
-            for hist_obj in hists_lst:
-                hist_name = hist_obj.name
-
-                if hist_name not in group_merged_hists_dct[mc_name]:
-                    group_merged_hists_dct[mc_name][hist_name] = []
-
-                group_merged_hists_dct[mc_name][hist_name].append(hist_obj)
-
-        return group_merged_hists_dct
-
-    def _merge_existing_mc_hists(self, merged_final_hists):
-        """Merges the final histograms with the existing merged histograms.
-
-        Parameters
-        ----------
-        merged_final_hists : dict
-            Dictionary of final merged histograms from merge method.
-
-        Returns
-        -------
-        self
-
-        """
-        if len(self.merged_hists) == 0:
-            self.merged_hists = merged_final_hists
-            return self
-
-        for mc_name_new, hists_dct_new in merged_final_hists.items():
-            if mc_name_new in self.merged_hists:
-                hists_dct_self = self.merged_hists[mc_name_new]
-
-                for hist_name_new, hist_new in hists_dct_new.items():
-                    if hist_name_new in hists_dct_self:
-                        self.merged_hists[mc_name_new][hist_name_new] += hist_new
-                    else:
-                        self.merged_hists[mc_name_new][hist_name_new] = hist_new
-
+    def _merge(self, name_hists_dct):
+        for name, hists_dct in name_hists_dct.items():
+            if name not in self.merged_hists:
+                self.merged_hists[name] = hists_dct
             else:
-                self.merged_hists[mc_name_new] = hists_dct_new
+                for hist_name, hist_obj in hists_dct.items():
+                    self.merged_hists[name][hist_name] += hist_obj
 
-        return self
-
-    def _merge_mc(self, hists_processor):
-        merged_hists_dct = self._build_merged_hists_dct(hists_processor)
-        group_merged_hists_dct = self._group_hists(merged_hists_dct)
-
-        merged_final_hists = {k: {} for k in merged_hists_dct.keys()}
-
-        for mc_name, hists_dct in group_merged_hists_dct.items():
-            for hist_name, hist_lst in hists_dct.items():
-                merged_final_hists[mc_name][hist_name] = sum(hist_lst)
-
-        self._merge_existing_mc_hists(merged_final_hists)
-
-        return self
-
-    def _merge_data(self, hists_processor):
-        hists = hists_processor.hists
-
-        if "data" not in self.merged_hists:
-            self.merged_hists["data"] = hists
-            return self
-
-        for hist_name, hist_obj in hists.items():
-            self.merged_hists["data"][hist_name] += hist_obj
-
-        return self
+        return self.merged_hists
 
     def run(self, processors):
-        """Merge histograms for each MC sample from a histogram processor.
-
-        Parameters
-        ----------
-        hists_processor : HistogramProcessor
-            Histogram processor object.
-
-        Builds a dictionary: {mc_name1: {hist_name1: hist1, hist_name2: hist2, ...}, mc_name2: {...}, ...}
-
-        Returns
-        -------
-        self
-
-        """
-        if not self.is_data:
-            if self.mc_hist_name:
-                hists_processor = processors[self.mc_hist_name]
-                self._merge_mc(hists_processor)
-        else:
+        if self.is_data:
             if self.data_hist_name:
                 hists_processor = processors[self.data_hist_name]
-                self._merge_data(hists_processor)
+        else:
+            if self.mc_hist_name:
+                hists_processor = processors[self.mc_hist_name]
+
+        hists = hists_processor.hists
+        hists_metadata = hists_processor.hists_metadata
+
+        name_hists_dct = self._get_name_hists_dct(hists, hists_metadata)
+        self._merge(name_hists_dct)
 
         return {"processors": processors}
 
     def save(self):
-        assert ".p" in self.save_path, "Please provide a .p file extension for saving histograms."
-
         dump_pickle(self.save_path, self.merged_hists)
 
         logging.info(f"[green]Saved merged histograms to {self.save_path}![/green]")
