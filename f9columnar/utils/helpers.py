@@ -103,6 +103,17 @@ def load_luminosity(json_path=None):
     return {"lumi": lumi, "lumi_scale": lumi_scale}
 
 
+def load_periods(json_path=None):
+    if json_path is None:
+        json_path = f"{os.path.dirname(os.path.abspath(__file__))}/../data/periods.json"
+
+    periods_dct = load_json(json_path)
+
+    periods = {int(k): v for k, v in periods_dct["periods"].items()}
+
+    return periods
+
+
 def open_root_file(file_path, branches=None, to_arrays=True, key="physics"):
     if branches is not None:
         assert type(branches) is list
