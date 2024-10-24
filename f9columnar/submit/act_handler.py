@@ -5,7 +5,6 @@ import pickle
 
 from f9columnar.run import EventTensorLoop
 from f9columnar.utils.helpers import make_tar_file
-from f9columnar.utils.rucio_utils import make_rucio_url
 
 
 def job_template(
@@ -40,11 +39,15 @@ class ActBatchHandler:
         self,
         dataset_builder,
         run_name=None,
+        processors=None,
         postprocessors=None,
         input_files=None,
         output_files=None,
         executable="run.sh",
+        tar_name="source.tar",
+        venv_version="v0.1.9",
         arccp_tar=False,
+        output_datasets=False,
     ):
         """Class for preparing batch submission for ARC. Makes .xrsl files for submission and pickles datasets.
 
@@ -54,22 +57,29 @@ class ActBatchHandler:
             MCDdataset or DataDataset object from NtupleDatasetBuilder.
         run_name : str, optional
             String identifier for the current analysis run, by default None.
+        processors : object, optional
+            ProcessorsGraph, by default None.
         postprocessors : object, optional
-            PostprocessorsGraph, by default None. If None will be set to "run_0".
+            PostprocessorsGraph, by default None.
         input_files : list, optional
             List of aditional input files, by default None.
         output_files : list, optional
             List of aditional output files, by default None.
         executable : str, optional
             Name of the main run script, by default "run.sh".
+        tar_name : str, optional
+            Name of the tar file with source code, by default "source.tar".
+        venv_version : str, optional
+            Version of the virtual environment on dCache, by default "v0.1.9".
         arccp_tar : bool, optional
             Flag to copy code tar file to dCache, by default False. If True need proxy.
+        output_datasets : bool, optional
+            Flag to add pickled datasets to batch output, by default False.
 
         Note
         ----
         - Both processors and postprocessors get patched into the dataset objects for pickling.
         - Output files are set from the save_path of the postprocessors.
-        - Names of the submission files are: mc_DSID_name_i.xrsl and data_year_j.xrsl and are saved in batch/run_name/.
 
         References
         ----------
@@ -77,6 +87,7 @@ class ActBatchHandler:
 
         """
         self.dataset_builder = dataset_builder
+        self.processors = processors
         self.postprocessors = postprocessors
 
         if run_name is None:
@@ -99,19 +110,22 @@ class ActBatchHandler:
             self.output_files = output_files
 
         self.executable = executable
+        self.tar_name = tar_name
         self.arccp_tar = arccp_tar
+        self.output_datasets = output_datasets
+
+        venv_version = "".join(venv_version.split("."))
+        venv_name = f"f9columnar_{venv_version}_venv.tar.gz"
 
         self.input_files += [
-            '("batch_venv.tar" "davs://dcache.sling.si:2880/atlas/jang/batch_venv.tar" "cache=invariant")',
+            f'("{venv_name}" "davs://dcache.sling.si:2880/atlas/jang/{venv_name}" "cache=invariant")',
             f'("{self.executable}" "")',
         ]
 
         if self.arccp_tar:
-            self.input_files.append(
-                '("F9Columnar.tar" "davs://dcache.sling.si:2880/atlas/jang/F9Columnar.tar" "cache=renew")'
-            )
+            self.input_files.append(f'("{tar_name}" "davs://dcache.sling.si:2880/atlas/jang/{tar_name}" "cache=renew")')
         else:
-            self.input_files.append('("F9Columnar.tar" "")')
+            self.input_files.append(f'("{tar_name}" "")')
 
         self.output_files += self._get_output_files()
 
@@ -139,9 +153,9 @@ class ActBatchHandler:
 
         for dataset in datasets:
             root_files, dataset_input_files = [], []
-            for root_file in dataset.root_files:
-                user = root_file.split(".")[1]
-                rucio_root_file = make_rucio_url(user, root_file)
+
+            for rucio_root_file in dataset.dataset_selection["root_file"].tolist():
+                root_file = os.path.basename(rucio_root_file)
 
                 root_files.append(root_file)
                 dataset_input_files.append(f'("{root_file}" "{rucio_root_file}" "cache=invariant")')
@@ -151,7 +165,7 @@ class ActBatchHandler:
             else:
                 input_files["mc"].append(dataset_input_files)
 
-            dataset.root_files = [f"{prefix}{f}" for f in root_files]
+            dataset.dataset_selection["root_file"] = [f"{prefix}{f}" for f in root_files]
 
         return input_files
 
@@ -163,22 +177,13 @@ class ActBatchHandler:
 
         data_count, mc_count = 0, 0
         for dataset in datasets:
-            dataset.processors = self.dataset_builder.processors
-            dataset.postprocessors = self.postprocessors
+            dataset.processors, dataset.postprocessors = self.processors, self.postprocessors
 
             if dataset.is_data:
-                try:
-                    name = f"data{dataset.year}_{data_count}"
-                except AttributeError:
-                    name = f"data_{data_count}"
-
+                name = f"{dataset.name}_{data_count}"
                 data_count += 1
             else:
-                try:
-                    name = f"{dataset.campaign}_{dataset.dsid}_{dataset.name}_{mc_count}"
-                except AttributeError:
-                    name = f"mc16_{mc_count}"
-
+                name = f"{dataset.name}_{mc_count}"
                 mc_count += 1
 
             self._dump(dataset, f"{self.batch_dir}/{name}_dataset.p")
@@ -201,12 +206,12 @@ class ActBatchHandler:
             mc_dataset = self.dataset_builder.mc_datasets[i]
 
             job_input_files = "".join(self.input_files) + mc_saved_dataset + "".join(mc_input_files)
-            job_output_files = "".join(self.output_files) + f'("{mc_saved_dataset.split("/")[-1]}'
+            job_output_files = "".join(self.output_files)
 
-            try:
-                job_name = f"mc16_{mc_dataset.dsid}_{mc_dataset.name}_{i}"
-            except AttributeError:
-                job_name = f"mc_{i}"
+            if self.output_datasets:
+                job_output_files += f'("{mc_saved_dataset.split("/")[-1]}'
+
+            job_name = f"{mc_dataset.name}_{i}"
 
             job = job_template(self.executable, self.run_name, job_input_files, job_output_files, job_name)
 
@@ -216,12 +221,12 @@ class ActBatchHandler:
             data_dataset = self.dataset_builder.data_datasets[i]
 
             job_input_files = "".join(self.input_files) + data_saved_dataset + "".join(data_input_files)
-            job_output_files = "".join(self.output_files) + f'("{data_saved_dataset.split("/")[-1]}'
+            job_output_files = "".join(self.output_files)
 
-            try:
-                job_name = f"data{data_dataset.year}_{i}"
-            except AttributeError:
-                job_name = f"data_{i}"
+            if self.output_datasets:
+                job_output_files += f'("{data_saved_dataset.split("/")[-1]}'
+
+            job_name = f"{data_dataset.name}_{i}"
 
             job = job_template(self.executable, self.run_name, job_input_files, job_output_files, job_name)
 
@@ -230,17 +235,17 @@ class ActBatchHandler:
         return self
 
     def make_code_tar(self, exclude, include):
-        logging.info("Making code tar file.")
-        make_tar_file(exclude=exclude, include=include)
+        logging.info(f"Making {self.tar_name} file.")
+        make_tar_file(tar_name=self.tar_name, exclude=exclude, include=include)
 
         if self.arccp_tar:
             logging.info("Copying tar file to dCache.")
-            os.system("arccp -f F9Columnar.tar davs://dcache.sling.si:2880/atlas/jang/")
+            os.system(f"arccp -f {self.tar_name} davs://dcache.sling.si:2880/atlas/jang/")
         else:
             logging.info("Using local tar file.")
 
     def prepare(self, exclude=None, include=None):
-        logging.info("[green]Preparing batch submission![/green]")
+        logging.info("[red][bold]Preparing batch submission![/bold][/red]")
 
         input_files = self.configure_rucio_files()
         saved_datasets = self.save_datasets()
