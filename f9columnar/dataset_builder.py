@@ -95,7 +95,7 @@ class NtuplePhysicsDataset(PhysicsDataset):
             for attr in pop_attrs:
                 dct.pop(attr, None)
 
-            file_desc_dct[root_file] = dct
+            file_desc_dct[os.path.basename(root_file)] = dct
 
         return file_desc_dct
 
@@ -319,8 +319,8 @@ class NtupleDatasetBuilder(DatasetBuilder):
             else:
                 dataset_selection = [dataset_selection]
 
-            for i, df in enumerate(dataset_selection):
-                mc_datasets.append(NtupleMCDataset(f"{dataset_name}_{i}", df, use_weights=True))
+            for df in dataset_selection:
+                mc_datasets.append(NtupleMCDataset(dataset_name, df, use_weights=True))
 
         return mc_datasets
 
@@ -345,8 +345,8 @@ class NtupleDatasetBuilder(DatasetBuilder):
             else:
                 dataset_selection = [dataset_selection]
 
-            for i, df in enumerate(dataset_selection):
-                data_datasets.append(NtupleDataDataset(f"{dataset_name}_{i}", df))
+            for df in dataset_selection:
+                data_datasets.append(NtupleDataDataset(dataset_name, df))
 
         return data_datasets
 
