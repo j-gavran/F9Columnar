@@ -4,7 +4,7 @@ import os
 import pickle
 
 from f9columnar.run import EventTensorLoop
-from f9columnar.utils.helpers import make_tar_file
+from f9columnar.utils.helpers import get_act_run, make_tar_file
 
 
 def job_template(
@@ -16,7 +16,7 @@ def job_template(
     cpu_time=30,
     wall_time=30,
     memory=2000,
-    count=1,
+    thread_count=1,
 ):
     return f"""&
 (executable="{executable}")
@@ -30,7 +30,7 @@ def job_template(
 (cpuTime="{cpu_time}")
 (wallTime="{wall_time}")
 (memory="{memory}")
-(count="{count}")
+(count="{thread_count}")
 (runtimeenvironment="ENV/SINGULARITY" "/cvmfs/atlas.cern.ch/repo/containers/fs/singularity/x86_64-almalinux9")"""
 
 
@@ -43,38 +43,15 @@ class ActBatchHandler:
         postprocessors=None,
         input_files=None,
         output_files=None,
-        executable="run.sh",
+        working_dir=".",
+        executable_path=".",
         tar_name="source.tar",
-        venv_version="v0.1.9",
+        venv_version="v0.1.10",
         arccp_tar=False,
         output_datasets=False,
+        **job_kwargs,
     ):
         """Class for preparing batch submission for ARC. Makes .xrsl files for submission and pickles datasets.
-
-        Parameters
-        ----------
-        dataset_builder : object
-            MCDdataset or DataDataset object from NtupleDatasetBuilder.
-        run_name : str, optional
-            String identifier for the current analysis run, by default None.
-        processors : object, optional
-            ProcessorsGraph, by default None.
-        postprocessors : object, optional
-            PostprocessorsGraph, by default None.
-        input_files : list, optional
-            List of aditional input files, by default None.
-        output_files : list, optional
-            List of aditional output files, by default None.
-        executable : str, optional
-            Name of the main run script, by default "run.sh".
-        tar_name : str, optional
-            Name of the tar file with source code, by default "source.tar".
-        venv_version : str, optional
-            Version of the virtual environment on dCache, by default "v0.1.9".
-        arccp_tar : bool, optional
-            Flag to copy code tar file to dCache, by default False. If True need proxy.
-        output_datasets : bool, optional
-            Flag to add pickled datasets to batch output, by default False.
 
         Note
         ----
@@ -109,25 +86,42 @@ class ActBatchHandler:
         else:
             self.output_files = output_files
 
-        self.executable = executable
-        self.tar_name = tar_name
-        self.arccp_tar = arccp_tar
+        self.executable_path = executable_path
+        self.executable = os.path.join(self.executable_path, "act_run.sh")
+
         self.output_datasets = output_datasets
 
-        venv_version = "".join(venv_version.split("."))
-        venv_name = f"f9columnar_{venv_version}_venv.tar.gz"
+        self.job_kwargs = job_kwargs
 
-        self.input_files += [
-            f'("{venv_name}" "davs://dcache.sling.si:2880/atlas/jang/{venv_name}" "cache=invariant")',
-            f'("{self.executable}" "")',
-        ]
+        self.tar_name = tar_name
+        self.arccp_tar = arccp_tar
 
         if self.arccp_tar:
             self.input_files.append(f'("{tar_name}" "davs://dcache.sling.si:2880/atlas/jang/{tar_name}" "cache=renew")')
         else:
-            self.input_files.append(f'("{tar_name}" "")')
+            self.input_files.append(f'("out/{tar_name}" "")')
+
+        venv_version = "".join(venv_version.split("."))
+        venv_tar = f"f9columnar_{venv_version}_venv.tar.gz"
+
+        self.input_files += [
+            f'("{venv_tar}" "davs://dcache.sling.si:2880/atlas/jang/{venv_tar}" "cache=invariant")',
+            f'("{self.executable}" "")',
+        ]
 
         self.output_files += self._get_output_files()
+
+        _export_dct = {
+            "RUN_NAME": self.run_name,
+            "TAR_NAME": self.tar_name,
+            "VENV_TAR": venv_tar,
+            "THREAD_COUNT": self.job_kwargs.get("thread_count", 1),
+            "CURRENT_DIR": os.path.basename(os.getcwd()),
+            "WORKING_DIR": working_dir,
+            "EXECUTABLE_PATH": self.executable_path,
+            "BATCH_DIR": self.batch_dir,
+        }
+        self._make_submission_scripts(_export_dct)
 
     def _get_output_files(self):
         output_files = []
@@ -140,6 +134,25 @@ class ActBatchHandler:
         xrsl_output_files = "".join([f'("{f}" "")' for f in output_files])
 
         return [xrsl_output_files]
+
+    def _make_submission_scripts(self, export_dct):
+        logging.info("Making act_run.sh and act_run.py files.")
+        get_act_run()
+
+        envs = ""
+        for k, v in export_dct.items():
+            envs += f'export {k}="{v}"\n'
+
+        envs += "\n"
+
+        with open("act_run.sh", "r") as f:
+            data = f.read()
+
+        with open("act_run.sh", "w") as f:
+            f.write(envs + data)
+
+        os.system(f"mv act_run.sh {self.executable_path}")
+        os.system(f"mv act_run.py {self.executable_path}")
 
     def _dump(self, obj, file_name):
         with open(file_name, "wb") as f:
@@ -213,7 +226,9 @@ class ActBatchHandler:
 
             job_name = f"{mc_dataset.name}_{i}"
 
-            job = job_template(self.executable, self.run_name, job_input_files, job_output_files, job_name)
+            job = job_template(
+                self.executable, self.run_name, job_input_files, job_output_files, job_name, **self.job_kwargs
+            )
 
             self._save_job(job_name, job)
 
@@ -228,7 +243,9 @@ class ActBatchHandler:
 
             job_name = f"{data_dataset.name}_{i}"
 
-            job = job_template(self.executable, self.run_name, job_input_files, job_output_files, job_name)
+            job = job_template(
+                self.executable, self.run_name, job_input_files, job_output_files, job_name, **self.job_kwargs
+            )
 
             self._save_job(job_name, job)
 
@@ -240,9 +257,12 @@ class ActBatchHandler:
 
         if self.arccp_tar:
             logging.info("Copying tar file to dCache.")
-            os.system(f"arccp -f {self.tar_name} davs://dcache.sling.si:2880/atlas/jang/")
+            os.system(f"arccp -f out/{self.tar_name} davs://dcache.sling.si:2880/atlas/jang/")
         else:
             logging.info("Using local tar file.")
+
+        os.makedirs("out", exist_ok=True)
+        os.system(f"mv {self.tar_name} out/")
 
     def prepare(self, exclude=None, include=None):
         logging.info("[red][bold]Preparing batch submission![/bold][/red]")

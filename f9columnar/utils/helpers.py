@@ -114,6 +114,14 @@ def load_periods(json_path=None):
     return periods
 
 
+def get_act_run():
+    run_file_names = ["act_run.py", "act_run.sh"]
+
+    for run_file in run_file_names:
+        file_path = f"{os.path.dirname(os.path.abspath(__file__))}/../submit/{run_file}"
+        os.system(f"cp {file_path} .")
+
+
 def open_root_file(file_path, branches=None, to_arrays=True, key="physics"):
     if branches is not None:
         assert type(branches) is list
