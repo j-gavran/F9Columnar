@@ -1,10 +1,9 @@
 import glob
 import logging
 import os
-import pickle
 
 from f9columnar.run import EventTensorLoop
-from f9columnar.utils.helpers import get_act_run, make_tar_file
+from f9columnar.utils.helpers import dump_pickle, get_act_run, load_pickle, make_tar_file
 
 
 def job_template(
@@ -154,9 +153,8 @@ class ActBatchHandler:
         os.system(f"mv act_run.sh {self.executable_path}")
         os.system(f"mv act_run.py {self.executable_path}")
 
-    def _dump(self, obj, file_name):
-        with open(file_name, "wb") as f:
-            pickle.dump(obj, f)
+    def _dump(self, file_name, obj):
+        dump_pickle(file_name, obj)
 
     def configure_rucio_files(self, prefix="../"):
         logging.info("Configuring rucio files.")
@@ -193,13 +191,13 @@ class ActBatchHandler:
             dataset.processors, dataset.postprocessors = self.processors, self.postprocessors
 
             if dataset.is_data:
-                name = f"{dataset.name}_{data_count}"
+                name = f"{dataset.name}_{self.run_name}_{data_count}"
                 data_count += 1
             else:
-                name = f"{dataset.name}_{mc_count}"
+                name = f"{dataset.name}_{self.run_name}_{mc_count}"
                 mc_count += 1
 
-            self._dump(dataset, f"{self.batch_dir}/{name}_dataset.p")
+            self._dump(f"{self.batch_dir}/{name}_dataset.p", dataset)
 
             if dataset.is_data:
                 saved_datasets["data"].append(f'("{self.batch_dir}/{name}_dataset.p" "")')
@@ -224,7 +222,7 @@ class ActBatchHandler:
             if self.output_datasets:
                 job_output_files += f'("{mc_saved_dataset.split("/")[-1]}'
 
-            job_name = f"{mc_dataset.name}_{i}"
+            job_name = f"{mc_dataset.name}_{self.run_name}_{i}"
 
             job = job_template(
                 self.executable, self.run_name, job_input_files, job_output_files, job_name, **self.job_kwargs
@@ -241,7 +239,7 @@ class ActBatchHandler:
             if self.output_datasets:
                 job_output_files += f'("{data_saved_dataset.split("/")[-1]}'
 
-            job_name = f"{data_dataset.name}_{i}"
+            job_name = f"{data_dataset.name}_{self.run_name}_{i}"
 
             job = job_template(
                 self.executable, self.run_name, job_input_files, job_output_files, job_name, **self.job_kwargs
@@ -291,33 +289,27 @@ class ActBatchRunner:
         os.makedirs(save_dir, exist_ok=True)
         self.save_dir = save_dir
 
-        self.mc_dataset, self.data_dataset = None, None
+        self.mc_datasets, self.data_datasets = [], []
         self.postprocessors, self.event_loop = None, None
 
     def _load(self, file_name):
-        with open(file_name, "rb") as f:
-            return pickle.load(f)
+        return load_pickle(file_name)
 
-    def init(self):
-        dataset_files = glob.glob(f"../batch/{self.run_name}/*_dataset.p")
+    def init(self, prefix="../"):
+        dataset_files = glob.glob(f"{prefix}batch/{self.run_name}/*_dataset.p")
 
         assert len(dataset_files) > 0, "No datasets found!"
 
         for dataset_file in dataset_files:
-            if "mc" in dataset_file:
-                self.mc_dataset = self._load(dataset_file)
-            elif "data" in dataset_file:
-                self.data_dataset = self._load(dataset_file)
+            dataset = self._load(dataset_file)
+            dataset.init_dataloader(processors=dataset.processors)
+
+            if dataset.is_data:
+                self.data_datasets.append(dataset)
             else:
-                pass
+                self.mc_datasets.append(dataset)
 
-        if self.mc_dataset is not None:
-            self.mc_dataset.init_dataloader(processors=self.mc_dataset.processors)
-            self.postprocessors = self.mc_dataset.postprocessors
-
-        if self.data_dataset is not None:
-            self.data_dataset.init_dataloader(processors=self.data_dataset.processors)
-            self.postprocessors = self.data_dataset.postprocessors
+        self.postprocessors = dataset.postprocessors
 
         return self
 
@@ -325,18 +317,18 @@ class ActBatchRunner:
         assert self.mc_dataset is not None or self.data_dataset is not None, "No datasets!"
 
         self.event_loop = EventTensorLoop(
-            mc_datasets=[self.mc_dataset],
-            data_datasets=[self.data_dataset],
+            mc_datasets=self.mc_datasets,
+            data_datasets=self.data_datasets,
             postprocessors_graph=self.postprocessors,
             fit_postprocessors=True,
         )
 
-        if self.mc_dataset is None:
+        if len(self.mc_datasets) == 0:
             data_only = True
         else:
             data_only = False
 
-        if self.data_dataset is None:
+        if len(self.data_datasets) == 0:
             mc_only = True
         else:
             mc_only = False
