@@ -382,8 +382,15 @@ class NtupleDatasetBuilder(DatasetBuilder):
         self.setup_dataloaders(dataloader_config)
 
         if merge:
-            self.mc_datasets = [NtupleMergedPhysicsDataset("MC", self.mc_datasets, is_data=False).merge()]
-            self.data_datasets = [NtupleMergedPhysicsDataset("Data", self.data_datasets, is_data=True).merge()]
+            if len(self.mc_datasets) != 0:
+                self.mc_datasets = [NtupleMergedPhysicsDataset("MC", self.mc_datasets, is_data=False).merge()]
+            else:
+                logging.warning("No MC datasets to merge!")
+
+            if len(self.data_datasets) != 0:
+                self.data_datasets = [NtupleMergedPhysicsDataset("Data", self.data_datasets, is_data=True).merge()]
+            else:
+                logging.warning("No data datasets to merge!")
 
         return self
 
