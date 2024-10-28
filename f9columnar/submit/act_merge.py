@@ -67,18 +67,3 @@ class ActMerger:
             dump_pickle(f"{out_dir}/merged_outputs.p", {"outputs": merged_outputs, "datasets": merged_datasets})
 
         return merged_outputs, merged_datasets
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Batch merger.")
-
-    parser.add_argument(
-        "--jobs_dir",
-        type=str,
-        help="Directory containing .xrsl files.",
-        default="batch/run_0",
-    )
-    args = parser.parse_args()
-
-    act_merger = ActMerger(args.jobs_dir)
-    act_merger.merge()
