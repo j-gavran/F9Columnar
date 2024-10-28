@@ -23,9 +23,9 @@ def job_template(
 (inputFiles={input_files})
 (outputFiles={output_files})
 (jobName="{job_name}")
-(stdout="run.log")
+(stdout="run.out")
 (join=yes)
-(gmlog="log")
+(gmlog="arc")
 (cpuTime="{cpu_time}")
 (wallTime="{wall_time}")
 (memory="{memory}")
@@ -100,6 +100,7 @@ class ActBatchHandler:
         else:
             self.input_files.append(f'("out/{tar_name}" "")')
 
+        assert "v" in venv_version, "Please provide the version of the venv in the format 'v0.1.10'"
         venv_version = "".join(venv_version.split("."))
         venv_tar = f"f9columnar_{venv_version}_venv.tar.gz"
 
@@ -314,8 +315,6 @@ class ActBatchRunner:
         return self
 
     def run(self):
-        assert self.mc_dataset is not None or self.data_dataset is not None, "No datasets!"
-
         self.event_loop = EventTensorLoop(
             mc_datasets=self.mc_datasets,
             data_datasets=self.data_datasets,
