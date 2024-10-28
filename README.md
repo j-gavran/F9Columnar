@@ -12,7 +12,7 @@
 pip install f9columnar[torch]
 ```
 
-#### With PyTorch CPU
+#### With PyTorch CPU (recommended)
 
 ```shell
 pip install f9columnar
@@ -35,37 +35,23 @@ poetry config virtualenvs.in-project true
 poetry install -E torch
 ```
 
-This environment is duplicated for batch processing on dCache using `batch_requirements.txt`.
+This environment is duplicated for batch processing on dCache.
 
-### aCT
+## aCT
 
 [ARC](https://doc.vega.izum.si/arc) Control Tower (aCT) is a system for submitting and managing payloads on ARC (and other) Computing Elements. It is used to submit jobs on sites in Slovenia.
 
-#### Configuration
+### Installation
 
-Common aCT config is provided in [`config/act-client/config.yaml`](columnar/submit/config/act-client/config.yaml). To use it, copy the file to `~/.config/act-client/config.yaml`.
-
-#### Installation
-
-First get the python binary path from the environment you use using `which python`.
-
-Make the virtual environment using this binary:
+Install aCT client from the repository with the following command to the virtual environment (or with poetry):
 
 ```shell
-/cvmfs/sft.cern.ch/lcg/views/LCG_104b/x86_64-el9-gcc13-opt/bin/python3 -m venv act_venv
-```
-
-In the newly created environment install [aCT](https://github.com/ARCControlTower/aCT):
-
-```shell
-source act_venv/bin/activate
 pip install "git+https://github.com/ARCControlTower/aCT.git@test#subdirectory=src/act/client/aCT-client"
-pip install pandas
 ```
 
-The command `act` is available in `PATH` as the virtual environment is activated.
+The command `act` is available in `PATH` as the virtual environment is activated. See the scripts in the [`submit`](f9columnar/submit/) directory for further details.
 
-#### Voms proxy setup
+### Voms proxy setup
 
 Note that it is recommended to be in `/atlas/si` group and make the proxy with it. Active it using (in a separate terminal):
 
@@ -83,41 +69,9 @@ act proxy
 
 At this point you are ready to use aCT.
 
-#### Analysis specific setup
-
-For job submission, the aCT environment must be setup. The following commands will activate the environment and alias `act_submit`, `act_get` and `act_monitor` python scripts:
-
-```shell
-source setup_act.sh
-```
-
-- `act_submit` - submit jobs
-  - `--jobs_dir` (default: `batch/run_0`)
-  - `--cluster_lst` (default: everything in `config`)
-  - `--retry_failed` (default: `False`)
-  - `--retry_stuck` (default: `False`)
-  - `--retry_empty` (default: `False`)
-  - `--retry_missing` (default: `False`)
-- `act_get` - download done jobs
-  - `--jobs_dir` (default: `batch/run_0`)
-  - `--retry_empty` (default: `True`)
-  - `--include_finishing` (default: `False`)
-- `act_monitor` - monitor jobs
-
-#### General commands
-
-Most commands accept either job ID using `-i <ID>` or a full list is toggled using `-a` and can be filtered by job name using `-n <NAME>` (partial match is also available). Please consult the help for each command.
-
-The following commands are useful (see `act --help` for more):
-
-- `act stat` - list all jobs and their statuses
-- `act cat` - show job log (works also while job is running)
-- `act kill` - kill selected jobs
-- `act clean` - clean selected jobs, mainly used after killing
-- `act resub` - resubmit selected jobs if failed due to a glitch
-- `act get --noclean` - get the output of selected jobs without cleaning the job
-
 ## Getting started example
+
+The code is written in a way that it can be used standalone or as a part of an analysis containing data and MC samples. The following example shows the standalone usage.
 
 ### Basic example
 
@@ -233,7 +187,7 @@ for processed_graph in dataloader:
     # ... do something with the histograms and arrays
 ```
 
-### ROOT DataLoader schema
+## ROOT DataLoader schema
 
 ![ROOT_dl](https://i.imgur.com/dGU2xDL.png)
 
