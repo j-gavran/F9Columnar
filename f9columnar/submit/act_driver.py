@@ -133,6 +133,12 @@ class ActDriver(ActInterface):
 
         missing = []
         for dir_name in downloaded_dirs:
+            if not os.path.isfile(f"{dir_name}/arc/output"):
+                missing.append(os.path.basename(dir_name))
+                if remove:
+                    os.system(f"rm -rf {dir_name}")
+                continue
+
             with open(f"{dir_name}/arc/output", "r") as f:
                 log_output = f.read().splitlines()
 
@@ -187,9 +193,9 @@ class ActDriver(ActInterface):
 
         if len(failed_names) != 0:
             logging.warning(f"[yellow][bold]Failed jobs:[/bold] {', '.join(failed_names)}[/yellow]")
-            return None
+            return failed_df
 
-        return self
+        return None
 
     def _submit(self, df):
         job_names = list(self.all_jobs_dct.keys())
@@ -219,7 +225,11 @@ class ActDriver(ActInterface):
         self._submit(run_df)
 
         self._get(run_df)
-        self._get_failed(run_df)
+        failed_df = self._get_failed(run_df)
+
+        if failed_df is not None and len(run_df) == len(failed_df):
+            logging.warning("[yellow][bold]Only have failed jobs![/bold][/yellow]")
+            return None
 
         missing = self._get_missing(remove=True)
         self._resub_mising(missing)
@@ -255,9 +265,12 @@ class ActDriver(ActInterface):
             finished_jobs = n_all_jobs - len(run_df)
             logging.info(f"[bold]Progress:[/bold] {finished_jobs}/{n_all_jobs} | {finished_jobs / n_all_jobs:.2%}")
 
-            self._run(run_df)
-            time.sleep(self.refresh_time)
+            run_return = self._run(run_df)
 
+            if run_return is None:
+                break
+
+            time.sleep(self.refresh_time)
             n_steps += 1
 
         return self
