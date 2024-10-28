@@ -45,3 +45,50 @@ class ActMerger:
             dump_pickle(f"{out_dir}/merged_outputs.p", {"outputs": merged_outputs})
 
         return merged_outputs
+
+
+def merge_batch_histograms(merged_pickle, output_key, return_data=True):
+    """Merge output histograms from act_merge.
+
+    Parameters
+    ----------
+    merged_pickle : str
+        Path to the merged pickle file.
+    output_key : str
+        Key of the output histograms (i.e. "el_histograms").
+    return_data : bool, optional
+        If True pop data key from merged and return it, by default True.
+
+    Returns
+    -------
+    dict or (dict, dict)
+        Merged (summed) histograms for each variable in each histogram name.
+    """
+    merged = load_pickle(merged_pickle)
+
+    outputs = merged["outputs"]
+    hists = outputs[output_key]
+
+    merge_hist_dct = {}
+    for hs in hists:
+        for hist_name, hist_dct in hs.items():
+            if len(hist_dct) == 0:
+                continue
+
+            if hist_name not in merge_hist_dct:
+                merge_hist_dct[hist_name] = {}
+
+            for var_name, var_hist in hist_dct.items():
+                if var_name not in merge_hist_dct[hist_name]:
+                    merge_hist_dct[hist_name][var_name] = []
+
+                merge_hist_dct[hist_name][var_name].append(var_hist)
+
+    for hist_name, var_dct in merge_hist_dct.items():
+        for var_name, var_hist_lst in var_dct.items():
+            merge_hist_dct[hist_name][var_name] = sum(var_hist_lst)
+
+    if return_data:
+        return merge_hist_dct, merge_hist_dct.pop("Data")
+    else:
+        return merge_hist_dct
