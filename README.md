@@ -152,7 +152,7 @@ for events in root_dataloader:
 Doing calculations on arrays inside of workers can be done using a `Processor`. Many processors can be chained together into a `ProcessorsGraph` (DAG) to perform more complex calculations. Processors are applied to the arrays in the order given by the topological sort of the DAG. Note that each worker runs the same processor graph on batches of array events and returns the result to the event loop when done. So in the above example there would be 12 (`num_workers`) processor graphs running in parallel on small batches of events. An example of calculating tau visible mass and then applying a cut on this variable is shown below.
 
 ```python
-from f9columnar.processor import ProcessorsGraph, CheckpointProcessor
+from f9columnar.processors import ProcessorsGraph, CheckpointProcessor
 from f9columnar.object_collections import Variable, VariableCollection, Cut, CutCollection
 from f9columnar.histograms import HistogramProcessor
 
@@ -233,10 +233,6 @@ for processed_graph in dataloader:
     # ... do something with the histograms and arrays
 ```
 
-### Ntuple analysis example
-
-TODO
-
 ### ROOT DataLoader schema
 
 ![ROOT_dl](https://i.imgur.com/dGU2xDL.png)
@@ -263,12 +259,18 @@ To test conda install use:
 conda -V
 ```
 
-Next, make a virtual environment and install the required packages:
+Next, make a virtual environment:
 
 ```shell
 conda create -n batch_venv python=3.12.4
 source activate batch_venv
-pip install -r batch_requirements.txt
+```
+
+Install the required packages:
+
+```shell
+pip install f9columnar
+pip install torch --index-url https://download.pytorch.org/whl/cpu
 ```
 
 In order to make this environment portable use [conda-pack](https://conda.github.io/conda-pack/):
@@ -285,14 +287,6 @@ On remote machine unpack the environment:
 tar -xzf batch_venv.tar.gz
 source batch_venv/bin/activate
 conda-unpack
-```
-
-If there are problems with the `.gz` file, unpack it and tar it again without compression:
-
-```shell
-mkdir -p batch_venv
-tar -xzf batch_venv.tar.gz -C batch_venv
-tar -cvf batch_venv.tar batch_venv
 ```
 
 ### dCache
