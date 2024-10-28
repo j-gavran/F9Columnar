@@ -135,12 +135,13 @@ class NtupleMCDataset(NtuplePhysicsDataset):
 
     def _setup_weights(self):
         root_files = self.dataset_selection["root_file"]
+
         eff_xsecs = self.dataset_selection["eff_xsec"]
+        sows = self.dataset_selection["initial_sow"]
 
         sample_weights = {}
-
-        for root_file, eff_xsec in zip(root_files, eff_xsecs):
-            sample_weights[os.path.basename(root_file)] = eff_xsec
+        for root_file, eff_xsec, sow in zip(root_files, eff_xsecs, sows):
+            sample_weights[os.path.basename(root_file)] = eff_xsec / sow
 
         return sample_weights
 
