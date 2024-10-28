@@ -267,7 +267,7 @@ class ROOTFileLoader:
                 else:
                     key_root_file = root_file
 
-                desc_dct = self.root_files_desc_dct[key_root_file]
+                desc_dct = self.root_files_desc_dct[os.path.basename(key_root_file)]
             else:
                 desc_dct = None
 
