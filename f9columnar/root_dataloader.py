@@ -137,6 +137,7 @@ class ROOTFileLoader:
         name,
         postifx="NOMINAL",
         root_files_desc_dct=None,
+        desc_dct_basename=True,
         chunks=None,
         max_auto_chunks=None,
         dataloader_workers=None,
@@ -179,6 +180,7 @@ class ROOTFileLoader:
         self.name = name
         self.postfix = postifx
         self.root_files_desc_dct = root_files_desc_dct
+        self.desc_dct_basename = desc_dct_basename
         self.chunks = chunks
         self.workers = workers
         self.show_progress = show_progress
@@ -267,7 +269,10 @@ class ROOTFileLoader:
                 else:
                     key_root_file = root_file
 
-                desc_dct = self.root_files_desc_dct[os.path.basename(key_root_file)]
+                if self.desc_dct_basename:
+                    desc_dct = self.root_files_desc_dct[os.path.basename(key_root_file)]
+                else:
+                    desc_dct = self.root_files_desc_dct[key_root_file]
             else:
                 desc_dct = None
 
@@ -778,6 +783,7 @@ def get_root_dataloader(
     filter_name=None,
     filter_branch=None,
     root_files_desc_dct=None,
+    desc_dct_basename=True,
     processors=None,
     run_name="root_dl",
     monitor=False,
@@ -823,6 +829,7 @@ def get_root_dataloader(
         name=name,
         postifx=postifx,
         root_files_desc_dct=root_files_desc_dct,
+        desc_dct_basename=desc_dct_basename,
         chunks=chunks,
         max_auto_chunks=max_auto_chunks,
         dataloader_workers=num_workers,
