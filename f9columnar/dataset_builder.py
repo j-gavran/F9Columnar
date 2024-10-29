@@ -40,6 +40,54 @@ class PhysicsDataset(ABC):
         pass
 
 
+class ROOTPhysicsDataset(PhysicsDataset):
+    def __init__(self, name, root_files, is_data):
+        super().__init__(name, is_data=is_data)
+
+        if type(root_files) is not list:
+            root_files = [root_files]
+
+        self.root_files = root_files
+
+        self.file_desc_dct = None
+        self.dataloader_config, self.dataloader, self.num_entries = None, None, None
+
+    def _setup_file_desc_dct(self):
+        pop_attrs = ["root_files", "dataloader", "num_entries", "file_desc_dct"]
+        file_desc_dct = {}
+
+        for root_file in self.root_files:
+            dct = copy.deepcopy(self.__dict__)
+
+            for attr in pop_attrs:
+                dct.pop(attr, None)
+
+            file_desc_dct[root_file] = dct
+
+        return file_desc_dct
+
+    def setup_dataloader(self, **kwargs):
+        assert "processors" not in kwargs, "Processors should not be passed in setup_dataloader!"
+        self.dataloader_config = kwargs
+
+        if self.file_desc_dct is None:
+            self.file_desc_dct = self._setup_file_desc_dct()
+        else:
+            assert set(self.root_files) == set(self.file_desc_dct.keys()), "Desc. dct keys mismatch!"
+
+        return self
+
+    def init_dataloader(self, processors=None):
+        self.dataloader, self.num_entries = get_root_dataloader(
+            self.root_files,
+            self.name,
+            root_files_desc_dct=self.file_desc_dct,
+            processors=processors,
+            **self.dataloader_config,
+        )
+        return self
+
+
 class HDF5PhysicsDataset(PhysicsDataset):
     def __init__(self, name, file_path, is_data):
         super().__init__(name, is_data=is_data)
