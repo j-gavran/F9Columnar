@@ -24,7 +24,6 @@ class ActInterface:
         self.output_dir = f"out/{self.run_name}"
         os.makedirs(self.output_dir, exist_ok=True)
 
-        os.makedirs("logs", exist_ok=True)
         self.state = None
 
     def get_jobs(self):
@@ -39,12 +38,15 @@ class ActInterface:
         return downloaded_dirs
 
     def read_state(self):
-        os.system("act stat -a > logs/act_stat.txt")
+        os.system(f"act stat -a > {self.output_dir}/act_stat.txt")
+
         try:
-            self.state = pd.read_csv("logs/act_stat.txt", delimiter=r"\s+").iloc[1:]
+            self.state = pd.read_csv(f"{self.output_dir}/act_stat.txt", delimiter=r"\s+").iloc[1:]
         except pd.errors.EmptyDataError:
             self.state = None
-        os.system("rm -f logs/act_stat.txt")
+
+        os.system(f"rm -f {self.output_dir}/act_stat.txt")
+
         return self.state
 
 
@@ -133,6 +135,10 @@ class ActDriver(ActInterface):
 
         missing = []
         for dir_name in downloaded_dirs:
+
+            if os.path.isfile(dir_name):
+                continue
+
             if not os.path.isfile(f"{dir_name}/arc/output"):
                 missing.append(os.path.basename(dir_name))
                 if remove:
@@ -255,7 +261,7 @@ class ActDriver(ActInterface):
 
             run_df = df[df["jobname"].str.contains(self.run_name)]
 
-            if len(run_df) == 0:
+            if len(run_df) == 0 and n_steps != 0:
                 logging.info("[green][bold]Done with all jobs![/bold][/green]")
                 break
 
