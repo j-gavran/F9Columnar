@@ -5,7 +5,7 @@ import pandas as pd
 
 
 class XsecDB:
-    def __init__(self, pmg_mc, names=None, add_effective_xsec=True, add_br=True, correct_higher_order=True):
+    def __init__(self, pmg_mc, names=None, add_effective_xsec=True, add_br=True, correct_higher_order=False):
         assert pmg_mc in ["mc16", "mc21"]
         file_name = f"PMGxsecDB_{pmg_mc}.txt"
 
@@ -46,6 +46,7 @@ class XsecDB:
             self.xsec_db["branchingRatio"] = 1.0
 
         if self.correct_higher_order:
+            logging.warning("Correcting higher order cross sections.")
             self._higher_order_cross_sections()
 
         if self.add_effective_xsec:
