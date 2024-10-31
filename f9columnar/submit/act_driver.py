@@ -189,6 +189,9 @@ class ActDriver(ActInterface):
         to_download_names = list(set(done_names) - set(downloaded_names))
         to_download_ids = done_ids[done_names.isin(to_download_names)]
 
+        if len(to_download_ids) != 0:
+            logging.info(f"[green]Downloading {len(to_download_ids)} jobs.[/green]")
+
         self.getter.get(ids_lst=list(to_download_ids), clean=True)
 
         return self
@@ -266,10 +269,11 @@ class ActDriver(ActInterface):
                 break
 
             state_str, arc_state_str = self._get_states(run_df)
-            logging.info(f"State - {state_str} | Arcstate - {arc_state_str}")
+            logging.info(f"[bold]State[/bold] - {state_str} | [bold]Arcstate[/bold] - {arc_state_str}")
 
-            finished_jobs = n_all_jobs - len(run_df)
-            logging.info(f"[bold]Progress:[/bold] {finished_jobs}/{n_all_jobs} | {finished_jobs / n_all_jobs:.2%}")
+            if n_steps != 0:
+                finished_jobs = n_all_jobs - len(run_df)
+                logging.info(f"[bold]Progress:[/bold] {finished_jobs}/{n_all_jobs} | {finished_jobs / n_all_jobs:.2%}")
 
             run_return = self._run(run_df)
 
