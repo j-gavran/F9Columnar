@@ -79,6 +79,7 @@ class ROOTEventIterator:
         else:
             self.desc_dct = desc_dct
 
+        self.total_num_entries = None  # set externally by ROOTFileLoader
         self.num_entries, self.num_entries_for, self.num_entries_per_mb, self.num_iterations = None, None, None, None
         self.events, self.event_iterator = None, None
         self.iters = 0
@@ -287,6 +288,7 @@ class ROOTFileLoader:
                 filter_branch=filter_branch,
                 desc_dct=desc_dct,
             )
+            event_iterator.total_num_entries = self.total_num_entries
             self.event_iterators.append(event_iterator)
 
         return self.event_iterators
@@ -471,6 +473,7 @@ class ROOTLoaderGenerator:
             "start": start,
             "stop": stop,
             "num_entries": event_iterator.num_entries,
+            "total_num_entries": event_iterator.total_num_entries,
             "current_iter": event_iterator.iters,
             "num_iter": event_iterator.num_iterations,
         }
