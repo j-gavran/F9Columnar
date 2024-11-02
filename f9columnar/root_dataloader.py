@@ -79,7 +79,10 @@ class ROOTEventIterator:
         else:
             self.desc_dct = desc_dct
 
-        self.total_num_entries = None  # set externally by ROOTFileLoader
+        # set externally by ROOTFileLoader
+        self.root_files_num_entries = None
+        self.total_num_entries = None
+
         self.num_entries, self.num_entries_for, self.num_entries_per_mb, self.num_iterations = None, None, None, None
         self.events, self.event_iterator = None, None
         self.iters = 0
@@ -157,6 +160,8 @@ class ROOTFileLoader:
             ROOT file postfix, by default "NOMINAL".
         root_files_desc_dct : dict, optional
             Description dictionary for additional information, by default None.
+        desc_dct_basename : bool, optional
+            Whether to use basename of ROOT file for description dictionary, by default True.
         chunks : int, optional
             Additional partitioning of iterators, by default None.
         max_auto_chunks : int, optional
@@ -288,6 +293,14 @@ class ROOTFileLoader:
                 filter_branch=filter_branch,
                 desc_dct=desc_dct,
             )
+
+            if self.desc_dct_basename:
+                event_iterator.root_files_num_entries = {
+                    os.path.basename(k): v for k, v in self.root_files_num_entries.items()
+                }
+            else:
+                event_iterator.root_files_num_entries = self.root_files_num_entries
+
             event_iterator.total_num_entries = self.total_num_entries
             self.event_iterators.append(event_iterator)
 
@@ -473,6 +486,7 @@ class ROOTLoaderGenerator:
             "start": start,
             "stop": stop,
             "num_entries": event_iterator.num_entries,
+            "root_files_num_entries": event_iterator.root_files_num_entries,
             "total_num_entries": event_iterator.total_num_entries,
             "current_iter": event_iterator.iters,
             "num_iter": event_iterator.num_iterations,
