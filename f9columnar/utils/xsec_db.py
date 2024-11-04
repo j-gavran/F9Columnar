@@ -5,7 +5,7 @@ import pandas as pd
 
 
 class XsecDB:
-    def __init__(self, pmg_mc, names=None, add_effective_xsec=True, add_br=True, correct_higher_order=False):
+    def __init__(self, pmg_mc, names=None, add_effective_xsec=True, add_br=True, correct_higher_order=True):
         assert pmg_mc in ["mc16", "mc21"]
         file_name = f"PMGxsecDB_{pmg_mc}.txt"
 
