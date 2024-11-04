@@ -334,7 +334,7 @@ class BaseTriggerCut(Cut):
         flat_arrays, jagged_arrays = arrays.flat_arrays, arrays.jagged_arrays
 
         pt = jagged_arrays[self.pt_branch]
-        arrays["idx"] = np.arange(len(arrays))
+        arrays["_idx"] = np.arange(len(arrays))
 
         idx_lst, prescales_lst = [], []
 
@@ -367,7 +367,7 @@ class BaseTriggerCut(Cut):
             idx_arrays = copy.deepcopy(arrays)  # copy to avoid modifying the original arrays, needs optimization
             idx_arrays = idx_arrays[total_mask]
             idx_arrays = idx_arrays.remove_empty()
-            idx = idx_arrays["idx"]
+            idx = idx_arrays["_idx"]
             idx_lst.append(idx)
 
             # handle prescales if needed
@@ -400,6 +400,8 @@ class BaseTriggerCut(Cut):
                 del flat_arrays[b]
             else:
                 del jagged_arrays[b]
+
+        del arrays["_idx"]
 
         arrays = arrays.remove_empty()
 
