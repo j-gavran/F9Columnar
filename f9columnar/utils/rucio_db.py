@@ -119,7 +119,7 @@ class RucioHistDataset:
 
 
 class RucioDB:
-    def __init__(self, data_path=None):
+    def __init__(self, data_path=None, merge=True):
         if data_path is not None:
             self.data_path = data_path
         else:
@@ -127,6 +127,7 @@ class RucioDB:
 
         assert self.data_path is not None, "DATA_PATH not set!"
 
+        self.merge = merge
         self.datasets, self.df_id, self.rucio_db = [], None, None
 
     def build_hists(self, hists_dir="hists"):
@@ -138,6 +139,25 @@ class RucioDB:
             self.datasets.append(ds)
 
         self.df_id = "hist"
+
+        return self
+
+    def _merge_initial_sow(self):
+        dsids = self.rucio_db["dsid"].unique()
+        dsids = [dsid for dsid in dsids if not pd.isnull(dsid)]
+
+        campaigns = self.rucio_db["campaign"].unique()
+        campaigns = [c for c in campaigns if not pd.isnull(c)]
+
+        for dsid in dsids:
+            for campaign in campaigns:
+                sel = (self.rucio_db["dsid"] == dsid) & (self.rucio_db["campaign"] == campaign)
+
+                sum_initial_sow = self.rucio_db[sel]["initial_sow"].sum()
+                sum_initial_sow_sq = self.rucio_db[sel]["initial_sow_sq"].sum()
+
+                self.rucio_db.loc[sel, "initial_sow"] = sum_initial_sow
+                self.rucio_db.loc[sel, "initial_sow_sq"] = sum_initial_sow_sq
 
         return self
 
@@ -182,6 +202,9 @@ class RucioDB:
                 )
 
             self.rucio_db = pd.concat(dfs)
+
+        if self.merge:
+            self._merge_initial_sow()
 
         if save:
             self.rucio_db.to_csv(csv_path, index=False, sep=",", na_rep="NULL")
