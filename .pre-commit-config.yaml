@@ -9,7 +9,6 @@ repos:
       - id: check-docstring-first
       - id: check-executables-have-shebangs
       - id: check-json
-        exclude: .vscode/
       - id: check-shebang-scripts-are-executable
       - id: check-symlinks
       - id: check-toml
