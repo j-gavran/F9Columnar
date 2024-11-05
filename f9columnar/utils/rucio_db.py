@@ -1,3 +1,4 @@
+import copy
 import logging
 import os
 from dataclasses import asdict, dataclass, field
@@ -142,24 +143,29 @@ class RucioDB:
 
         return self
 
-    def _merge_initial_sow(self):
-        dsids = self.rucio_db["dsid"].unique()
+    @staticmethod
+    def _merge_initial_sow(df):
+        logging.info("Merging initial sum of weights values.")
+
+        merged_df = copy.deepcopy(df)
+
+        dsids = merged_df["dsid"].unique()
         dsids = [dsid for dsid in dsids if not pd.isnull(dsid)]
 
-        campaigns = self.rucio_db["campaign"].unique()
+        campaigns = merged_df["campaign"].unique()
         campaigns = [c for c in campaigns if not pd.isnull(c)]
 
         for dsid in dsids:
             for campaign in campaigns:
-                sel = (self.rucio_db["dsid"] == dsid) & (self.rucio_db["campaign"] == campaign)
+                sel = (merged_df["dsid"] == dsid) & (merged_df["campaign"] == campaign)
 
-                sum_initial_sow = self.rucio_db[sel]["initial_sow"].sum()
-                sum_initial_sow_sq = self.rucio_db[sel]["initial_sow_sq"].sum()
+                sum_initial_sow = merged_df[sel]["initial_sow"].sum()
+                sum_initial_sow_sq = merged_df[sel]["initial_sow_sq"].sum()
 
-                self.rucio_db.loc[sel, "initial_sow"] = sum_initial_sow
-                self.rucio_db.loc[sel, "initial_sow_sq"] = sum_initial_sow_sq
+                merged_df.loc[sel, "initial_sow"] = sum_initial_sow
+                merged_df.loc[sel, "initial_sow_sq"] = sum_initial_sow_sq
 
-        return self
+        return merged_df
 
     def to_dataframe(self, df_id=None, save=True, force=False, latest=True):
         if df_id is None:
@@ -204,7 +210,7 @@ class RucioDB:
             self.rucio_db = pd.concat(dfs)
 
         if self.merge:
-            self._merge_initial_sow()
+            self.rucio_db = self._merge_initial_sow(self.rucio_db)
 
         if save:
             self.rucio_db.to_csv(csv_path, index=False, sep=",", na_rep="NULL")
