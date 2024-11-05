@@ -279,16 +279,16 @@ class BaseTriggerCut(Cut):
 
         return branch_name, prescale_branches
 
-    def _trigger_single_masks(self, trigger, flat_arrays, jagged_arrays):
+    def _trigger_single_masks(self, trigger, arrays):
         branches = trigger.get_single_branches(as_dict=True)
 
         combined_passed_mask, combined_matched_mask = None, None
         for i, branch_tuple in enumerate(branches.values()):
             passed_branch, matched_branch = branch_tuple
 
-            passed_mask = flat_arrays[passed_branch]
+            passed_mask = arrays[passed_branch]
 
-            matched_mask = ak.values_astype(jagged_arrays[matched_branch], bool)
+            matched_mask = ak.values_astype(arrays[matched_branch], bool)
 
             if i == 0:
                 combined_passed_mask, combined_matched_mask = passed_mask, matched_mask
@@ -298,17 +298,17 @@ class BaseTriggerCut(Cut):
 
         return combined_passed_mask, combined_matched_mask
 
-    def _trigger_di_masks(self, trigger, flat_arrays, jagged_arrays):
+    def _trigger_di_masks(self, trigger, arrays):
         branches = trigger.get_di_branches(as_dict=True)
 
         combined_passed_mask, combined_matched_mask = None, []
         for i, branch_tuple in enumerate(branches.values()):
             passed_branch, matched_branch_first, matched_branch_second = branch_tuple
 
-            passed_mask = flat_arrays[passed_branch]
+            passed_mask = arrays[passed_branch]
 
-            matched_first = jagged_arrays[matched_branch_first]
-            matched_second = jagged_arrays[matched_branch_second]
+            matched_first = arrays[matched_branch_first]
+            matched_second = arrays[matched_branch_second]
 
             matched_both = ak.concatenate([matched_first, matched_second], axis=1)
             matched_both = ak_unique(matched_both)
@@ -326,15 +326,20 @@ class BaseTriggerCut(Cut):
         else:
             combined_matched_mask = combined_matched_mask[0]
 
-        combined_matched_mask = matched_mask_reshape(jagged_arrays[self.pt_branch], combined_matched_mask)
+        combined_matched_mask = matched_mask_reshape(arrays[self.pt_branch], combined_matched_mask)
 
         return combined_passed_mask, combined_matched_mask
 
     def _run_triggers(self, arrays, years):
-        flat_arrays, jagged_arrays = arrays.flat_arrays, arrays.jagged_arrays
+        # this processor requires ArrayProcessor to run first
+        has_groups = hasattr(arrays, "group_arrays")
 
-        pt = jagged_arrays[self.pt_branch]
-        arrays["_idx"] = np.arange(len(arrays))
+        pt = arrays[self.pt_branch]
+
+        if has_groups:
+            arrays[self.obj_name, f"{self.obj_name}_idx"] = np.arange(len(pt))
+        else:
+            arrays[f"{self.obj_name}_idx"] = np.arange(len(pt))
 
         idx_lst, prescales_lst = [], []
 
@@ -353,9 +358,9 @@ class BaseTriggerCut(Cut):
 
             # passed and matched
             if self.trigger_type == "single":
-                passed_mask, matched_mask = self._trigger_single_masks(trigger, flat_arrays, jagged_arrays)
+                passed_mask, matched_mask = self._trigger_single_masks(trigger, arrays)
             elif self.trigger_type == "di":
-                passed_mask, matched_mask = self._trigger_di_masks(trigger, flat_arrays, jagged_arrays)
+                passed_mask, matched_mask = self._trigger_di_masks(trigger, arrays)
             else:
                 pass
 
@@ -364,10 +369,17 @@ class BaseTriggerCut(Cut):
             total_mask = year_mask & pt_mask & passed_mask & matched_mask
 
             # get the passed indices from the total mask and save them
-            idx_arrays = copy.deepcopy(arrays)  # copy to avoid modifying the original arrays, needs optimization
-            idx_arrays = idx_arrays[total_mask]
-            idx_arrays = idx_arrays.remove_empty()
-            idx = idx_arrays["_idx"]
+            idx_arrays = copy.deepcopy(arrays)
+
+            if has_groups:
+                idx_arrays[self.obj_name] = idx_arrays[self.obj_name][total_mask]
+                idx_arrays["other"] = idx_arrays["other"][total_mask]
+                idx_arrays = idx_arrays.remove_empty(self.obj_name)
+            else:
+                idx_arrays = idx_arrays[total_mask]
+                idx_arrays = idx_arrays.remove_empty()
+
+            idx = idx_arrays[f"{self.obj_name}_idx"]
             idx_lst.append(idx)
 
             # handle prescales if needed
@@ -389,21 +401,10 @@ class BaseTriggerCut(Cut):
             prescales = np.concatenate(prescales_lst)
             prescales = prescales[unique_idx]
 
-            arrays[f"prescale_{self.obj_name}"] = prescales
-
-        # cleanup all trigger related branches
-        for b in self.branch_name:
-            if not self.is_data and not self.disable_prescales and b in self.prescale_branches:
-                continue
-
-            if b in flat_arrays.fields:
-                del flat_arrays[b]
+            if has_groups:
+                arrays[self.obj_name, f"{self.obj_name}_prescale"] = prescales
             else:
-                del jagged_arrays[b]
-
-        del arrays["_idx"]
-
-        arrays = arrays.remove_empty()
+                arrays[f"{self.obj_name}_prescale"] = prescales
 
         return arrays
 
@@ -423,8 +424,6 @@ class BaseTriggerCut(Cut):
         return self._run_triggers(arrays, years)
 
     def run(self, arrays):
-        arrays.remove_empty()
-
         if len(arrays) == 0:
             if not self.disable_prescales:
                 arrays[f"prescale_{self.obj_name}"] = ak.values_astype(ak.ones_like(arrays["years"]), float)
