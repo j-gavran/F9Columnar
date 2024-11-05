@@ -301,6 +301,33 @@ class Arrays:
 
 @dataclass
 class GroupArrays:
+    """A dictionary wrapper for `Arrays` objects. This class is used to store multiple `Arrays` objects in a dictionary
+    format.
+
+    Parameters
+    ----------
+    group_arrays : dict
+        Dictionary of `Arrays` objects.
+
+    Other Parameters
+    ----------------
+    group_field_map : dict
+        Dictionary mapping group names to fields.
+    field_group_map : dict
+        Dictionary mapping fields to group names.
+    groups : list
+        List of group names.
+    fields : list
+        List of all fields.
+
+    Note
+    ----
+    This class is used for seperating different groups (each represented by an `Arrays` object). For example, groups
+    can be used to seperate different particle types in an ntuple. In this case, groups could be "electron", "muon",
+    "jet", etc. Each group has its own `Arrays` object with flat and jagged fields.
+
+    """
+
     group_arrays: dict
 
     group_field_map: Dict[str, List[str]] = dataclass_field(default_factory=dict)
@@ -421,7 +448,8 @@ class GroupArrays:
 
         if value in self.groups:
             del self.group_arrays[value]
-            self.update_fields()
+
+        self.update_fields()
 
         return self
 
@@ -502,10 +530,20 @@ class ArrayProcessor(Processor):
     def __init__(self, groups=None):
         """Processor to separate flat and jagged fields into two arrays from an awkward array.
 
+        Parameters
+        ----------
+        groups : list, optional
+            List of group names. If provided, the arrays will be separated into groups based on the group names. If
+            not provided, the arrays will be separated into flat and jagged fields.
+
         Note
         ----
         This will modify the input arrays. It is intended to be used as the first processor in the analysis chain in
         the case of ntuples that contain both flat and jagged fields.
+
+        Returns
+        -------
+        Returned arrays are dictionary containing the `Arrays` if groups are provided, otherwise `Arrays` object.
 
         """
         super().__init__(name="arrayProcessor")
