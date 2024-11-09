@@ -187,10 +187,6 @@ for processed_graph in dataloader:
     # ... do something with the histograms and arrays
 ```
 
-## ROOT DataLoader schema
-
-![ROOT_dl](https://i.imgur.com/dGU2xDL.png)
-
 ## Development
 
 ### Making a portable venv with conda

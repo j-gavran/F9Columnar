@@ -74,7 +74,7 @@ class ObjectCollection:
         return branch_names
 
     def branch_name_filter(self, branch):
-        if branch.name in self.branch_names:
+        if branch in self.branch_names:
             return True
         else:
             return False
@@ -92,8 +92,8 @@ class ObjectCollection:
 
 
 class Variable(Processor):
-    name = None
-    branch_name = None
+    name: str | None = None
+    branch_name: str | None | list = None
 
     def __init__(self):
         super().__init__(self.name)
@@ -109,8 +109,8 @@ class VariableCollection(ObjectCollection):
 
 
 class Cut(Processor):
-    name = None
-    branch_name = None
+    name: str | None = None
+    branch_name: str | None | list = None
 
     def __init__(self):
         super().__init__(self.name)
@@ -137,8 +137,8 @@ class CutCollection(ObjectCollection):
 
 
 class Weight(Processor):
-    name = None
-    branch_name = None
+    name: str | None = None
+    branch_name: str | None | list = None
 
     def __init__(self):
         """MC weights processor.

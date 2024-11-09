@@ -20,8 +20,8 @@ from f9columnar.utils.regex_helpers import (
 class HistDataFile:
     file_path: str
     year: int
-    file_name: str = None
-    full_file_name: str = None
+    file_name: str | None = None
+    full_file_name: str | None = None
     is_data: bool = True
 
     def __post_init__(self):
@@ -37,13 +37,13 @@ class HistMCFile:
     file_path: str
     dsid: int
     campaign: str
-    file_name: str = None
-    full_file_name: str = None
+    file_name: str | None = None
+    full_file_name: str | None = None
     is_data: bool = False
 
-    initial_events: int = None
-    initial_sow: float = None
-    initial_sow_sq: float = None
+    initial_events: int | None = None
+    initial_sow: float | None = None
+    initial_sow_sq: float | None = None
 
     def _get_sow(self):
         with uproot.open(self.file_path) as root_file:
@@ -74,10 +74,10 @@ class HistMCFile:
 @dataclass
 class RucioHistDataset:
     dataset_path: str
-    dataset_name: str = None
-    full_dataset_name: str = None
-    version: str = None
-    user: str = None
+    dataset_name: str | None = None
+    full_dataset_name: str | None = None
+    version: str | None = None
+    user: str | None = None
     data: list = field(default_factory=list)
 
     def _setup_hist_files(self, data_file):

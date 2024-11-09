@@ -6,8 +6,10 @@ workflow:
 
 stages:
   - lint
+  - type-check
   - publish
 
 include:
   - .gitlab/.ci-pre-commit.yaml
+  - .gitlab/.ci-mypy.yaml
   - .gitlab/.ci-pypi-publish.yaml

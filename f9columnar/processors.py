@@ -340,7 +340,7 @@ class Processor(ABC):
 
     @property
     def is_data(self):
-        return self.previous_processors["input"]._reports[0]["is_data"]
+        return self.previous_processors["input"]._reports["is_data"]
 
 
 class CheckpointProcessor(Processor):
