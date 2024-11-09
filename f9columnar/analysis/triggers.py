@@ -236,7 +236,7 @@ class TriggerChain:
 class BaseTriggerCut(Cut):
     name = "baseTriggerCut"
     trigger_type = None
-    triggers = []
+    triggers = None
 
     def __init__(self, obj_name, pt_branch=None):
         super().__init__()

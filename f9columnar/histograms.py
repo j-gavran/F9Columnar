@@ -1,5 +1,4 @@
 import logging
-import pickle
 from abc import abstractmethod
 from dataclasses import dataclass
 from typing import List
@@ -281,13 +280,13 @@ class HistogramProcessor(Processor):
     def fill_hist1d(self, hist_name, data, weight=None, metadata=None):
         """Fill a 1D histogram with data and weight. Optionally store metadata."""
         self.hists[hist_name].fill(data, weight=weight)
-        self.hists_metadata[hist_name] = metadata
+        self.hists_metadata[hist_name] = [metadata]
         return self
 
     def fill_histNd(self, hist_name, data_lst, weight=None, metadata=None):
         """Fill an N-dimensional histogram with data and weight. Optionally store metadata."""
         self.hists[hist_name].fill(*data_lst, weight=weight)
-        self.hists_metadata[hist_name] = metadata
+        self.hists_metadata[hist_name] = [metadata]
         return self
 
     def get_hist(self, hist_name):

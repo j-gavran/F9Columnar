@@ -62,7 +62,7 @@ class ROOTPhysicsDataset(PhysicsDataset):
             for attr in pop_attrs:
                 dct.pop(attr, None)
 
-            file_desc_dct[root_file] = dct
+            file_desc_dct[os.path.basename(root_file)] = dct
 
         return file_desc_dct
 
@@ -79,12 +79,17 @@ class ROOTPhysicsDataset(PhysicsDataset):
 
     def init_dataloader(self, processors=None):
         self.dataloader, self.num_entries = get_root_dataloader(
-            self.root_files,
             self.name,
-            root_files_desc_dct=self.file_desc_dct,
+            self.root_files,
+            key=self.dataloader_config.pop("key"),
+            step_size=self.dataloader_config.pop("step_size"),
+            num_workers=self.dataloader_config.pop("num_workers", 1),
             processors=processors,
+            filter_name=self.dataloader_config.pop("filter_name", None),
+            root_files_desc_dct=self.file_desc_dct,
             **self.dataloader_config,
         )
+
         return self
 
 
@@ -161,10 +166,14 @@ class NtuplePhysicsDataset(PhysicsDataset):
         root_files = self.dataset_selection["root_file"].tolist()
 
         self.dataloader, self.num_entries = get_root_dataloader(
-            root_files,
             self.name,
-            root_files_desc_dct=self.file_desc_dct,
+            root_files,
+            key=self.dataloader_config.pop("key"),
+            step_size=self.dataloader_config.pop("step_size"),
+            num_workers=self.dataloader_config.pop("num_workers", 1),
             processors=processors,
+            filter_name=self.dataloader_config.pop("filter_name", None),
+            root_files_desc_dct=self.file_desc_dct,
             **self.dataloader_config,
         )
 
@@ -235,12 +244,17 @@ class NtupleMergedPhysicsDataset:
         root_files = dataset_selection["root_file"].tolist()
 
         self.dataloader, self.num_entries = get_root_dataloader(
-            root_files,
             self.name,
-            root_files_desc_dct=self.file_desc_dct,
+            root_files,
+            key=self.dataloader_config.pop("key"),
+            step_size=self.dataloader_config.pop("step_size"),
+            num_workers=self.dataloader_config.pop("num_workers", 1),
             processors=processors,
+            filter_name=self.dataloader_config.pop("filter_name", None),
+            root_files_desc_dct=self.file_desc_dct,
             **self.dataloader_config,
         )
+
         return self
 
 

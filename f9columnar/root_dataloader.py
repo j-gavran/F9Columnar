@@ -1,880 +1,395 @@
+from __future__ import annotations
+
 import copy
-import csv
-import datetime
-import glob
 import logging
 import multiprocessing
 import os
-import re
-from concurrent.futures import ProcessPoolExecutor
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from typing import Any
 
 import awkward as ak
-import numpy as np
-import pandas as pd
 import torch
 import uproot
 from torch.utils.data import DataLoader, IterableDataset
-from tqdm import tqdm
-from uproot.exceptions import KeyInFileError
 
-from f9columnar.utils.helpers import get_file_size, get_ms_time, get_num_entries
+from f9columnar.processors import ProcessorsGraph
+from f9columnar.utils.helpers import get_file_size, get_num_entries
 
 
-class ROOTEventIterator:
+@dataclass
+class RootFile:
+    file_name: str
+    key: str
+
+    file_size: float = 0.0
+    num_entries: int = 0
+
+    def __post_init__(self) -> None:
+        assert os.path.exists(self.file_name), f"File {self.file_name} does not exist."
+        assert os.path.isfile(self.file_name), f"{self.file_name} is not a file."
+        assert self.file_name.endswith(".root"), f"File {self.file_name} is not a ROOT file."
+
+        self.file_size = get_file_size(self.file_name)
+        self.num_entries = get_num_entries(self.file_name, key=self.key)
+
+        self.file_name = f"{self.file_name}:{self.key}"
+
+
+@dataclass
+class RootFiles:
+    file_names: list[str]
+    key: str | list[str]
+
+    files_dct: dict[str, RootFile] = field(default_factory=dict)
+
+    file_size_dct: dict[str, float] = field(default_factory=dict)
+    num_entries_dct: dict[str, int] = field(default_factory=dict)
+
+    total_file_size: float = 0.0
+    total_num_entries: int = 0
+
+    def __post_init__(self) -> None:
+        for i, file_name in enumerate(self.file_names):
+            if type(self.key) is list:
+                root_file = RootFile(file_name, self.key[i])
+            elif type(self.key) is str:
+                root_file = RootFile(file_name, self.key)
+            else:
+                raise ValueError(f"Key {self.key} is not a valid type.")
+
+            self.files_dct[file_name] = root_file
+
+            self.file_size_dct[file_name] = root_file.file_size
+            self.num_entries_dct[file_name] = root_file.num_entries
+
+            self.total_file_size += root_file.file_size
+            self.total_num_entries += root_file.num_entries
+
+    def __getitem__(self, file_name: str) -> RootFile:
+        return self.files_dct[file_name]
+
+
+class UprootIterator:
     def __init__(
         self,
-        root_file,
-        name,
-        step_size="100 MB",
-        postifx="NOMINAL",
-        entry_start=None,
-        entry_stop=None,
-        filter_name=None,
-        filter_branch=None,
-        desc_dct=None,
-    ):
-        """Class for abstracting batch ROOT file iteration with uproot iterate method.
+        root_file: RootFile,
+        step_size: int,
+        filter_name: Callable[[str], bool] | None = None,
+        entry_start: int | None = None,
+        entry_stop: int | None = None,
+        **kwargs: dict[str, Any],
+    ) -> None:
+        assert type(step_size) is int, f"Step size {step_size} is not an integer."
 
-        Parameters
-        ----------
-        root_file : str
-            ROOT file path.
-        name : str
-            Arbitrary name for this iterator.
-        step_size : str, optional
-            Size of batch events, by default "100 MB".
-        postifx : str, optional
-            ROOT file entries, by default "NOMINAL".
-        entry_start : int, optional
-            Event number to start iteration at, by default None.
-        entry_stop : int, optional
-            Event number at which to stop iteration at, by default None.
-        filter_name : str, optional
-            See [2], by default None.
-        filter_branch : _type_, optional
-            See [2], by default None.
-        desc_dct : dict, optional
-            Description dictionary for additional information, by default None.
-
-        References
-        ----------
-        [1] - https://uproot.readthedocs.io/en/latest/basic.html#iterating-over-intervals-of-entries
-        [2] - https://uproot.readthedocs.io/en/latest/uproot.behaviors.TBranch.HasBranches.html#uproot-behaviors-tbranch-hasbranches-iterate
-        [3] - https://awkward-array.org/doc/main/
-
-        """
-        self.root_file, self.name = root_file, name
-
-        assert "mb" in step_size.lower() in step_size.lower(), "Step size must be in MB!"
+        self.root_file = root_file
         self.step_size = step_size
-        self.float_step_size = float(re.search(r"\d+(\.\d+)?", step_size).group())
+        self.filter_name = filter_name
+        self.kwargs = kwargs
 
-        self.postfix = postifx
-        self.entry_start, self.entry_stop = entry_start, entry_stop
+        num_entries = self.root_file.num_entries
 
-        self.filter_name, self.filter_branch = filter_name, filter_branch
-
-        if desc_dct is None:
-            self.desc_dct = {}
+        # assign start and stop entries
+        if entry_start is None:
+            self.entry_start = 0
         else:
-            self.desc_dct = desc_dct
+            self.entry_start = entry_start
 
-        # set externally by ROOTFileLoader
-        self.root_files_num_entries = None
-        self.total_num_entries = None
+        if entry_stop is None:
+            self.entry_stop = num_entries
+        else:
+            self.entry_stop = entry_stop
 
-        self.num_entries, self.num_entries_for, self.num_entries_per_mb, self.num_iterations = None, None, None, None
-        self.events, self.event_iterator = None, None
-        self.iters = 0
-
-    def _setup_num_iterations(self):
+        # handle cases where step size is larger than the number of entries
         if self.entry_start is not None and self.entry_stop is not None:
-            self.num_entries = self.entry_stop - self.entry_start
+            delta_entry = self.entry_stop - self.entry_start
 
-        self.num_iterations = 1 + self.num_entries // self.num_entries_for
-
-    def get_events(self, save=False):
-        events = uproot.open(f"{self.root_file}:{self.postfix}" if self.postfix else self.root_file)
-
-        self.num_entries = events.num_entries
-        self.num_entries_for = events.num_entries_for(
-            self.step_size,
-            filter_name=self.filter_name,
-            filter_branch=self.filter_branch,
-        )
-        self.num_entries_per_mb = self.num_entries_for / self.float_step_size
-
-        self._setup_num_iterations()
-
-        if save:
-            self.events = events
-
-        return events
-
-    def get_iterator(self, save=False, **kwargs):
-        if self.events is None:
-            events = self.get_events()
+            if self.step_size > delta_entry:
+                self.step_size = delta_entry
         else:
-            events = self.events
+            if self.step_size > num_entries:
+                self.step_size = num_entries
 
-        event_iterator = events.iterate(
-            step_size=self.num_entries_for,
+        self.tree: uproot.TTree = None
+
+    def get_iterator(self) -> Iterator[tuple[ak.Array, Any]]:
+        self.tree = uproot.open(self.root_file.file_name)
+
+        uproot_iterator = self.tree.iterate(
             library="ak",
             report=True,
+            step_size=self.step_size,
             filter_name=self.filter_name,
-            filter_branch=self.filter_branch,
             entry_start=self.entry_start,
             entry_stop=self.entry_stop,
-            **kwargs,
+            **self.kwargs,
         )
 
-        if save:
-            self.event_iterator = event_iterator
+        return uproot_iterator
 
-        return event_iterator
+    def close(self) -> None:
+        self.tree.close()
 
 
-class ROOTFileLoader:
+class UprootIteratorMaker:
     def __init__(
         self,
-        root_files,
-        name,
-        postifx="NOMINAL",
-        root_files_desc_dct=None,
-        desc_dct_basename=True,
-        chunks=None,
-        max_auto_chunks=None,
-        dataloader_workers=None,
-        workers=1,
-        show_progress=False,
-    ):
-        """Class for loading multiple ROOT files and setting up iterators.
-
-        Parameters
-        ----------
-        root_files : str or list
-            Path to ROOT files or list of paths. Can also be a directory. If directory, all ROOT files will be loaded.
-        name : str
-            Arbitrary name for iterators connected to this loader.
-        postifx : str, optional
-            ROOT file postfix, by default "NOMINAL".
-        root_files_desc_dct : dict, optional
-            Description dictionary for additional information, by default None.
-        desc_dct_basename : bool, optional
-            Whether to use basename of ROOT file for description dictionary, by default True.
-        chunks : int, optional
-            Additional partitioning of iterators, by default None.
-        max_auto_chunks : int, optional
-            Maximum number of auto chunks. If not given will use dataloader_workers, by default None.
-        dataloader_workers : int, optional
-            Number of workers used by the dataloader. Needs to be provided for auto chunking, by default None.
-        workers : int, optional
-            Number of workers to use for loading event iterators, by default 1.
-        show_progress : bool, optional
-            Whether to show progress bar, by default False.
-
-        Note
-        ----
-        In order to pass information about the ROOT files, a description dictionary can be provided. This dictionary
-        should have the following structure: {root_file: {key: value, ...}, ...}.
-
-        """
-        if root_files_desc_dct is not None:
-            for v in root_files_desc_dct.values():
-                assert isinstance(v, dict), "Description dictionary must be a dictionary of dictionaries!"
-
+        name: str,
+        files: list[str],
+        key: str | list[str],
+        step_size: int,
+        num_workers: int,
+        filter_name: Callable[[str], bool] | None = None,
+        **kwargs: dict[str, Any],
+    ) -> None:
         self.name = name
-        self.postfix = postifx
-        self.root_files_desc_dct = root_files_desc_dct
-        self.desc_dct_basename = desc_dct_basename
-        self.chunks = chunks
-        self.workers = workers
-        self.show_progress = show_progress
+        self.files, self.key = files, key
+        self.num_workers = num_workers
+        self.step_size = step_size
+        self.filter_name = filter_name
+        self.kwargs = kwargs
 
-        self.root_files = self._setup_root_files(root_files)
+        self.total_num_entries = 0
 
-        logging.info("Getting sizes for all ROOT files!")
-
-        self.root_files_sizes = self._get_root_files_sizes()
-        self.total_files_size = sum(self.root_files_sizes.values())
-
-        logging.info("Getting number of entries for all ROOT files!")
-
-        self.root_files_num_entries = self._get_root_files_num_entries()
-        self.total_num_entries = sum(self.root_files_num_entries.values())
-
-        self._log_info()
-
-        if chunks == "auto":
-            self.root_file_chunks = self._setup_auto_chunking(max_auto_chunks, dataloader_workers)
-            logging.info(f"Auto chunking setup with {list(self.root_file_chunks.values())} chunks per file!")
-        else:
-            self.root_file_chunks = None
-
-        self.event_iterators = []
-
-    def _log_info(self):
+    def _log_info(self, total_files_size: float, total_num_entries: int) -> None:
         info_str = "\n" + 15 * "=" + " info " + 15 * "="
         info_str += f"\nName: {self.name}\n"
-        info_str += f"Number of ROOT files: {len(self.root_files)}\n"
-        info_str += f"Total size: {self.total_files_size:.3f} GB\n"
-        info_str += f"Total number of entries: {self.total_num_entries}\n"
+        info_str += f"Number of ROOT files: {len(self.files)}\n"
+        info_str += f"Total size: {total_files_size:.3f} GB\n"
+        info_str += f"Total number of entries: {total_num_entries}\n"
         info_str += 36 * "="
+
         logging.info(info_str)
 
-    @staticmethod
-    def _setup_root_files(root_files):
-        if isinstance(root_files, list):
-            return root_files
-        elif os.path.isfile(root_files):
-            return [root_files]
-        elif os.path.isdir(root_files):
-            return glob.glob(f"{root_files}/*.root")
-        else:
-            raise ValueError("Invalid input for root files!")
+    def _make_iterator(self, root_file: RootFile, entry_start: int, entry_stop: int) -> UprootIterator:
+        return UprootIterator(
+            root_file,
+            step_size=self.step_size,
+            filter_name=self.filter_name,
+            entry_start=entry_start,
+            entry_stop=entry_stop,
+            **self.kwargs,
+        )
 
-    def _get_root_files_sizes(self):
-        root_file_sizes = {}
+    def make(self) -> list[list[UprootIterator]]:
+        root_files = RootFiles(self.files, self.key)
 
-        for root_file in self.root_files:
-            root_file_sizes[root_file] = get_file_size(root_file)
+        self._log_info(root_files.total_file_size, root_files.total_num_entries)
 
-        return root_file_sizes
+        total_num_entries = root_files.total_num_entries
+        self.total_num_entries = total_num_entries
 
-    def _get_root_files_num_entries(self):
-        root_file_num_entries = {}
+        # how many entries each worker will process
+        splits = [total_num_entries // self.num_workers] * self.num_workers
+        splits[-1] += total_num_entries % self.num_workers
 
-        for root_file in self.root_files:
-            root_file_num_entries[root_file] = get_num_entries(root_file, key=self.postfix)
+        all_num_entries_dct = root_files.num_entries_dct
+        num_entries_dct = copy.deepcopy(root_files.num_entries_dct)
 
-        return root_file_num_entries
+        # keep track of the start and stop entries for each root file
+        root_files_start_dct: dict[str, int] = {root_file: 0 for root_file in self.files}
 
-    def _setup_auto_chunking(self, max_auto_chunks, dataloader_workers):
-        if dataloader_workers is None and max_auto_chunks is None:
-            raise ValueError("Number of dataloader workers or max chunks must be provided for auto chunking!")
+        result: list[dict[str, list[int]]] = [{} for _ in range(len(splits))]
 
-        if max_auto_chunks is not None:
-            max_chunks = max_auto_chunks
-        else:
-            max_chunks = dataloader_workers
+        done = []
+        for i, split in enumerate(splits):
 
-        max_num_entry = max(list(self.root_files_num_entries.values()))
-        chunks_array = np.linspace(0, max_num_entry, max_chunks).astype(int)
-
-        root_file_chunks = {}
-        for root_file, num_entries in self.root_files_num_entries.items():
-            root_file_chunks[root_file] = np.searchsorted(chunks_array, num_entries).item()
-
-        return root_file_chunks
-
-    def setup_iterators(self, step_size="100 MB", filter_name=None, filter_branch=None):
-        for root_file in self.root_files:
-            if self.root_files_desc_dct is not None:
-                if "../" in root_file:
-                    key_root_file = root_file.split("/")[-1]
-                else:
-                    key_root_file = root_file
-
-                if self.desc_dct_basename:
-                    desc_dct = self.root_files_desc_dct[os.path.basename(key_root_file)]
-                else:
-                    desc_dct = self.root_files_desc_dct[key_root_file]
-            else:
-                desc_dct = None
-
-            event_iterator = ROOTEventIterator(
-                root_file,
-                self.name,
-                step_size,
-                self.postfix,
-                entry_start=None,
-                entry_stop=None,
-                filter_name=filter_name,
-                filter_branch=filter_branch,
-                desc_dct=desc_dct,
-            )
-
-            if self.desc_dct_basename:
-                event_iterator.root_files_num_entries = {
-                    os.path.basename(k): v for k, v in self.root_files_num_entries.items()
-                }
-            else:
-                event_iterator.root_files_num_entries = self.root_files_num_entries
-
-            event_iterator.total_num_entries = self.total_num_entries
-            self.event_iterators.append(event_iterator)
-
-        return self.event_iterators
-
-    def _chunk_root_iterator(self, event_iterator):
-        num_entries = event_iterator.num_entries
-
-        if self.chunks == "auto":
-            chunks = self.root_file_chunks[event_iterator.root_file]
-        else:
-            chunks = self.chunks
-
-        entry_chunks = [i * (num_entries // chunks) for i in range(chunks)]
-        entry_chunks.append(num_entries)
-
-        chunked_root_loaders = []
-
-        for i in range(len(entry_chunks) - 1):
-            event_iterator_copy = copy.deepcopy(event_iterator)
-            event_iterator_copy.entry_start = entry_chunks[i]
-            event_iterator_copy.entry_stop = entry_chunks[i + 1]
-            event_iterator_copy._setup_num_iterations()  # update num_iterations to match chunk size
-            chunked_root_loaders.append(event_iterator_copy)
-
-        return chunked_root_loaders
-
-    def _collect_root_iterators(self, event_iterators, lock, pos):
-        event_iterators_dct = {}
-
-        if lock is not None and self.show_progress:
-            with lock:
-                bar = tqdm(
-                    total=len(event_iterators),
-                    position=pos,
-                    leave=True,
-                    desc=f"Started process {pos} for {len(self.root_files)} files",
-                )
-
-        for event_iterator in event_iterators:
-            try:
-                event_iterator.get_events()
-            except KeyInFileError:
-                logging.debug(f"Key {event_iterator.root_file} not found! Skipping file...")
-                continue
-
-            if lock is not None and self.show_progress:
-                with lock:
-                    bar.update(1)
-                    bar.set_description(f"{event_iterator.num_entries} entries")
-
-            if self.chunks:
-                chunked_event_iterators = self._chunk_root_iterator(event_iterator)
-                for i, chunked_event_iterator in enumerate(chunked_event_iterators):
-                    if chunked_event_iterator.num_entries == 0:
-                        continue
-                    else:
-                        event_iterators_dct[f"{chunked_event_iterator.root_file}_{i}"] = chunked_event_iterator
-            else:
-                if event_iterator.num_entries == 0:
+            total = 0
+            for root_file, num_entries in num_entries_dct.items():
+                if root_file in done:
                     continue
 
-                event_iterators_dct[event_iterator.root_file] = event_iterator
+                start_entry = root_files_start_dct[root_file]
 
-        return event_iterators_dct
+                total += num_entries
 
-    def _collect_root_iterators_executor(self):
-        logging.info(f"Collecting ROOT iterators using {self.workers} workers!")
+                if total <= split:
+                    result[i][root_file] = [start_entry, all_num_entries_dct[root_file]]
+                    done.append(root_file)
 
-        if self.workers == 1 or self.workers is None:
-            self.event_iterators = self._collect_root_iterators(self.event_iterators, None, None)
-            return self
+                    if total == split:
+                        break
+                    else:
+                        continue
 
-        jobs_split = np.array_split(self.event_iterators, self.workers)
+                if total > split:
+                    delta = num_entries - (total - split)
+                    result[i][root_file] = [start_entry, start_entry + delta]
+                    root_files_start_dct[root_file] += delta
+                    num_entries_dct[root_file] -= delta
+                    break
 
-        m = multiprocessing.Manager()
-        lock = m.Lock()
+        worker_uproot_iterators: list[list] = [[] for _ in range(self.num_workers)]
+        check_total = 0
 
-        with ProcessPoolExecutor(max_workers=self.workers) as executor:
-            futures = []
-            for i, job in enumerate(jobs_split):
-                futures.append(executor.submit(self._collect_root_iterators, job, lock, i))
+        for i, result_dct in enumerate(result):
+            for root_file, start_end in result_dct.items():
+                entry_start, entry_end = start_end
+                check_total += entry_end - entry_start
 
-        results = []
-        for future in futures:
-            results.append(future.result())
+                iterator = self._make_iterator(root_files[root_file], entry_start, entry_end)
+                worker_uproot_iterators[i].append(iterator)
 
-        self.event_iterators = {k: v for d in results for k, v in d.items()}
+        assert check_total == total_num_entries, "Total number of entries does not match."
 
-        return self
-
-    def _enumerate_root_iterators(self):
-        logging.info("Enumerating ROOT iterators!")
-
-        event_iterators_dct = {}
-        for i, iterator in enumerate(self.event_iterators.values()):
-            event_iterators_dct[i] = iterator
-
-        return event_iterators_dct
-
-    def get_iterators(self):
-        """Return enumerated ROOT event iterators.
-
-        Returns
-        -------
-        dict
-            Dictionary of enumerated ROOT event iterators: {iter_count: ROOTEventIterator object, ...}.
-        """
-        self._collect_root_iterators_executor()
-        event_iterators_dct = self._enumerate_root_iterators()
-        return event_iterators_dct
+        return worker_uproot_iterators
 
 
-class ROOTLoaderGenerator:
-    def __init__(self, event_iterators_dct, worker_id, processors=None, heartbeats=None):
-        """Internal generator class for handling ROOT event iterators and batch processing.
-
-        Parameters
-        ----------
-        event_iterators_dct : dict
-            Dictionary of enumerated ROOT event iterators.
-        worker_id : int
-            Worker ID provided by torch.
-        processors : ProcessorsGraph object or list of __call__ objects, optional
-            Processors graph to apply to each batch, by default None.
-        heartbeats : tuple or None
-            Tuple of WorkerHeartbeat objects for iterator and processor logging.
-        """
-        self.event_iterators_dct = event_iterators_dct
+class RootLoaderIterator:
+    def __init__(
+        self,
+        name: str,
+        uproot_iterators: list[UprootIterator],
+        worker_id: int,
+        processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
+        root_files_desc_dct: dict | None = None,
+    ) -> None:
+        self.name = name
+        self.uproot_iterators = uproot_iterators
         self.worker_id = worker_id
         self.processors = processors
+        self.root_files_desc_dct = root_files_desc_dct
 
-        if heartbeats is not None:
-            self._iterator_heartbeat, self._processor_heartbeat = heartbeats
+        self.current_iterator: Iterator[tuple[ak.Array, Any]]
+        self.current_iterator_idx = 0
+
+    def _run_processors(self, arrays: ak.Array, reports: dict) -> tuple[ak.Array, dict] | ProcessorsGraph:
+        if self.processors is None:
+            return arrays, reports
+        elif type(self.processors) is list:
+            for proc in self.processors:
+                arrays, reports = proc(arrays, reports)
+            return arrays, reports
+        elif type(self.processors) is ProcessorsGraph:
+            processors = self.processors.fit(arrays, reports)
+            return processors
         else:
-            self._iterator_heartbeat, self._processor_heartbeat = None, None
+            raise ValueError(f"Processors {self.processors} is not a valid type.")
 
-        self.heartbeats = heartbeats
-
-        if self.processors is not None:
-            if self.processors is list:
-                for processor in self.processors:
-                    processor.worker_id = worker_id
-            else:
-                for processor in self.processors.processors.values():
-                    processor.worker_id = worker_id
-
-        self.iters = 0
-
-        logging.debug(f"Setup generator for worker id {self.worker_id} with {len(self.event_iterators_dct)} iterators!")
-
-    def _exhaust_iterator(self, event_iterator_worker):
-        event_iterator = event_iterator_worker.get_iterator()
-
-        iters, iter_out_lst = 0, []
-        while True:
-            try:
-                iter_out = next(event_iterator)
-            except StopIteration:
-                logging.debug(f"Finished iteration for {os.path.basename(event_iterator_worker.root_file)}!")
-                self.iters += 1
-                break
-
-            iter_out_lst.append(iter_out)
-
-            if self.heartbeats:
-                iter_size = len(iter_out[0])
-                self._iterator_heartbeat.write_heartbeat(
-                    [iters, iter_size, iter_size / event_iterator_worker.num_entries_per_mb]
-                )
-            iters += 1
-
-        return iter_out_lst
-
-    def _make_report(self, event_iterator, report):
-        file_path = report._source._file._file_path
+    def _make_report(self, reports: Any) -> dict:
+        file_path = reports._source._file._file_path
         file_name = os.path.basename(file_path)
-        start, stop = report._tree_entry_start, report._tree_entry_stop
+        start, stop = reports._tree_entry_start, reports._tree_entry_stop
 
-        report_dct = {
+        reports = {
+            "name": self.name,
             "worker_id": self.worker_id,
+            "file_path": file_path,
             "file": file_name,
             "start": start,
             "stop": stop,
-            "num_entries": event_iterator.num_entries,
-            "root_files_num_entries": event_iterator.root_files_num_entries,
-            "total_num_entries": event_iterator.total_num_entries,
-            "current_iter": event_iterator.iters,
-            "num_iter": event_iterator.num_iterations,
         }
 
-        report_dct = report_dct | event_iterator.desc_dct
+        if self.root_files_desc_dct is not None:
+            reports = reports | self.root_files_desc_dct[file_name]
 
-        return report_dct
+        return reports
 
-    def _parse_iterator_results(self, event_iterator_worker, iter_out_lst):
-        arrays_lst, report_lst = [], []
-
-        for iter_out in iter_out_lst:
-            arrays, report = iter_out
-            report_dct = self._make_report(event_iterator_worker, report)
-            arrays_lst.append(arrays)
-            report_lst.append(report_dct)
-
-        arrays = ak.concatenate(arrays_lst)
-
-        return arrays, report_lst
-
-    def _run_processors(self, event_iterator_worker, arrays, reports):
-        if self.processors is None:
-            return arrays, reports
-        elif self.processors is list:
-            for proc in self.processors:
-                arrays, reports = proc(arrays, reports, event_iterator_worker)
-            return arrays, reports
-        else:
-            processors = self.processors.fit(arrays, reports, event_iterator_worker)
-            return processors
-
-    def __iter__(self):
+    def __iter__(self) -> RootLoaderIterator:
         return self
 
-    def __next__(self):
+    def __next__(self) -> tuple[ak.Array, dict] | ProcessorsGraph:
         try:
-            event_iterator_worker = self.event_iterators_dct[self.iters]
-        except KeyError:
-            raise StopIteration
+            uproot_iterator = self.uproot_iterators[self.current_iterator_idx]
 
-        if self.heartbeats:
-            self._iterator_heartbeat.open()
+            if uproot_iterator.tree is None:
+                self.current_iterator = uproot_iterator.get_iterator()
 
-        iter_worker_results = self._exhaust_iterator(event_iterator_worker)
-        arrays, reports = self._parse_iterator_results(event_iterator_worker, iter_worker_results)
+            arrays, reports = next(self.current_iterator)
 
-        if self.heartbeats:
-            self._iterator_heartbeat.close()
+        except StopIteration:
+            uproot_iterator.close()
+            self.current_iterator_idx += 1
 
-            self._processor_heartbeat.open()
-            processor_run_start = get_ms_time()
+            if self.current_iterator_idx == len(self.uproot_iterators):
+                raise StopIteration
+            else:
+                uproot_iterator = self.uproot_iterators[self.current_iterator_idx]
+                self.current_iterator = uproot_iterator.get_iterator()
+                arrays, reports = next(self.current_iterator)
 
-        iter_out = self._run_processors(event_iterator_worker, arrays, reports)
+        reports = self._make_report(reports)
 
-        if self.heartbeats:
-            self._processor_heartbeat.write_heartbeat([get_ms_time() - processor_run_start, len(arrays), len(reports)])
-            self._processor_heartbeat.close()
+        processors_return = self._run_processors(arrays, reports)
 
-        logging.debug(f"Yield from {self}.")
-        return iter_out
+        return processors_return
 
 
-class ROOTIterableDataset(IterableDataset):
+class RootIterableDataset(IterableDataset):
     def __init__(
         self,
-        event_iterators_dct,
-        num_workers,
-        run_name="",
-        processors=None,
-        sharding_strategy="random",
-        worker_logger=None,
-        monitor=False,
-    ):
-        """Torch iterable style dataset for ROOT event iterators.
-
-        Parameters
-        ----------
-        event_iterators_dct : dict
-            Dictionary of enumerated ROOT event iterators.
-        num_workers : int
-            Number of workers to use for loading event iterators.
-        run_name : str, optional
-            Name of the run, by default "".
-        processors : ProcessorsGraph object or list of __call__ objects, optional
-            Processors graph to apply to each batch, by default None.
-        sharding_strategy : str, optional
-            Strategy for sharding (splitting) event iterators, by default "uniform".
-        worker_logger : WorkerLogger object, optional
-            Worker logger object for logging worker information, by default None.
-        monitor : bool, optional
-            Flag to enable monitoring, by default False. If True will turn on monitoring.
-
-        References
-        ----------
-        [1] - https://pytorch.org/docs/stable/data.html#torch.utils.data.IterableDataset
-
-        """
-        self.event_iterators_dct, self.num_workers = event_iterators_dct, num_workers
-        self.run_name = run_name
+        name: str,
+        worker_uproot_iterators: list[list[UprootIterator]],
+        processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
+        root_files_desc_dct: dict | None = None,
+    ) -> None:
+        self.name = name
+        self.worker_uproot_iterators = worker_uproot_iterators
         self.processors = processors
-        self.worker_logger = worker_logger
-        self.monitor = monitor
+        self.root_files_desc_dct = root_files_desc_dct
 
-        assert sharding_strategy in ["uniform", "random"], "Invalid sharding strategy!"
-
-        if sharding_strategy == "uniform":
-            self._sharding_idx = np.arange(len(event_iterators_dct))
-        else:
-            self._sharding_idx = np.random.permutation(len(event_iterators_dct))
-
-        self.start_time = get_ms_time()
-
-    def _init_heartbeats(self, worker_id):
-        iterator_heartbeat = WorkerHeartbeat(
-            worker_id,
-            run_name=self.run_name,
-            prefix="iterator",
-            fields=["iterations", "events", "size"],
-        )
-        processor_heartbeat = WorkerHeartbeat(
-            worker_id,
-            run_name=self.run_name,
-            prefix="processor",
-            fields=["run_time", "start_n", "start_iters"],
-        )
-        return iterator_heartbeat, processor_heartbeat
-
-    def __iter__(self):
+    def __iter__(self) -> RootLoaderIterator:
         worker_info = torch.utils.data.get_worker_info()
-        worker_id = worker_info.id
-
-        if self.monitor:
-            heartbeats = self._init_heartbeats(worker_id)
-        else:
-            heartbeats = None
 
         if worker_info is None:
-            logging.info("Using single-process loading!")
-            return ROOTLoaderGenerator(
-                self.event_iterators_dct,
-                0,
-                processors=self.processors,
-                heartbeats=heartbeats,
-            )
+            worker_id = 0
+        else:
+            worker_id = worker_info.id
 
-        event_iterators = np.array([i for i in self.event_iterators_dct.values()])
+        uproot_iterators = self.worker_uproot_iterators[worker_id]
 
-        worker_shard = self._sharding_idx[worker_id :: self.num_workers]
-        event_iterators_shard = event_iterators[worker_shard]
-
-        worker_dct = {i: v for i, v in enumerate(event_iterators_shard)}
-
-        if self.monitor and self.worker_logger is not None:
-            self.worker_logger(worker_dct, worker_id, self.start_time)
-
-        return ROOTLoaderGenerator(
-            worker_dct,
+        return RootLoaderIterator(
+            self.name,
+            uproot_iterators,
             worker_id,
             processors=self.processors,
-            heartbeats=heartbeats,
+            root_files_desc_dct=self.root_files_desc_dct,
         )
-
-
-class WorkerHeartbeat:
-    def __init__(self, worker_id, run_name="worker_logs", prefix="", fields=None):
-        self.worker_id = worker_id
-        self.run_name = run_name
-
-        self.csv_file, self.csv_writer = None, None
-        self.start_time = self.get_current_time()
-
-        self.dir_name = f"logs/{self.run_name}/heartbeat"
-
-        os.makedirs(self.dir_name, exist_ok=True)
-
-        self.file_name = f"{self.dir_name}/{prefix}_{self.worker_id}.csv"
-
-        self.fields = ["worker_id", "current_time", "elapsed_time"]
-        if fields is not None:
-            self.fields += fields
-
-    def open(self, mode="a+"):
-        self.csv_file = open(self.file_name, mode)
-        self.csv_writer = csv.writer(self.csv_file, delimiter=",")
-        return self
-
-    def close(self):
-        self.csv_file.close()
-        self.csv_file, self.csv_writer = None, None
-        return self
-
-    def _write_to_csv(self, data_lst):
-        self.csv_writer.writerow(data_lst)
-        self.csv_file.flush()
-        return self
-
-    def get_current_time(self):
-        return get_ms_time()
-
-    def write_heartbeat(self, data_lst):
-        write_time = self.get_current_time()
-        data_lst = [self.worker_id, write_time, write_time - self.start_time] + data_lst
-        self._write_to_csv(data_lst)
-        return self
-
-
-class WorkerLogger:
-    def __init__(self, num_workers, run_name="worker_logs", log_name="root_workers"):
-        self.num_workers = num_workers
-        self.run_name = run_name
-        self.log_name = log_name
-
-        self.dir_name = f"logs/{self.run_name}/{self.log_name}"
-
-        os.makedirs(self.dir_name, exist_ok=True)
-        for f in glob.glob(f"{self.dir_name}/*"):
-            try:
-                os.remove(f)
-            except Exception as e:
-                logging.info(f"Error removing file {f}: {e}")
-
-    @staticmethod
-    def _ms_stamp_to_datetime(stamp):
-        return datetime.datetime.fromtimestamp(int(stamp) // 1000)
-
-    def _get_worker_logs(self, stamp):
-        stamp = self._ms_stamp_to_datetime(stamp)
-        glob_res = glob.glob(f"{self.dir_name}/*_{stamp}.csv")
-        return list(set([f for f in glob_res if re.search(rf"{self.dir_name}/\d+", f)]))
-
-    def _log_worker(self, worker_dct, worker_id, stamp):
-        log_dct = {
-            "file": [],
-            "n_start": [],
-            "n_stop": [],
-            "n_total": [],
-            "n_iterations": [],
-            "n_entries_for": [],
-        }
-
-        for iterator in worker_dct.values():
-            log_dct["file"].append("/".join(iterator.root_file.split("/")[-2:]))
-            log_dct["n_start"].append(iterator.entry_start)
-            log_dct["n_stop"].append(iterator.entry_stop)
-            log_dct["n_total"].append(iterator.num_entries)
-            log_dct["n_iterations"].append(iterator.num_iterations)
-            log_dct["n_entries_for"].append(iterator.num_entries_for)
-
-        df = pd.DataFrame(log_dct)
-        df["worker_id"] = worker_id
-
-        stamp = self._ms_stamp_to_datetime(stamp)
-        df.to_csv(f"{self.dir_name}/{worker_id}_{stamp}.csv", index=False)
-
-        return self
-
-    def _parse_worker_logs(self, stamp):
-        worker_logs = self._get_worker_logs(stamp)
-
-        dfs = []
-        for log in worker_logs:
-            dfs.append(pd.read_csv(log))
-
-        worker_df = pd.concat(dfs)
-
-        worker_df.sort_values(by=["file", "n_start"], inplace=True)
-        worker_df.reset_index(drop=True, inplace=True)
-
-        worker_load_df = worker_df.groupby("worker_id").agg({"n_total": "sum", "n_iterations": "sum"})
-        worker_load_df["n_per_iter"] = worker_load_df["n_total"] / worker_load_df["n_iterations"]
-        worker_load_df["n_mean"] = worker_df.groupby(["worker_id"])["n_total"].mean()
-        worker_load_df.sort_values(by=["n_total"], ascending=False, inplace=True)
-
-        file_load_df = worker_df.groupby("file").agg({"n_total": "sum", "n_iterations": "sum"})
-        file_load_df["n_per_iter"] = file_load_df["n_total"] / file_load_df["n_iterations"]
-        file_load_df.sort_values(by=["n_total"], ascending=False, inplace=True)
-
-        stamp = self._ms_stamp_to_datetime(stamp)
-
-        worker_df.to_csv(f"{self.dir_name}/info_{stamp}.csv", index=False)
-        worker_load_df.to_csv(f"{self.dir_name}/load_{stamp}.csv", index=True)
-        file_load_df.to_csv(f"{self.dir_name}/file_load_{stamp}.csv", index=True)
-
-        return self
-
-    def __call__(self, worker_dct, worker_id, stamp):
-        try:
-            self._log_worker(worker_dct, worker_id, str(stamp))
-
-            worker_logs = self._get_worker_logs(stamp)
-
-            if len(worker_logs) == self.num_workers:
-                self._parse_worker_logs(stamp)
-
-        except Exception as e:
-            logging.debug(f"Error logging worker information: {e}")
-
-        return self
 
 
 def get_root_dataloader(
-    root_files,
-    name,
-    chunks=None,
-    max_auto_chunks=None,
-    setup_workers=1,
-    step_size="100 MB",
-    postifx="NOMINAL",
-    filter_name=None,
-    filter_branch=None,
-    root_files_desc_dct=None,
-    desc_dct_basename=True,
-    processors=None,
-    run_name="root_dl",
-    monitor=False,
-    num_workers=0,
-    prefetch_factor=None,
-    **kwargs,
-):
-    """Utility function for setting up ROOT dataloader.
-
-    Returns
-    -------
-    DataLoader
-        PyTorch DataLoader object.
-    int
-        Total number of entries.
-
-    References
-    ----------
-    [1] - https://pytorch.org/docs/stable/data.html#torch.utils.data.DataLoader
-
-    """
-    max_workers = multiprocessing.cpu_count()
-
-    if setup_workers == -1:
-        setup_workers = max_workers
+    name: str,
+    files: list[str],
+    key: str,
+    step_size: int,
+    num_workers: int,
+    processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
+    filter_name: Callable[[str], bool] | None = None,
+    root_files_desc_dct: dict | None = None,
+    **kwargs: dict[str, Any],
+) -> tuple[DataLoader, int]:
 
     if num_workers == -1:
-        num_workers = max_workers
+        num_workers = multiprocessing.cpu_count()
 
-    if run_name is None:
-        run_name = "root_dataloader_{:%Y-%m-%d_%H-%M-%S}".format(datetime.datetime.now())
+    logging.info("Making ROOT dataloader!")
 
-    if os.path.exists(f"logs/{run_name}"):
-        logging.info(f"Directory logs/{run_name} already exists! Overwriting...")
-        for f in glob.glob(f"logs/{run_name}/*"):
-            os.system(f"rm -rf {f}")
-
-    if monitor:
-        logging.info("[yellow]Monitoring enabled![/yellow]")
-
-    root_file_loader = ROOTFileLoader(
-        root_files=root_files,
-        name=name,
-        postifx=postifx,
-        root_files_desc_dct=root_files_desc_dct,
-        desc_dct_basename=desc_dct_basename,
-        chunks=chunks,
-        max_auto_chunks=max_auto_chunks,
-        dataloader_workers=num_workers,
-        workers=setup_workers,
-        show_progress=False,
-    )
-    root_file_loader.setup_iterators(
-        step_size=step_size,
-        filter_name=filter_name,
-        filter_branch=filter_branch,
-    )
-    event_iterators_dct = root_file_loader.get_iterators()
-
-    root_dataset = ROOTIterableDataset(
-        event_iterators_dct,
+    uproot_iterator_maker = UprootIteratorMaker(
+        name,
+        files,
+        key,
+        step_size,
         num_workers,
-        run_name=run_name,
+        filter_name=filter_name,
+        **kwargs,
+    )
+    worker_uproot_iterators = uproot_iterator_maker.make()
+
+    total_num_entries = uproot_iterator_maker.total_num_entries
+
+    root_iterable_dataset = RootIterableDataset(
+        name,
+        worker_uproot_iterators,
         processors=processors,
-        worker_logger=WorkerLogger(num_workers, run_name=run_name),
-        monitor=monitor,
+        root_files_desc_dct=root_files_desc_dct,
     )
 
     root_dataloader = DataLoader(
-        root_dataset,
+        root_iterable_dataset,
         batch_size=None,
         num_workers=num_workers,
-        prefetch_factor=prefetch_factor,
-        **kwargs,
+        prefetch_factor=None,
+        **kwargs,  # type: ignore
     )
 
-    return root_dataloader, root_file_loader.total_num_entries
+    return root_dataloader, total_num_entries
