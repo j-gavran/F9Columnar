@@ -1,7 +1,6 @@
 import os.path
 import subprocess
 import time
-from itertools import product
 
 import awkward as ak
 import hist
@@ -18,6 +17,14 @@ proc = psutil.Process()
 
 
 def run(query, chunksize, workers, file):
+
+    # https://stackoverflow.com/questions/9551838/how-to-purge-disk-i-o-caches-on-linux
+    try:
+        subprocess.run("sync", check=True)
+        subprocess.run(["sudo", "bash", "-c", "echo 3 > /proc/sys/vm/drop_caches"], check=True)
+    except Exception:
+        pass
+
     tic = time.monotonic()
     cputic = proc.cpu_times()
 
@@ -25,6 +32,7 @@ def run(query, chunksize, workers, file):
         executor = processor.FuturesExecutor(workers=workers, status=False)
     else:
         executor = processor.IterativeExecutor(status=False)
+
     runner = processor.Runner(
         executor=executor,
         schema=nanoevents.NanoAODSchema,
@@ -274,39 +282,38 @@ class Q8Processor(processor.ProcessorABC):
 
 
 if __name__ == "__main__":
+    import gc
+    import warnings
+
+    warnings.filterwarnings("ignore")
+
+    ncores = 24
+
     queries = [
-        Q1Processor,
-        # Q2Processor,
-        # Q3Processor,
-        # Q4Processor,
-        # Q5Processor,
-        # Q6Processor,
-        # Q7Processor,
-        # Q8Processor,
+        (Q1Processor, 2**19, ncores),
+        (Q2Processor, 2**19, ncores),
+        (Q3Processor, 2**19, ncores),
+        (Q4Processor, 2**19, ncores),
+        (Q5Processor, 2**19, ncores),
+        (Q6Processor, 2**17, ncores),
+        (Q7Processor, 2**19, ncores),
+        (Q8Processor, 2**19, ncores),
     ]
-    chunksizes = [2**19]
-    ncores = [24]
-    files = [
-        "benchmark/data/Run2012B_SingleMu.root",
-        # "/ssd/Run2012B_SingleMu.root",
-        # "/magnetic/Run2012B_SingleMu.root",
-    ]
-    benchpoints = list(product(queries, chunksizes, [24], files))
-    # benchpoints += list(product(queries, [2**19], ncores, files))
-    # queries = [Q2Processor, Q2Kin2DProcessor, Q2Kin3DProcessor]
-    # ncores = [12, 18, 24]
-    # chunksizes = [2**17, 2**18, 2**19]
-    # benchpoints += list(product(queries, chunksizes, ncores, files))
-    # benchpoints = list(set(benchpoints))
+
+    file = "benchmark/data/Run2012B_SingleMu.root"
+
     results = []
-    for query, chunksize, workers, file in tqdm.tqdm(benchpoints):
+
+    for query_tuple in tqdm.tqdm(queries, total=len(queries)):
+        query, chunksize, workers = query_tuple
         _, metrics = run(query, chunksize, workers, file)
         del metrics["columns"]
         results.append(metrics)
+        gc.collect()
 
     df = pd.DataFrame(results)
     df["us*core/evt"] = df["walltime"] * 1e6 * df["workers"] / df["entries"]
     df["b/evt"] = df["bytesread"] / df["entries"]
     df["MB/s/core"] = df["bytesread"] * 1e-6 / df["workers"] / df["walltime"]
-    print(df)
-    # df.to_pickle("results.pkl")
+
+    print(df["walltime"])
