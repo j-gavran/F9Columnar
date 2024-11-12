@@ -24,6 +24,7 @@ class RootFile:
 
     file_size: float = 0.0
     num_entries: int = 0
+    tree: uproot.TTree = None
 
     def __post_init__(self) -> None:
         assert os.path.exists(self.file_name), f"File {self.file_name} does not exist."
@@ -34,6 +35,10 @@ class RootFile:
         self.num_entries = get_num_entries(self.file_name, key=self.key)
 
         self.file_name = f"{self.file_name}:{self.key}"
+
+    def open(self) -> uproot.TTree:
+        self.tree = uproot.open(self.file_name)
+        return self
 
 
 @dataclass
@@ -57,6 +62,8 @@ class RootFiles:
                 root_file = RootFile(file_name, self.key)
             else:
                 raise ValueError(f"Key {self.key} is not a valid type.")
+
+            root_file = root_file.open()
 
             self.files_dct[file_name] = root_file
 
@@ -111,9 +118,13 @@ class UprootIterator:
                 self.step_size = num_entries
 
         self.tree: uproot.TTree = None
+        self.returned_iterator = False
 
     def get_iterator(self) -> Iterator[tuple[ak.Array, Any]]:
-        self.tree = uproot.open(self.root_file.file_name)
+        if self.root_file.tree is None:
+            self.tree = uproot.open(self.root_file.file_name)
+        else:
+            self.tree = self.root_file.tree
 
         uproot_iterator = self.tree.iterate(
             library="ak",
@@ -124,6 +135,8 @@ class UprootIterator:
             entry_stop=self.entry_stop,
             **self.kwargs,
         )
+
+        self.returned_iterator = True
 
         return uproot_iterator
 
@@ -292,7 +305,7 @@ class RootLoaderIterator:
         try:
             uproot_iterator = self.uproot_iterators[self.current_iterator_idx]
 
-            if uproot_iterator.tree is None:
+            if uproot_iterator.returned_iterator is False:
                 self.current_iterator = uproot_iterator.get_iterator()
 
             arrays, reports = next(self.current_iterator)
