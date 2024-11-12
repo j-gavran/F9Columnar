@@ -29,7 +29,7 @@ class PhysicsDataset(ABC):
         self.num_entries: int
 
     @abstractmethod
-    def _setup_file_desc_dct(self) -> dict:
+    def _setup_file_desc_dct(self) -> dict[str, Any]:
         pop_attrs = ["dataloader", "num_entries", "file_desc_dct"]
 
         desc_dct = copy.deepcopy(self.__dict__)
@@ -58,7 +58,7 @@ class ROOTPhysicsDataset(PhysicsDataset):
         else:
             raise TypeError("root_files should be a list of strings or a string!")
 
-    def _setup_file_desc_dct(self) -> dict:
+    def _setup_file_desc_dct(self) -> dict[str, Any]:
         pop_attrs = ["root_files", "dataloader", "num_entries", "file_desc_dct"]
         file_desc_dct = {}
 
@@ -106,7 +106,7 @@ class HDF5PhysicsDataset(PhysicsDataset):
 
         self.dataset_name = "data" if is_data else "mc"
 
-    def _setup_file_desc_dct(self) -> dict:
+    def _setup_file_desc_dct(self) -> dict[str, Any]:
         pop_attrs = ["dataloader", "num_entries", "hdf_file_desc_dct"]
 
         dct = copy.deepcopy(self.__dict__)
@@ -139,7 +139,7 @@ class NtuplePhysicsDataset(PhysicsDataset):
         super().__init__(name, is_data=is_data)
         self.dataset_selection = dataset_selection
 
-    def _setup_file_desc_dct(self) -> dict:
+    def _setup_file_desc_dct(self) -> dict[str, Any]:
         pop_attrs = ["dataloader", "num_entries", "file_desc_dct"]
         file_desc_dct = {}
 
@@ -483,9 +483,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
         return self
 
-    def init(
-        self, processors: ProcessorsGraph | None = None
-    ) -> tuple[
+    def init(self, processors: ProcessorsGraph | None = None) -> tuple[
         list[NtupleMCDataset] | list[NtupleMergedPhysicsDataset],
         list[NtupleDataDataset] | list[NtupleMergedPhysicsDataset],
     ]:
