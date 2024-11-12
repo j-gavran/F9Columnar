@@ -1,11 +1,16 @@
+from __future__ import annotations
+
 import copy
 import logging
 import os
 from abc import ABC, abstractmethod
+from typing import Any
 
 import pandas as pd
+from torch.utils.data import DataLoader
 
 from f9columnar.hdf5_dataloader import get_hdf5_dataloader
+from f9columnar.processors import ProcessorsGraph
 from f9columnar.root_dataloader import get_root_dataloader
 from f9columnar.utils.config_utils import apply_config_to_db
 from f9columnar.utils.rucio_db import RucioDB
@@ -14,15 +19,17 @@ from f9columnar.utils.xsec_db import XsecDB
 
 
 class PhysicsDataset(ABC):
-    def __init__(self, name, is_data):
+    def __init__(self, name: str, is_data: bool) -> None:
         self.name = name
         self.is_data = is_data
 
-        self.file_desc_dct = None
-        self.dataloader_config, self.dataloader, self.num_entries = None, None, None
+        self.file_desc_dct: dict[str, Any] | None = None
+        self.dataloader_config: dict[str, Any]
+        self.dataloader: DataLoader
+        self.num_entries: int
 
     @abstractmethod
-    def _setup_file_desc_dct(self):
+    def _setup_file_desc_dct(self) -> dict:
         pop_attrs = ["dataloader", "num_entries", "file_desc_dct"]
 
         desc_dct = copy.deepcopy(self.__dict__)
@@ -32,27 +39,26 @@ class PhysicsDataset(ABC):
         return desc_dct
 
     @abstractmethod
-    def setup_dataloader(self, **kwargs):
+    def setup_dataloader(self, **kwargs: Any):
         pass
 
     @abstractmethod
-    def init_dataloader(self, processors=None):
+    def init_dataloader(self, processors: ProcessorsGraph | None = None):
         pass
 
 
 class ROOTPhysicsDataset(PhysicsDataset):
-    def __init__(self, name, root_files, is_data):
+    def __init__(self, name: str, root_files: list[str] | str, is_data: bool) -> None:
         super().__init__(name, is_data=is_data)
 
-        if type(root_files) is not list:
-            root_files = [root_files]
+        if type(root_files) is list:
+            self.root_files = root_files
+        elif type(root_files) is str:
+            self.root_files = [root_files]
+        else:
+            raise TypeError("root_files should be a list of strings or a string!")
 
-        self.root_files = root_files
-
-        self.file_desc_dct = None
-        self.dataloader_config, self.dataloader, self.num_entries = None, None, None
-
-    def _setup_file_desc_dct(self):
+    def _setup_file_desc_dct(self) -> dict:
         pop_attrs = ["root_files", "dataloader", "num_entries", "file_desc_dct"]
         file_desc_dct = {}
 
@@ -66,7 +72,7 @@ class ROOTPhysicsDataset(PhysicsDataset):
 
         return file_desc_dct
 
-    def setup_dataloader(self, **kwargs):
+    def setup_dataloader(self, **kwargs: Any) -> ROOTPhysicsDataset:
         assert "processors" not in kwargs, "Processors should not be passed in setup_dataloader!"
         self.dataloader_config = kwargs
 
@@ -77,7 +83,7 @@ class ROOTPhysicsDataset(PhysicsDataset):
 
         return self
 
-    def init_dataloader(self, processors=None):
+    def init_dataloader(self, processors: ProcessorsGraph | None = None) -> ROOTPhysicsDataset:
         self.dataloader, self.num_entries = get_root_dataloader(
             self.name,
             self.root_files,
@@ -94,16 +100,13 @@ class ROOTPhysicsDataset(PhysicsDataset):
 
 
 class HDF5PhysicsDataset(PhysicsDataset):
-    def __init__(self, name, file_path, is_data):
+    def __init__(self, name: str, file_path: str, is_data: bool) -> None:
         super().__init__(name, is_data=is_data)
         self.file_path = file_path
 
         self.dataset_name = "data" if is_data else "mc"
 
-        self.file_desc_dct = None
-        self.dataloader_config, self.dataloader, self.num_entries = None, None, None
-
-    def _setup_file_desc_dct(self):
+    def _setup_file_desc_dct(self) -> dict:
         pop_attrs = ["dataloader", "num_entries", "hdf_file_desc_dct"]
 
         dct = copy.deepcopy(self.__dict__)
@@ -112,7 +115,7 @@ class HDF5PhysicsDataset(PhysicsDataset):
 
         return dct
 
-    def setup_dataloader(self, **kwargs):
+    def setup_dataloader(self, **kwargs: Any) -> HDF5PhysicsDataset:
         assert "processors" not in kwargs, "Processors should not be passed in setup_dataloader!"
         self.dataloader_config = kwargs
 
@@ -120,7 +123,7 @@ class HDF5PhysicsDataset(PhysicsDataset):
 
         return self
 
-    def init_dataloader(self, processors=None):
+    def init_dataloader(self, processors: ProcessorsGraph | None = None) -> HDF5PhysicsDataset:
         self.dataloader, self.num_entries = get_hdf5_dataloader(
             self.file_path,
             self.dataset_name,
@@ -132,11 +135,11 @@ class HDF5PhysicsDataset(PhysicsDataset):
 
 
 class NtuplePhysicsDataset(PhysicsDataset):
-    def __init__(self, name, is_data, dataset_selection):
+    def __init__(self, name: str, is_data: bool, dataset_selection: pd.DataFrame) -> None:
         super().__init__(name, is_data=is_data)
         self.dataset_selection = dataset_selection
 
-    def _setup_file_desc_dct(self):
+    def _setup_file_desc_dct(self) -> dict:
         pop_attrs = ["dataloader", "num_entries", "file_desc_dct"]
         file_desc_dct = {}
 
@@ -152,7 +155,7 @@ class NtuplePhysicsDataset(PhysicsDataset):
 
         return file_desc_dct
 
-    def setup_dataloader(self, **kwargs):
+    def setup_dataloader(self, **kwargs: Any) -> NtuplePhysicsDataset:
         assert "processors" not in kwargs, "Processors should not be passed in setup_dataloader!"
 
         self.dataloader_config = kwargs
@@ -162,7 +165,7 @@ class NtuplePhysicsDataset(PhysicsDataset):
 
         return self
 
-    def init_dataloader(self, processors=None):
+    def init_dataloader(self, processors: ProcessorsGraph | None = None) -> NtuplePhysicsDataset:
         root_files = self.dataset_selection["root_file"].tolist()
 
         self.dataloader, self.num_entries = get_root_dataloader(
@@ -181,16 +184,16 @@ class NtuplePhysicsDataset(PhysicsDataset):
 
 
 class NtupleMCDataset(NtuplePhysicsDataset):
-    def __init__(self, name, dataset_selection, use_weights=True):
+    def __init__(self, name: str, dataset_selection: pd.DataFrame, use_weights: bool = True) -> None:
         super().__init__(name=name, dataset_selection=dataset_selection, is_data=False)
         self.use_weights = use_weights
 
+        self.sample_weights: dict[str, float] | None = None
+
         if use_weights:
             self.sample_weights = self._setup_weights()
-        else:
-            self.sample_weights = None
 
-    def _setup_weights(self):
+    def _setup_weights(self) -> dict[str, float]:
         root_files = self.dataset_selection["root_file"]
 
         eff_xsecs = self.dataset_selection["eff_xsec"]
@@ -202,35 +205,39 @@ class NtupleMCDataset(NtuplePhysicsDataset):
 
         return sample_weights
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"NtupleMCDataset(name={self.name})"
 
 
 class NtupleDataDataset(NtuplePhysicsDataset):
-    def __init__(self, name, dataset_selection):
+    def __init__(self, name: str, dataset_selection: pd.DataFrame) -> None:
         super().__init__(name=name, dataset_selection=dataset_selection, is_data=True)
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"NtupleDataDataset(name={self.name})"
 
 
 class NtupleMergedPhysicsDataset:
-    def __init__(self, name, datasets, is_data):
+    def __init__(self, name: str, datasets: list[NtupleDataDataset] | list[NtupleMCDataset], is_data: bool) -> None:
         self.name = name
         self.datasets = datasets
         self.is_data = is_data
 
-        self.dataset_selection, self.file_desc_dct = [], {}
-        self.dataloader_config, self.dataloader, self.num_entries = None, None, None
+        self.dataset_selection: list[pd.DataFrame] = []
+        self.file_desc_dct: dict[str, Any] = {}
 
-    def merge(self):
+        self.dataloader_config: dict[str, Any]
+        self.dataloader: DataLoader
+        self.num_entries: int
+
+    def merge(self) -> NtupleMergedPhysicsDataset:
         dataloader_configs = []
 
         for dataset in self.datasets:
             dataloader_configs.append(dataset.dataloader_config)
             self.dataset_selection.append(dataset.dataset_selection)
 
-            self.file_desc_dct.update(dataset.file_desc_dct)
+            self.file_desc_dct.update(dataset.file_desc_dct)  # type: ignore
 
         logging.info(f"[green]Merged {len(self.datasets)} datasets into {self.name} dataset![/green]")
 
@@ -239,7 +246,11 @@ class NtupleMergedPhysicsDataset:
 
         return self
 
-    def init_dataloader(self, processors=None):
+    def setup_dataloader(self, **kwargs: Any) -> NtupleMergedPhysicsDataset:
+        logging.warning("setup_dataloader should already be called on datasets!")
+        return self
+
+    def init_dataloader(self, processors: ProcessorsGraph | None = None) -> NtupleMergedPhysicsDataset:
         dataset_selection = pd.concat(self.dataset_selection)
         root_files = dataset_selection["root_file"].tolist()
 
@@ -259,8 +270,10 @@ class NtupleMergedPhysicsDataset:
 
 
 class DatasetBuilder(ABC):
-    def __init__(self, data_path=None):
-        if data_path is not None:
+    def __init__(self, data_path: str | None = None) -> None:
+        self.data_path = data_path
+
+        if self.data_path is not None:
             self.data_path = data_path
         else:
             self.data_path = os.environ.get("DATA_PATH", None)
@@ -278,22 +291,22 @@ class DatasetBuilder(ABC):
         pass
 
     @abstractmethod
-    def setup_dataloaders(self, dataloader_config=None):
+    def setup_dataloaders(self, dataloader_config: dict[str, Any] | None = None):
         """Setup dataloaders for MC and data datasets."""
         pass
 
     @abstractmethod
-    def init_dataloaders(self, processors=None):
+    def init_dataloaders(self, processors: ProcessorsGraph | None = None):
         """Initialize dataloaders for MC and data datasets."""
         pass
 
     @abstractmethod
-    def build(self, dataloader_config=None):
+    def build(self, dataloader_config: dict[str, Any] | None = None):
         """Build datasets, setup dataloaders and initialize dataloaders."""
         pass
 
     @abstractmethod
-    def init(self, processors=None):
+    def init(self, processors: ProcessorsGraph | None = None):
         """Initialize dataloaders."""
         pass
 
@@ -301,40 +314,51 @@ class DatasetBuilder(ABC):
 class NtupleDatasetBuilder(DatasetBuilder):
     def __init__(
         self,
-        config_name=None,
-        data_path=None,
-        ntuple_location=None,
-        max_root_files=None,
-        pmg_mc="mc16",
-        df_id="hist",
-    ):
+        config_name: str | None = None,
+        data_path: str | None = None,
+        ntuple_location: str | None = None,
+        max_root_files: int | None = None,
+        pmg_mc: str = "mc16",
+        df_id: str = "hist",
+    ) -> None:
         super().__init__(data_path=data_path)
+        self.ntuple_location = ntuple_location
 
-        if ntuple_location is not None:
+        if self.ntuple_location is not None:
             self.ntuple_location = ntuple_location
         else:
             self.ntuple_location = os.environ.get("NTUPLE_LOCATION", None)
 
-        assert self.ntuple_location is not None, "NTUPLE_LOCATION not set!"
-
-        self.rucio_db = RucioDB(data_path=self.data_path)(df_id)
+        self.rucio_db: pd.DataFrame = RucioDB(data_path=self.data_path)(df_id)
 
         if config_name:
             self.rucio_db = apply_config_to_db(config_name, self.rucio_db)
 
         self.max_root_files = max_root_files
-        self.xsec_db = XsecDB(pmg_mc)()
-        self.mc_datasets, self.data_datasets = [], []
 
-    def _make_root_files(self, files, users=None, return_base_files=False):
+        self.xsec_db: pd.DataFrame = XsecDB(pmg_mc)()
+
+        self.mc_datasets: list[NtupleMCDataset] | list[NtupleMergedPhysicsDataset] = []
+        self.data_datasets: list[NtupleDataDataset] | list[NtupleMergedPhysicsDataset] = []
+
+    def _make_root_files(
+        self,
+        files: list[str],
+        users: list[str] | None = None,
+        return_base_files: bool = False,
+    ) -> tuple[list[str], list[str]] | list[str]:
+
         root_base_files = [f"{f}.tree.root" for f in files]
 
         if self.ntuple_location == "rucio":
-            root_files = []
+            assert users is not None, "Users should be provided if rucio location!"
 
+            root_files = []
             for user, root_file in zip(users, root_base_files):
                 root_files.append(make_rucio_url(user, root_file))
         else:
+            assert self.ntuple_location is not None, "NTUPLE_LOCATION not set!"
+
             root_files = [os.path.join(self.ntuple_location, root_file) for root_file in root_base_files]
 
         if return_base_files:
@@ -342,7 +366,9 @@ class NtupleDatasetBuilder(DatasetBuilder):
         else:
             return root_files
 
-    def _split_for_max_root_files(self, df):
+    def _split_for_max_root_files(self, df: pd.DataFrame) -> list[pd.DataFrame]:
+        assert self.max_root_files is not None, "max_root_files should be set!"
+
         split_df = []
 
         for i in range(len(df) // self.max_root_files + 1):
@@ -352,7 +378,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
         return split_df
 
-    def build_mc_datasets(self):
+    def build_mc_datasets(self) -> list[NtupleMCDataset]:
         logging.info("[green]Building MC datasets![/green]")
 
         mc_df = self.rucio_db[self.rucio_db["is_data"] == False]
@@ -387,7 +413,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
         return mc_datasets
 
-    def build_data_datasets(self):
+    def build_data_datasets(self) -> list[NtupleDataDataset]:
         logging.info("[green]Building data datasets![/green]")
 
         data_df = self.rucio_db[self.rucio_db["is_data"] == True]
@@ -413,7 +439,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
         return data_datasets
 
-    def setup_dataloaders(self, dataloader_config=None):
+    def setup_dataloaders(self, dataloader_config: dict[str, Any] | None = None) -> NtupleDatasetBuilder:
         if dataloader_config is None:
             dataloader_config = {}
 
@@ -427,7 +453,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
         return self
 
-    def init_dataloaders(self, processors=None):
+    def init_dataloaders(self, processors: ProcessorsGraph | None = None) -> NtupleDatasetBuilder:
         logging.info("[green]Initializing MC dataloaders![/green]")
         for mc in self.mc_datasets:
             mc.init_dataloader(processors=processors)
@@ -438,7 +464,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
         return self
 
-    def build(self, dataloader_config=None, merge=False):
+    def build(self, dataloader_config: dict[str, Any] | None = None, merge: bool = False) -> NtupleDatasetBuilder:
         self.mc_datasets = self.build_mc_datasets()
         self.data_datasets = self.build_data_datasets()
 
@@ -457,6 +483,11 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
         return self
 
-    def init(self, processors=None):
+    def init(
+        self, processors: ProcessorsGraph | None = None
+    ) -> tuple[
+        list[NtupleMCDataset] | list[NtupleMergedPhysicsDataset],
+        list[NtupleDataDataset] | list[NtupleMergedPhysicsDataset],
+    ]:
         self.init_dataloaders(processors=processors)
         return self.mc_datasets, self.data_datasets

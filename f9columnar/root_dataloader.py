@@ -85,7 +85,7 @@ class UprootIterator:
         filter_name: Callable[[str], bool] | None = None,
         entry_start: int | None = None,
         entry_stop: int | None = None,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         assert type(step_size) is int, f"Step size {step_size} is not an integer."
 
@@ -153,7 +153,7 @@ class UprootIteratorMaker:
         step_size: int,
         num_workers: int,
         filter_name: Callable[[str], bool] | None = None,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         self.name = name
         self.files, self.key = files, key
@@ -369,7 +369,7 @@ def get_root_dataloader(
     processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
     filter_name: Callable[[str], bool] | None = None,
     root_files_desc_dct: dict | None = None,
-    **kwargs: dict[str, Any],
+    **kwargs: Any,
 ) -> tuple[DataLoader, int]:
 
     if num_workers == -1:
@@ -402,7 +402,7 @@ def get_root_dataloader(
         batch_size=None,
         num_workers=num_workers,
         prefetch_factor=None,
-        **kwargs,  # type: ignore
+        **kwargs,
     )
 
     return root_dataloader, total_num_entries
