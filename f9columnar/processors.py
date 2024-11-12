@@ -207,7 +207,7 @@ class ProcessorsGraph:
 
         return new_edges
 
-    def extend(self, other_graph, extend_node):
+    def extend(self, other_graph, extend_node) -> ProcessorsGraph:
         new_edges = self._extend_edges(other_graph, extend_node)
         new_graph = self.__class__(copy_processors=self.copy_processors)
 
