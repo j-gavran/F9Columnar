@@ -13,7 +13,7 @@ import torch
 import uproot
 from torch.utils.data import DataLoader, IterableDataset
 
-from f9columnar.processors import ProcessorsGraph
+from f9columnar.processors import Processor, ProcessorsGraph
 from f9columnar.utils.helpers import get_file_size, get_num_entries
 
 
@@ -266,7 +266,7 @@ class RootLoaderIterator:
         self.current_iterator: Iterator[tuple[ak.Array, Any]]
         self.current_iterator_idx = 0
 
-    def _run_processors(self, arrays: ak.Array, reports: dict) -> tuple[ak.Array, dict] | ProcessorsGraph:
+    def _run_processors(self, arrays: ak.Array, reports: dict) -> tuple[ak.Array, dict] | dict[str, Processor]:
         if self.processors is None:
             return arrays, reports
         elif type(self.processors) is list:
@@ -301,7 +301,7 @@ class RootLoaderIterator:
     def __iter__(self) -> RootLoaderIterator:
         return self
 
-    def __next__(self) -> tuple[ak.Array, dict] | ProcessorsGraph:
+    def __next__(self) -> tuple[ak.Array, dict] | dict[str, Processor]:
         try:
             uproot_iterator = self.uproot_iterators[self.current_iterator_idx]
 
