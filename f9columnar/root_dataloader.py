@@ -13,7 +13,7 @@ import torch
 import uproot
 from torch.utils.data import DataLoader, IterableDataset
 
-from f9columnar.processors import ProcessorsGraph
+from f9columnar.processors import Processor, ProcessorsGraph
 from f9columnar.utils.helpers import get_file_size, get_num_entries
 
 
@@ -24,6 +24,7 @@ class RootFile:
 
     file_size: float = 0.0
     num_entries: int = 0
+    tree: uproot.TTree = None
 
     def __post_init__(self) -> None:
         assert os.path.exists(self.file_name), f"File {self.file_name} does not exist."
@@ -34,6 +35,10 @@ class RootFile:
         self.num_entries = get_num_entries(self.file_name, key=self.key)
 
         self.file_name = f"{self.file_name}:{self.key}"
+
+    def open(self) -> uproot.TTree:
+        self.tree = uproot.open(self.file_name)
+        return self
 
 
 @dataclass
@@ -58,6 +63,8 @@ class RootFiles:
             else:
                 raise ValueError(f"Key {self.key} is not a valid type.")
 
+            root_file = root_file.open()
+
             self.files_dct[file_name] = root_file
 
             self.file_size_dct[file_name] = root_file.file_size
@@ -78,7 +85,7 @@ class UprootIterator:
         filter_name: Callable[[str], bool] | None = None,
         entry_start: int | None = None,
         entry_stop: int | None = None,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         assert type(step_size) is int, f"Step size {step_size} is not an integer."
 
@@ -111,9 +118,13 @@ class UprootIterator:
                 self.step_size = num_entries
 
         self.tree: uproot.TTree = None
+        self.returned_iterator = False
 
     def get_iterator(self) -> Iterator[tuple[ak.Array, Any]]:
-        self.tree = uproot.open(self.root_file.file_name)
+        if self.root_file.tree is None:
+            self.tree = uproot.open(self.root_file.file_name)
+        else:
+            self.tree = self.root_file.tree
 
         uproot_iterator = self.tree.iterate(
             library="ak",
@@ -124,6 +135,8 @@ class UprootIterator:
             entry_stop=self.entry_stop,
             **self.kwargs,
         )
+
+        self.returned_iterator = True
 
         return uproot_iterator
 
@@ -140,7 +153,7 @@ class UprootIteratorMaker:
         step_size: int,
         num_workers: int,
         filter_name: Callable[[str], bool] | None = None,
-        **kwargs: dict[str, Any],
+        **kwargs: Any,
     ) -> None:
         self.name = name
         self.files, self.key = files, key
@@ -253,7 +266,7 @@ class RootLoaderIterator:
         self.current_iterator: Iterator[tuple[ak.Array, Any]]
         self.current_iterator_idx = 0
 
-    def _run_processors(self, arrays: ak.Array, reports: dict) -> tuple[ak.Array, dict] | ProcessorsGraph:
+    def _run_processors(self, arrays: ak.Array, reports: dict) -> tuple[ak.Array, dict] | dict[str, Processor]:
         if self.processors is None:
             return arrays, reports
         elif type(self.processors) is list:
@@ -288,11 +301,11 @@ class RootLoaderIterator:
     def __iter__(self) -> RootLoaderIterator:
         return self
 
-    def __next__(self) -> tuple[ak.Array, dict] | ProcessorsGraph:
+    def __next__(self) -> tuple[ak.Array, dict] | dict[str, Processor]:
         try:
             uproot_iterator = self.uproot_iterators[self.current_iterator_idx]
 
-            if uproot_iterator.tree is None:
+            if uproot_iterator.returned_iterator is False:
                 self.current_iterator = uproot_iterator.get_iterator()
 
             arrays, reports = next(self.current_iterator)
@@ -356,7 +369,7 @@ def get_root_dataloader(
     processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
     filter_name: Callable[[str], bool] | None = None,
     root_files_desc_dct: dict | None = None,
-    **kwargs: dict[str, Any],
+    **kwargs: Any,
 ) -> tuple[DataLoader, int]:
 
     if num_workers == -1:
@@ -389,7 +402,7 @@ def get_root_dataloader(
         batch_size=None,
         num_workers=num_workers,
         prefetch_factor=None,
-        **kwargs,  # type: ignore
+        **kwargs,
     )
 
     return root_dataloader, total_num_entries

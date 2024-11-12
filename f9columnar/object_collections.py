@@ -92,7 +92,7 @@ class ObjectCollection:
 
 
 class Variable(Processor):
-    name: str | None = None
+    name: str = "variableProcessor"
     branch_name: str | None | list = None
 
     def __init__(self):
@@ -109,7 +109,7 @@ class VariableCollection(ObjectCollection):
 
 
 class Cut(Processor):
-    name: str | None = None
+    name: str = "cutProcessor"
     branch_name: str | None | list = None
 
     def __init__(self):
@@ -137,7 +137,7 @@ class CutCollection(ObjectCollection):
 
 
 class Weight(Processor):
-    name: str | None = None
+    name: str = "weightProcessor"
     branch_name: str | None | list = None
 
     def __init__(self):

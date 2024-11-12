@@ -56,7 +56,7 @@ python3 benchmark/f9columnar_benchmark.py
 
 ## Results
 
-Best of 3 runs for each query given in seconds with 12-core AMD Ryzen 9 7900X. Note that the results are not directly comparable due to different implementations and optimizations. `step_size` was also not omptimized for any of the benchmarks (it was in range from 2^17 to 2^19 depending on memory usage).
+Best of 3 runs for each query given in seconds with 12-core AMD Ryzen 9 7900X is shown below. Note that the results are not directly comparable due to different implementations and optimizations. `step_size` was also not optimized for any of the benchmarks (it was in the range from 2^17 to 2^19 depending on memory usage).
 
 ### 1 worker
 

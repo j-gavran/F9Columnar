@@ -82,19 +82,17 @@ from f9columnar.root_dataloader import get_root_dataloader
 
 def filter_branch(branch):
     # select only these two branches
-    return branch.name == "tau_p4" or branch.name == "lephad_p4"
+    return branch == "tau_p4" or branch == "lephad_p4"
 
 # root_dataloader is an instance of a torch DataLoader that uses an IterableDataset
 root_dataloader, total = get_root_dataloader(
-    ntuple_path, # path to the root file (file, list of paths or directory)
     name="data", # name identifier
-    chunks="auto", # number of chunks to split the root file(s) into
-    setup_workers=4, # number of workers for initial setup
-    step_size="15 MB", # size of the step for the worker to read the root file
-    postifx="NOMINAL", # root file postfix
-    filter_branch=filter_branch, # filter branches
-    processors=None, # arbitrary calculations on arrays
+    files=ntuple_files, # root files
+    key="NOMINAL", # root file tree name
+    step_size=10**5, # number of events per array batch to read into memory
     num_workers=12, # number of workers for parallel processing
+    processors=None, # arbitrary calculations on arrays
+    filter_name=filter_branch, # filter branches
 )
 
 # loop over batches of events from .root file(s), each batch is an awkward array
