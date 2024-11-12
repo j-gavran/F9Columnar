@@ -1,17 +1,22 @@
+from __future__ import annotations
+
 import copy
 import logging
 import os
 import time
 from abc import ABC, abstractmethod
 from functools import reduce
+from typing import Any
 
+import awkward as ak
 import networkx as nx
+import numpy as np
 
 from f9columnar.plotting import handle_plot_exception
 
 
 class ProcessorsGraph:
-    def __init__(self, copy_processors=True, prune_results=True, identifier=""):
+    def __init__(self, copy_processors: bool = True, prune_results: bool = True, identifier: str = ""):
         """Direct Acyclic Graph (DAG) composer for processors. Each node is executed sequentially by the `fit` method
         in the order given by the topological sort of the graph. Processor node recieves the results of its predecessors
         as input arguments (note that the args order is given by the topological sort).
@@ -87,25 +92,27 @@ class ProcessorsGraph:
         self.prune_results = prune_results
         self.identifier = identifier
 
-        self.processors = {}
-        self.processors_edges = []
+        self.processors: dict[str, Processor] = {}
+        self.processors_edges: list[tuple[str, str]] = []
         self.graph = nx.DiGraph()
-        self.topo_sorted = None
+        self.topo_sorted: list[str] = []
 
-        self._node_predecessors, self._node_successors, self._dependencies = None, None, None
+        self._node_predecessors: dict[str, list[str]] = {}
+        self._node_successors: dict[str, list[str]] = {}
+        self._dependencies: dict[str, set[str]] = {}
 
-    def __getitem__(self, name):
+    def __getitem__(self, name: str) -> Processor:
         return self.processors[name]
 
     @property
-    def last_node(self):
+    def last_node(self) -> str | list[str]:
         nodes = [node for node in self.graph.nodes() if self.graph.out_degree(node) == 0]
         if len(nodes) == 1:
             return nodes[0]
         else:
             return nodes
 
-    def add(self, *processors):
+    def add(self, *processors: Processor) -> ProcessorsGraph:
         for processor in processors:
             if processor.name not in self.processors:
                 name = f"{processor.name}{self.identifier}"
@@ -116,13 +123,17 @@ class ProcessorsGraph:
 
         return self
 
-    def __add__(self, other):
+    def __add__(self, other: Any) -> ProcessorsGraph:
         if type(other) is list:
             return self.add(*other)
         else:
             return self.add(other)
 
-    def connect(self, processor_edges=None):
+    def connect(self, processor_edges: list[tuple[str, str]] | None = None):
+        if self.identifier != "" and processor_edges is not None:
+            for i, edge in enumerate(processor_edges):
+                processor_edges[i] = (f"{edge[0]}{self.identifier}", f"{edge[1]}{self.identifier}")
+
         if processor_edges is None:
             assert self.processors_edges, "No edges to connect processors!"
             processor_edges = self.processors_edges
@@ -155,7 +166,7 @@ class ProcessorsGraph:
 
         return self
 
-    def chain(self):
+    def chain(self) -> ProcessorsGraph:
         processor_names = [name for name in self.processors.keys()]
 
         chain = []
@@ -167,7 +178,7 @@ class ProcessorsGraph:
 
         return self
 
-    def _validate_nodes(self, other_graph):
+    def _validate_nodes(self, other_graph: ProcessorsGraph) -> bool:
         self_names = [name for name in self.processors.keys()]
         other_names = [name for name in other_graph.processors.keys()]
 
@@ -177,7 +188,7 @@ class ProcessorsGraph:
 
         return True
 
-    def _extend_edges(self, other_graph, extend_node, return_extend_idx=False):
+    def _extend_edges(self, other_graph: ProcessorsGraph, extend_node: str) -> list[tuple[str, str]]:
         self._validate_nodes(other_graph)
 
         self_edges, other_edges = self.processors_edges, other_graph.processors_edges
@@ -188,22 +199,11 @@ class ProcessorsGraph:
                 extend_idx.append(i)
 
         assert len(extend_idx) == 1, f"Found {len(extend_idx)} extendable nodes in graph. Must be exactly 1!"
-        extend_idx = extend_idx[0]
+        _extend_idx = extend_idx[0]
 
         new_edges = copy.deepcopy(self_edges)
-        new_edges.insert(extend_idx + 1, (self_edges[extend_idx][1], other_edges[0][0]))
-        new_edges[extend_idx + 2 : extend_idx + 2] = other_edges
-
-        if return_extend_idx:
-            return new_edges, extend_idx
-        else:
-            return new_edges
-
-    def _insert_edges(self, other_graph, insert_node):
-        new_edges, extend_idx = self._extend_edges(other_graph, insert_node, return_extend_idx=True)
-
-        connect_idx = extend_idx + len(other_graph) + 2
-        new_edges.insert(connect_idx, (other_graph[-1][1], new_edges[connect_idx][0]))
+        new_edges.insert(_extend_idx + 1, (self_edges[_extend_idx][1], other_edges[0][0]))
+        new_edges[_extend_idx + 2 : _extend_idx + 2] = other_edges
 
         return new_edges
 
@@ -216,7 +216,45 @@ class ProcessorsGraph:
 
         return new_graph
 
-    def insert(self, other_graph, insert_node):
+    def _insert_edges(self, other_graph: ProcessorsGraph, insert_node: str) -> list[tuple[str, str]]:
+        self._validate_nodes(other_graph)
+
+        self_edges, other_edges = self.processors_edges, other_graph.processors_edges
+
+        last_node = self.last_node
+
+        if type(last_node) is str:
+            last_node = [last_node]
+        elif type(last_node) is list:
+            last_node = last_node
+        else:
+            raise TypeError(f"Unsupported type {type(last_node)} for last_node.")
+
+        assert insert_node not in last_node + [self_edges[0][0]], f"Cannot insert at node {insert_node}!"
+
+        insert_idx = []
+        for i, edge in enumerate(self_edges):
+            if edge[0] == insert_node:
+                insert_idx.append(i)
+
+        assert len(insert_idx) == 1, f"Found {len(insert_idx)} insertable nodes in graph. Must be exactly 1!"
+
+        _insert_idx = insert_idx[0]
+
+        new_edges = copy.deepcopy(self_edges)
+
+        left_edges, right_edges = self_edges[:_insert_idx], self_edges[_insert_idx + 1 :]
+
+        new_node_in = (new_edges[_insert_idx][0], other_edges[0][0])
+        new_node_out = (other_edges[-1][1], new_edges[_insert_idx][1])
+
+        to_insert = [new_node_in] + other_edges + [new_node_out]
+
+        new_edges = left_edges + to_insert + right_edges
+
+        return new_edges
+
+    def insert(self, other_graph: ProcessorsGraph, insert_node: str) -> ProcessorsGraph:
         new_edges = self._insert_edges(other_graph, insert_node)
         new_graph = self.__class__(copy_processors=self.copy_processors)
 
@@ -225,13 +263,13 @@ class ProcessorsGraph:
 
         return new_graph
 
-    def fit(self, *args, **kwargs):
+    def fit(self, *args: Any, **kwargs: Any) -> dict[str, Processor]:
         if self.copy_processors:
             processors = copy.deepcopy(self.processors)
         else:
             processors = self.processors
 
-        previous_nodes = set()
+        previous_nodes: set[str] = set()
         for i, node in enumerate(self.topo_sorted):
             processor = processors[node]
 
@@ -244,7 +282,7 @@ class ProcessorsGraph:
                 processor._run(*args, **kwargs)
             else:
                 inputs = [processors[name]._results for name in self._node_predecessors[node]]
-                input_args = list(filter(None, inputs))
+                input_args: list[Any] = list(filter(None, inputs))
 
                 if len(input_args) == 0:
                     processor._run(*inputs)
@@ -262,14 +300,16 @@ class ProcessorsGraph:
 
         return processors
 
-    def style_graph(self, fillcolor):
+    def style_graph(self, fillcolor: str, identifier: str | None = None) -> ProcessorsGraph:
         for node in self.graph.nodes:
-            self.graph.nodes[node]["fillcolor"] = fillcolor
-            self.graph.nodes[node]["style"] = "filled"
+            if identifier is None or node.endswith(identifier):
+                self.graph.nodes[node]["fillcolor"] = fillcolor
+                self.graph.nodes[node]["style"] = "filled"
+
         return self
 
     @handle_plot_exception
-    def draw(self, file_path, fontsize=10, jupyter=False, **kwargs):
+    def draw(self, file_path: str, fontsize: float = 10.0, jupyter: bool = False, **kwargs: Any) -> str:
         A = nx.nx_agraph.to_agraph(self.graph)
         A.graph_attr.update(fontsize=fontsize, **kwargs)
         A.layout(prog="dot")
@@ -288,7 +328,7 @@ class ProcessorsGraph:
 
 
 class Processor(ABC):
-    def __init__(self, name):
+    def __init__(self, name: str) -> None:
         """Base class for processors. All processors should inherit from this class. Run method gets called in the `fit`
         method of the ProcessorsGraph.
 
@@ -313,17 +353,17 @@ class Processor(ABC):
         """
         self.name = name
 
-        self.worker_id = None
-        self.previous_processors = None
-        self.delta_time = None
-        self._results = None
+        self.worker_id: int | None = None
+        self.previous_processors: dict[str, Processor] | None = None
+        self.delta_time: float | None = None
+        self._results: dict[str, Any] | None = None
 
     @abstractmethod
-    def run(self, *args, **kwargs):
+    def run(self, *args: Any, **kwargs: Any):
         """Needs to be implemented by every processor object. Must return a dictionary with keys for argument names!"""
         pass
 
-    def _run(self, *args, **kwargs):
+    def _run(self, *args: Any, **kwargs: Any) -> Processor:
         """Internal run method."""
         start_time = time.time()
 
@@ -335,16 +375,26 @@ class Processor(ABC):
         return self
 
     @property
-    def reports(self):
-        return self.previous_processors["input"]._reports
+    def reports(self) -> dict[str, Any] | None:
+        prev_proc = self.previous_processors
+
+        if prev_proc is not None and "input" in prev_proc:
+            return prev_proc["input"]._reports  # type: ignore
+        else:
+            return None
 
     @property
-    def is_data(self):
-        return self.previous_processors["input"]._reports["is_data"]
+    def is_data(self) -> bool | None:
+        prev_proc = self.previous_processors
+
+        if prev_proc is not None and "input" in prev_proc:
+            return prev_proc["input"]._reports["is_data"]  # type: ignore
+        else:
+            return None
 
 
 class CheckpointProcessor(Processor):
-    def __init__(self, name, save_arrays=False, save_event_iterator_worker=False):
+    def __init__(self, name: str, save_arrays: bool = False) -> None:
         """Checkpoint processor that acts as input/output node for the ProcessorsGraph. Also used to save arrays at nodes.
 
         Parameters
@@ -353,44 +403,38 @@ class CheckpointProcessor(Processor):
             Name of the processor.
         save_arrays : bool
             Flag to save arrays at this node.
-        save_event_iterator_worker : bool
-            Flag to return the event iterator worker for debugging purposes.
 
         Other parameters
         ----------------
-        reports : list of dict
-            Reports returned by the ROOTLoaderGenerator.
+        reports : dict
+            Reports returned by the iterator.
         n_events : int
             Number of events in the arrays.
-        arrays : ak.Array
+        arrays : ak.Array or np.ndarray
             Arrays at this node.
 
         """
         super().__init__(name)
         self.save_arrays = save_arrays
-        self.save_event_iterator_worker = save_event_iterator_worker
 
-        self.arrays = None
-        self._reports = None
-        self.event_iterator_worker = None
+        self.arrays: ak.Array | np.ndarray | None = None
+        self._reports: dict[str, Any] | None = None
+        self.n_events: int | None = None
 
-        self.n_events = None
-
-    def run(self, arrays, reports=None, event_iterator_worker=None):
+    def run(
+        self, arrays: ak.Array | np.ndarray, reports: dict[str, Any] | None = None
+    ) -> dict[str, ak.Array | np.ndarray]:
         self._reports = reports
         self.n_events = len(arrays)
 
         if self.save_arrays:
             self.arrays = arrays
 
-        if self.save_event_iterator_worker:
-            self.event_iterator_worker = event_iterator_worker
-
         return {"arrays": arrays}
 
 
 class PostprocessorsGraph(ProcessorsGraph):
-    def __init__(self):
+    def __init__(self) -> None:
         """Postprocessors graph to process the results of the processors.
 
         Note
@@ -404,12 +448,12 @@ class PostprocessorsGraph(ProcessorsGraph):
         super().__init__()
         self.copy_processors = False
 
-    def fit(self, input_processors, *args, **kwargs):
+    def fit(self, input_processors: dict[str, Processor], *args: Any, **kwargs: Any) -> dict[str, Processor]:
         return super().fit(input_processors, *args, **kwargs)
 
 
 class Postprocessor(ABC):
-    def __init__(self, name, save_path=None):
+    def __init__(self, name: str, save_path: str | None = None) -> None:
         """Postprocessor base class. All postprocessors should inherit from this class.
 
         Parameters
@@ -424,40 +468,47 @@ class Postprocessor(ABC):
 
         if save_path is not None:
             os.makedirs("/".join(save_path.split("/")[:-1]), exist_ok=True)
+
         self.save_path = save_path
 
-        self.previous_processors = None
-        self._results = None
+        self.previous_processors: dict[str, Processor] | None = None
+        self._results: dict[str, Any] | None = None
 
     @abstractmethod
-    def run(self, *args, **kwargs):
+    def run(self, *args: Any, **kwargs: Any):
         """Needs to be implemented by every postprocessor object."""
         pass
 
-    def _run(self, *args, **kwargs):
+    def _run(self, *args: Any, **kwargs: Any) -> Postprocessor:
         """Internal run method."""
         args, kwargs = copy.deepcopy(args), copy.deepcopy(kwargs)
         self._results = self.run(*args, **kwargs)
         return self
 
-    def save(self):
+    def save(self) -> None:
         """Save results of the postprocessor."""
         pass
 
     @property
-    def is_data(self):
-        return self.previous_processors["input"]._is_data
+    def is_data(self) -> bool | None:
+        prev_proc = self.previous_processors
+
+        if prev_proc is not None and "input" in prev_proc:
+            return prev_proc["input"]._is_data  # type: ignore
+        else:
+            return None
 
 
 class CheckpointPostprocessor(Postprocessor):
-    def __init__(self, name, save_input_processors=False):
+    def __init__(self, name: str, save_input_processors: bool = False) -> None:
         """Checkpoint postprocessor."""
         super().__init__(name)
         self.save_input_processors = save_input_processors
 
-        self.input_processors, self._is_data = [], None
+        self.input_processors: list[dict[str, Processor]] = []
+        self._is_data: bool | None = None
 
-    def run(self, processors, is_data=None):
+    def run(self, processors: dict[str, Processor], is_data: bool | None = None) -> dict[str, dict[str, Processor]]:
         if self.save_input_processors:
             self.input_processors.append(processors)
 
