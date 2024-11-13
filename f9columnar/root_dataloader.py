@@ -369,11 +369,18 @@ def get_root_dataloader(
     processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
     filter_name: Callable[[str], bool] | None = None,
     root_files_desc_dct: dict | None = None,
-    **kwargs: Any,
+    uproot_kwargs: dict[str, Any] | None = None,
+    dataloader_kwargs: dict[str, Any] | None = None,
 ) -> tuple[DataLoader, int]:
 
     if num_workers == -1:
         num_workers = multiprocessing.cpu_count()
+
+    if uproot_kwargs is None:
+        uproot_kwargs = {}
+
+    if dataloader_kwargs is None:
+        dataloader_kwargs = {}
 
     logging.info("Making ROOT dataloader!")
 
@@ -384,7 +391,7 @@ def get_root_dataloader(
         step_size,
         num_workers,
         filter_name=filter_name,
-        **kwargs,
+        **uproot_kwargs,
     )
     worker_uproot_iterators = uproot_iterator_maker.make()
 
@@ -402,7 +409,7 @@ def get_root_dataloader(
         batch_size=None,
         num_workers=num_workers,
         prefetch_factor=None,
-        **kwargs,
+        **dataloader_kwargs,
     )
 
     return root_dataloader, total_num_entries
