@@ -14,7 +14,7 @@ import uproot
 from torch.utils.data import DataLoader, IterableDataset
 
 from f9columnar.processors import Processor, ProcessorsGraph
-from f9columnar.utils.helpers import get_file_size, get_num_entries
+from f9columnar.utils.helpers import get_file_size
 
 
 @dataclass
@@ -32,12 +32,12 @@ class RootFile:
         assert self.file_name.endswith(".root"), f"File {self.file_name} is not a ROOT file."
 
         self.file_size = get_file_size(self.file_name)
-        self.num_entries = get_num_entries(self.file_name, key=self.key)
 
         self.file_name = f"{self.file_name}:{self.key}"
 
     def open(self) -> uproot.TTree:
         self.tree = uproot.open(self.file_name)
+        self.num_entries = self.tree.num_entries
         return self
 
 
