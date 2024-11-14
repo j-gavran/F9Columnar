@@ -14,7 +14,7 @@ import uproot
 from torch.utils.data import DataLoader, IterableDataset
 
 from f9columnar.processors import Processor, ProcessorsGraph
-from f9columnar.utils.helpers import get_file_size, get_num_entries
+from f9columnar.utils.helpers import get_file_size
 
 
 @dataclass
@@ -32,12 +32,12 @@ class RootFile:
         assert self.file_name.endswith(".root"), f"File {self.file_name} is not a ROOT file."
 
         self.file_size = get_file_size(self.file_name)
-        self.num_entries = get_num_entries(self.file_name, key=self.key)
 
         self.file_name = f"{self.file_name}:{self.key}"
 
     def open(self) -> uproot.TTree:
         self.tree = uproot.open(self.file_name)
+        self.num_entries = self.tree.num_entries
         return self
 
 
@@ -369,11 +369,18 @@ def get_root_dataloader(
     processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
     filter_name: Callable[[str], bool] | None = None,
     root_files_desc_dct: dict | None = None,
-    **kwargs: Any,
+    uproot_kwargs: dict[str, Any] | None = None,
+    dataloader_kwargs: dict[str, Any] | None = None,
 ) -> tuple[DataLoader, int]:
 
     if num_workers == -1:
         num_workers = multiprocessing.cpu_count()
+
+    if uproot_kwargs is None:
+        uproot_kwargs = {}
+
+    if dataloader_kwargs is None:
+        dataloader_kwargs = {}
 
     logging.info("Making ROOT dataloader!")
 
@@ -384,7 +391,7 @@ def get_root_dataloader(
         step_size,
         num_workers,
         filter_name=filter_name,
-        **kwargs,
+        **uproot_kwargs,
     )
     worker_uproot_iterators = uproot_iterator_maker.make()
 
@@ -402,7 +409,7 @@ def get_root_dataloader(
         batch_size=None,
         num_workers=num_workers,
         prefetch_factor=None,
-        **kwargs,
+        **dataloader_kwargs,
     )
 
     return root_dataloader, total_num_entries

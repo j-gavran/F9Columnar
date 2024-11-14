@@ -16,20 +16,28 @@ from f9columnar.plotting import handle_plot_exception
 
 
 class ProcessorsGraph:
-    def __init__(self, copy_processors: bool = True, prune_results: bool = True, identifier: str = ""):
+    def __init__(
+        self,
+        copy_processors: bool = True,
+        prune_results: bool = True,
+        global_attributes: dict[str, Any] | None = None,
+        identifier: str = "",
+    ):
         """Direct Acyclic Graph (DAG) composer for processors. Each node is executed sequentially by the `fit` method
         in the order given by the topological sort of the graph. Processor node recieves the results of its predecessors
-        as input arguments (note that the args order is given by the topological sort).
+        as input arguments.
 
         Parameters
         ----------
         copy_processors : bool
             Flag to copy processors on each fit. Should generally be set to True to avoid side effects.
+        prune_results : bool
+            Flag to prune results of the processors after each fit. Prune removes _results from the processor if all its
+            dependencies (all the connected nodes that are not needed anymore) are met.
+        global_attributes : dict
+            Dictionary of global attributes to be used in the processors.
         identifier : str
             Identifier string to add to all node names, by default "".
-        prune_results : bool
-            Flag to prune results of the processors after each fit. Prune removes _results from the processor if all
-            its dependencies (all the connected nodes that are not needed anymore) are met.
 
         Other parameters
         ----------------
@@ -90,6 +98,7 @@ class ProcessorsGraph:
         """
         self.copy_processors = copy_processors
         self.prune_results = prune_results
+        self.global_attributes = global_attributes
         self.identifier = identifier
 
         self.processors: dict[str, Processor] = {}
@@ -119,7 +128,10 @@ class ProcessorsGraph:
                 self.processors[name] = processor
                 processor.name = name
             else:
-                raise ValueError(f"Node with name {processor.name} already exists. Node names must be unique!")
+                raise ValueError(f"Node {processor.name} already exists. Node names must be unique!")
+
+            if self.global_attributes is not None:
+                assert processor.name not in self.global_attributes, f"Node {processor.name} already exists in global!"
 
         return self
 
@@ -278,6 +290,17 @@ class ProcessorsGraph:
 
             logging.debug(f"Running node {node} at step {i}.")
 
+            if self.global_attributes is not None:
+                global_keys = set(self.global_attributes.keys())
+                processor_keys = set(processor.__dict__.keys())
+
+                global_processor_keys = global_keys.intersection(processor_keys)
+
+                for key in global_processor_keys:
+                    setattr(processor, key, self.global_attributes[key])
+            else:
+                global_processor_keys = set()
+
             if i == 0:
                 processor._run(*args, **kwargs)
             else:
@@ -297,6 +320,9 @@ class ProcessorsGraph:
                         if prune_node_dependencies.issubset(previous_nodes):
                             processors[prune_node]._results = None
                             logging.debug(f"Pruning node {prune_node} from node {node} at step {i}.")
+
+            for key in global_processor_keys:
+                setattr(processor, key, None)
 
         return processors
 
