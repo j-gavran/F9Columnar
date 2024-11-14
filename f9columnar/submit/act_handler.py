@@ -2,7 +2,7 @@ import glob
 import logging
 import os
 
-from f9columnar.run import EventTensorLoop
+from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.helpers import dump_pickle, get_act_run, load_pickle, make_tar_file
 
 
@@ -277,7 +277,7 @@ class ActBatchHandler:
 
 class ActBatchRunner:
     def __init__(self, run_name, save_dir="out"):
-        """Class for running batch jobs on clusters. Runs the EventTensorLoop using pickled datasets.
+        """Class for running batch jobs on clusters. Runs the ColumnarEventLoop using pickled datasets.
 
         Parameters
         ----------
@@ -315,7 +315,7 @@ class ActBatchRunner:
         return self
 
     def run(self):
-        self.event_loop = EventTensorLoop(
+        self.event_loop = ColumnarEventLoop(
             mc_datasets=self.mc_datasets,
             data_datasets=self.data_datasets,
             postprocessors_graph=self.postprocessors,

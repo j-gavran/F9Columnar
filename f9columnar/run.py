@@ -167,7 +167,7 @@ class TimeFlow(CutFlow):
             plt.close(fig)
 
 
-class EventTensorLoop:
+class ColumnarEventLoop:
     def __init__(
         self,
         mc_datasets=None,

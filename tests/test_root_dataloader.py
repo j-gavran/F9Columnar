@@ -8,7 +8,7 @@ from f9columnar.dataset_builder import ROOTPhysicsDataset
 from f9columnar.object_collections import ObjectCollection
 from f9columnar.processors import CheckpointProcessor, Processor, ProcessorsGraph
 from f9columnar.root_dataloader import get_root_dataloader
-from f9columnar.run import EventTensorLoop
+from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.loggers import setup_logger
 from tests.test_data import DATASETS
 
@@ -129,7 +129,7 @@ def test_pipeline(dataset_items, step_size, num_workers):
             root_dataset.setup_dataloader(**dataloader_config)
             root_dataset.init_dataloader(processors=analysis_graph)
 
-    event_loop = EventTensorLoop(
+    event_loop = ColumnarEventLoop(
         mc_datasets=mc_datasets,
         data_datasets=data_datasets,
         postprocessors_graph=None,

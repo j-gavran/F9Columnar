@@ -6,7 +6,7 @@ import torch.nn as nn
 from f9columnar.dataset_builder import ROOTPhysicsDataset
 from f9columnar.object_collections import ObjectCollection
 from f9columnar.processors import CheckpointProcessor, Processor, ProcessorsGraph
-from f9columnar.run import EventTensorLoop
+from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.loggers import setup_logger
 from tests.test_data import DATASETS
 
@@ -124,7 +124,7 @@ def test_model_inference(step_size, num_workers, device):
     data_dataset.setup_dataloader(**dataloader_config)
     data_dataset.init_dataloader(processors=analysis_graph)
 
-    event_loop = EventTensorLoop(
+    event_loop = ColumnarEventLoop(
         mc_datasets=None,
         data_datasets=[data_dataset],
         postprocessors_graph=None,

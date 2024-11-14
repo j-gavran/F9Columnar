@@ -7,7 +7,7 @@ from f9columnar.dataset_builder import ROOTPhysicsDataset
 from f9columnar.histograms import HistogramMerger, HistogramProcessor
 from f9columnar.object_collections import ObjectCollection
 from f9columnar.processors import CheckpointPostprocessor, CheckpointProcessor, PostprocessorsGraph, ProcessorsGraph
-from f9columnar.run import EventTensorLoop
+from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.helpers import dump_json, load_pickle, open_root_file
 from f9columnar.utils.loggers import setup_logger
 
@@ -329,7 +329,7 @@ def run_benchmark(root_file, dataloader_config, query):
     root_dataset.setup_dataloader(**dataloader_config)
     root_dataset.init_dataloader(processors=analysis_graph)
 
-    event_loop = EventTensorLoop(
+    event_loop = ColumnarEventLoop(
         mc_datasets=None,
         data_datasets=[root_dataset],
         postprocessors_graph=postprocessors_graph,
