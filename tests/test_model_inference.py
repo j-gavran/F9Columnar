@@ -91,7 +91,7 @@ def test_model_inference(step_size, num_workers, device):
     analysis_collection += DummyModelInference()
 
     analysis_graph = ProcessorsGraph(
-        global_nodes={
+        global_attributes={
             "model": dummy_model,
             "model_id": id(dummy_model),
             "device": device,
