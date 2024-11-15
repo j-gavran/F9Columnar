@@ -1,61 +1,63 @@
+from __future__ import annotations
+
 import gc
 import logging
 import os
+from typing import Any
 
 import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
 from tqdm import tqdm
 
+from f9columnar.dataset_builder import PhysicsDataset
 from f9columnar.object_collections import Cut
 from f9columnar.plotting import set_default_font_family
+from f9columnar.processors import PostprocessorsGraph, Processor
 from f9columnar.utils.helpers import dump_json, get_ms_datetime
 from f9columnar.utils.loggers import timeit
 
 
 class CutFlow:
-    def __init__(self):
+    def __init__(self) -> None:
         """Logging class for cut flow of processors."""
-        self.cut_flow = {"mc": {}, "data": {}}
+        self.cut_flow: dict[str, dict[str, list[tuple[int, int] | float]]] = {"mc": {}, "data": {}}
 
         self.save_dir = f"logs/cut_flow/{get_ms_datetime()}"
         os.makedirs(self.save_dir, exist_ok=True)
 
     @staticmethod
-    def _get_n(cut_processors):
+    def _get_n_cuts(cut_processors: dict[str, Processor]) -> dict[str, tuple[int, int]]:
         processors_cut_dct = {}
 
         for processor_name, processor in cut_processors.items():
             if isinstance(processor, Cut):
                 start_n, end_n = processor.start_n, processor.end_n
-                processors_cut_dct[processor_name] = [start_n, end_n]
+                processors_cut_dct[processor_name] = (start_n, end_n)
 
         return processors_cut_dct
 
-    def _add_to_cut_flow(self, name, dct_key, n_dct):
-        if name not in self.cut_flow[dct_key]:
-            n_counts = {}
-            for processor_name in n_dct.keys():
-                n_counts[processor_name] = []
-
-            self.cut_flow[dct_key][name] = n_counts
+    def _add_to_cut_flow(self, dct_key: str, n_dct: dict[str, Any]) -> CutFlow:
+        for processor_name in n_dct.keys():
+            if processor_name not in self.cut_flow[dct_key]:
+                self.cut_flow[dct_key][processor_name] = []
 
         for processor_name, cut_values_lst in n_dct.items():
-            self.cut_flow[dct_key][name][processor_name].append(cut_values_lst)
+            self.cut_flow[dct_key][processor_name].append(cut_values_lst)
 
         return self
 
-    def add(self, cut_processors, is_data=False):
-        n_dct = self._get_n(cut_processors)
+    def add(self, cut_processors: dict[str, Processor], is_data: bool = False) -> CutFlow:
+        n_dct = self._get_n_cuts(cut_processors)
 
         if is_data:
-            self._add_to_cut_flow("Data", "data", n_dct)
+            self._add_to_cut_flow("data", n_dct)
         else:
-            self._add_to_cut_flow("MC", "mc", n_dct)
+            self._add_to_cut_flow("mc", n_dct)
 
         return self
 
-    def plot(self, is_data=False, n_start=False):
+    def plot(self, is_data: bool = False, n_start: bool = False) -> None:
         set_default_font_family()
 
         if is_data:
@@ -65,45 +67,42 @@ class CutFlow:
 
         dump_json(flow_dct, f"{self.save_dir}/cut_flow_{postfix}.json")
 
-        for name, processor_dct in flow_dct.items():
-            processor_names = list(processor_dct.keys())
+        if len(flow_dct) == 0:
+            logging.warning("No processors in cut flow!")
+            return None
 
-            if len(processor_names) == 0:
-                logging.warning("No processors in cut flow!")
-                return None
+        x_values, y_values = np.arange(len(flow_dct)), []
+        for name, n_lst in flow_dct.items():
+            cut_values = np.array(n_lst)
 
-            x_values, y_values = [], []
-            for i, cut_values in enumerate(processor_dct.values()):
-                cut_values = np.array(cut_values)
+            if n_start:
+                y_values.append(np.sum(cut_values[:, 0]))
+            else:
+                y_values.append(np.sum(cut_values[:, 1]))
 
-                x_values.append(i)
+        processor_names = list(flow_dct.keys())
 
-                if n_start:
-                    y_values.append(np.sum(cut_values[:, 0]))
-                else:
-                    y_values.append(np.sum(cut_values[:, 1]))
+        fig, ax = plt.subplots(figsize=(2.0 + len(processor_names) * 0.5, 8.0))
+        hep.atlas.label(loc=0, llabel="Work in Progress", rlabel="", ax=ax, fontname="Latin Modern sans")
 
-            fig, ax = plt.subplots(figsize=(len(processor_names) * 0.5, 8))
-            hep.atlas.label(loc=0, llabel="Work in Progress", rlabel="", ax=ax, fontname="Latin Modern sans")
+        ax.bar(x_values, y_values)
+        ax.set_xticks(x_values)
+        ax.set_xticklabels(processor_names, rotation=90)
+        ax.set_ylabel(f"Cut flow for {name}")
+        ax.set_yscale("log")
 
-            ax.bar(x_values, y_values)
-            ax.set_xticks(x_values)
-            ax.set_xticklabels(processor_names, rotation=90)
-            ax.set_ylabel(f"Cut flow for {name}")
-            ax.set_yscale("log")
+        fig.tight_layout()
 
-            fig.tight_layout()
+        i = 0
+        while os.path.exists(f"{self.save_dir}/{name}_{i}.pdf"):
+            i += 1
 
-            i = 0
-            while os.path.exists(f"{self.save_dir}/{name}_{i}.pdf"):
-                i += 1
-
-            fig.savefig(f"{self.save_dir}/{name}_{i}.pdf")
-            plt.close(fig)
+        fig.savefig(f"{self.save_dir}/{name}_{i}.pdf")
+        plt.close(fig)
 
 
 class TimeFlow(CutFlow):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         """Logging class for time execution (flow) of processors."""
 
@@ -111,7 +110,7 @@ class TimeFlow(CutFlow):
         os.makedirs(self.save_dir, exist_ok=True)
 
     @staticmethod
-    def _get_n(cut_processors):
+    def _get_n_time(cut_processors: dict[str, Processor]) -> dict[str, float]:
         processors_cut_dct = {}
 
         for processor_name, processor in cut_processors.items():
@@ -120,7 +119,19 @@ class TimeFlow(CutFlow):
 
         return processors_cut_dct
 
-    def plot(self, is_data=False):
+    def add(self, cut_processors: dict[str, Processor], is_data: bool = False) -> CutFlow:
+        n_dct = self._get_n_time(cut_processors)
+
+        if is_data:
+            self._add_to_cut_flow("data", n_dct)
+        else:
+            self._add_to_cut_flow("mc", n_dct)
+
+        return self
+
+    def plot(self, is_data: bool = False, n_start=None) -> None:
+        assert n_start is None, "n_start is not used in TimeFlow plot!"
+
         set_default_font_family()
 
         if is_data:
@@ -130,66 +141,64 @@ class TimeFlow(CutFlow):
 
         dump_json(flow_dct, f"{self.save_dir}/time_flow_{postfix}.json")
 
-        for name, processor_dct in flow_dct.items():
-            processor_names = list(processor_dct.keys())
+        if len(flow_dct) == 0:
+            logging.warning("No processors in cut flow!")
+            return None
 
-            if len(processor_names) == 0:
-                logging.warning("No processors in time flow!")
-                return None
+        x_values, y_values = np.arange(len(flow_dct)), []
+        for name, n_lst in flow_dct.items():
+            time_values = np.array(n_lst)
+            y_values.append(np.sum(time_values))
 
-            x_values, y_values = [], []
-            for i, time_values in enumerate(processor_dct.values()):
-                time_values = np.array(time_values)
+        processor_names = list(flow_dct.keys())
 
-                x_values.append(i)
-                y_values.append(np.sum(time_values))
+        fig, ax = plt.subplots(figsize=(2.0 + len(processor_names) * 0.5, 8.0))
+        hep.atlas.label(loc=0, llabel="Work in Progress", rlabel="", ax=ax, fontname="Latin Modern sans")
 
-            fig, ax = plt.subplots(figsize=(len(processor_names) * 0.5, 8))
-            hep.atlas.label(loc=0, llabel="Work in Progress", rlabel="", ax=ax, fontname="Latin Modern sans")
+        sort_idx = np.argsort(y_values)[::-1]
+        y_values = np.array(y_values)[sort_idx]
+        processor_names = np.array(processor_names)[sort_idx]
 
-            sort_idx = np.argsort(y_values)[::-1]
-            y_values = np.array(y_values)[sort_idx]
-            processor_names = np.array(processor_names)[sort_idx]
+        ax.bar(x_values, 1000 * y_values)
+        ax.set_xticks(x_values)
+        ax.set_xticklabels(processor_names, rotation=90)
+        ax.set_ylabel(rf"Time flow for {name} [ms $\times$ num. workers]")
+        ax.set_yscale("log")
 
-            ax.bar(x_values, 1000 * y_values)
-            ax.set_xticks(x_values)
-            ax.set_xticklabels(processor_names, rotation=90)
-            ax.set_ylabel(f"Time flow for {name} [ms/cpu]")
-            ax.set_yscale("log")
+        fig.tight_layout()
 
-            fig.tight_layout()
+        i = 0
+        while os.path.exists(f"{self.save_dir}/{name}_{i}.pdf"):
+            i += 1
 
-            i = 0
-            while os.path.exists(f"{self.save_dir}/{name}_{i}.pdf"):
-                i += 1
-
-            fig.savefig(f"{self.save_dir}/{name}_{i}.pdf")
-            plt.close(fig)
+        fig.savefig(f"{self.save_dir}/{name}_{i}.pdf")
+        plt.close(fig)
 
 
 class ColumnarEventLoop:
     def __init__(
         self,
-        mc_datasets=None,
-        data_datasets=None,
-        postprocessors_graph=None,
-        fit_postprocessors=True,
-        cut_flow=False,
+        mc_datasets: list[PhysicsDataset] | None = None,
+        data_datasets: list[PhysicsDataset] | None = None,
+        postprocessors_graph: PostprocessorsGraph | None = None,
+        fit_postprocessors: bool = True,
+        cut_flow: bool = False,
     ):
-        """Loop over MC and data datasets using root_dataloader and run postprocessors.
+        """Loop over MC and data datasets using root dataloader and run postprocessors.
 
         Parameters
         ----------
-        mc_datasets : list or None, optional
-            List of MCDataset objects, by default None.
-        data_datasets : list or None, optional
-            List of DataDataset objects, by default None.
-        postprocessors_graph : object or None, optional
-            PostprocessorsGraph instance, by default None.
-        fit_postprocessors : bool, optional
-            Flag to fit postprocessors, by default True.
-        cut_flow : bool, optional
-            Flag to enable cut (and time) flow. This is for logging only, by default False.
+        mc_datasets : list[PhysicsDataset]
+            List of MC datasets.
+        data_datasets : list[PhysicsDataset]
+            List of data datasets.
+        postprocessors_graph : PostprocessorsGraph
+            Graph of postprocessors to run.
+        fit_postprocessors : bool
+            Fit postprocessors flag.
+        cut_flow : bool
+            Cut flow flag. If True will log cut (only for Cut type) and time (all) flow of processors.
+
         """
         self.mc_datasets = mc_datasets
         self.data_datasets = data_datasets
@@ -198,27 +207,27 @@ class ColumnarEventLoop:
 
         if cut_flow:
             logging.info("[yellow]Cut flow enabled![/yellow]")
+            self.use_cut_flow = True
             self.cut_flow, self.time_flow = CutFlow(), TimeFlow()
         else:
-            self.cut_flow = None
+            self.use_cut_flow = False
 
     @property
-    def postprocessors(self):
-        return self.postprocessors_graph.processors
+    def postprocessors(self) -> dict[str, Processor] | None:
+        if self.postprocessors_graph is not None:
+            return self.postprocessors_graph.processors
+        else:
+            return None
 
-    def _fit_postprocessors(self, fitted_processors, is_data):
+    def _fit_postprocessors(self, fitted_processors: dict[str, Processor], is_data: bool) -> ColumnarEventLoop | None:
         if self.postprocessors_graph is None:
             return None
 
-        if type(fitted_processors) is not list:
-            fitted_processors = [fitted_processors]
-
-        for processors in fitted_processors:
-            self.postprocessors_graph.fit(processors, is_data=is_data)
+        self.postprocessors_graph.fit(fitted_processors, is_data=is_data)
 
         return self
 
-    def _iterate_dataloaders(self, datasets, is_data):
+    def _iterate_dataloaders(self, datasets: list[PhysicsDataset], is_data: bool) -> ColumnarEventLoop:
         desc_ds = "Iterating over data datasets" if is_data else "Iterating over MC datasets"
         desc_dl = "Iterating over data dataloader" if is_data else "Iterating over MC dataloader"
 
@@ -238,7 +247,7 @@ class ColumnarEventLoop:
                         bar.update(n_events)
                         total += n_events
 
-                    if self.cut_flow:
+                    if self.use_cut_flow:
                         self.cut_flow.add(fitted_processors, is_data)
                         self.time_flow.add(fitted_processors, is_data)
 
@@ -253,14 +262,16 @@ class ColumnarEventLoop:
         bar.close()
         logging.info(f"Total number of events processed: {total}")
 
-        if self.cut_flow:
+        if self.use_cut_flow:
             self.cut_flow.plot(is_data)
             self.time_flow.plot(is_data)
 
         return self
 
     @timeit(unit="s")
-    def run(self, mc_only=False, data_only=False):
+    def run(
+        self, mc_only: bool = False, data_only: bool = False
+    ) -> ColumnarEventLoop | dict[str, ColumnarEventLoop | None]:
         assert not (mc_only and data_only), "Cannot run both MC and data only!"
 
         if not self.fit_postprocessors:
@@ -268,21 +279,29 @@ class ColumnarEventLoop:
 
         logging.info("[red][bold]Running event tensor loop![/bold][red]")
 
-        results = {"mc": None, "data": None}
+        results: dict[str, ColumnarEventLoop | None] = {}
 
         if mc_only:
+            assert self.mc_datasets is not None, "No MC datasets found!"
             results["mc"] = self._iterate_dataloaders(self.mc_datasets, is_data=False)
+            results["data"] = None
         elif data_only:
+            assert self.data_datasets is not None, "No data datasets found!"
             results["data"] = self._iterate_dataloaders(self.data_datasets, is_data=True)
+            results["mc"] = None
         else:
+            assert self.mc_datasets is not None and self.data_datasets is not None, "No MC or data datasets found!"
             results["mc"] = self._iterate_dataloaders(self.mc_datasets, is_data=False)
             results["data"] = self._iterate_dataloaders(self.data_datasets, is_data=True)
 
         logging.info("[red][bold]Done running event tensor loop![/bold][red]")
 
         if self.fit_postprocessors:
+            assert self.postprocessors_graph is not None, "No postprocessors graph found!"
+
             for postprocessor in self.postprocessors_graph.processors.values():
                 postprocessor.save()
+
             return self
         else:
             return results
