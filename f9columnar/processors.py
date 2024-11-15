@@ -369,8 +369,14 @@ class Processor(ABC):
             Initialized by Dataloader.
         previous_processors : dict
             Predecessors of this processor in the DAG.
-        _results : list
+        delta_time : float
+            Time taken to run the processor.
+        _results : dict
             Results of the processor.
+        _reports : dict
+            Reports returned by the iterator.
+        _is_data : bool
+            Flag to check if the data is MC.
 
         Note
         ----
@@ -381,8 +387,12 @@ class Processor(ABC):
 
         self.worker_id: int | None = None
         self.previous_processors: dict[str, Processor] | None = None
-        self.delta_time: float | None = None
+        self.delta_time: float = 0.0
+
         self._results: dict[str, Any] | None = None
+
+        self._reports: dict[str, Any] | None = None
+        self._is_data: bool | None = None
 
     @abstractmethod
     def run(self, *args: Any, **kwargs: Any):
@@ -405,18 +415,26 @@ class Processor(ABC):
         prev_proc = self.previous_processors
 
         if prev_proc is not None and "input" in prev_proc:
-            return prev_proc["input"]._reports  # type: ignore
+            self._reports = prev_proc["input"].reports
         else:
-            return None
+            self._reports = None
+
+        return self._reports
 
     @property
     def is_data(self) -> bool | None:
         prev_proc = self.previous_processors
 
         if prev_proc is not None and "input" in prev_proc:
-            return prev_proc["input"]._reports["is_data"]  # type: ignore
+            self._is_data = prev_proc["input"].is_data
         else:
-            return None
+            self._is_data = None
+
+        return self._is_data
+
+    def save(self) -> None:
+        """Save results of the processor. Should be implemented by the postprocessor."""
+        pass
 
 
 class CheckpointProcessor(Processor):
@@ -445,18 +463,31 @@ class CheckpointProcessor(Processor):
 
         self.arrays: ak.Array | np.ndarray | None = None
         self._reports: dict[str, Any] | None = None
+        self._is_data: bool | None = None
         self.n_events: int | None = None
 
     def run(
         self, arrays: ak.Array | np.ndarray, reports: dict[str, Any] | None = None
     ) -> dict[str, ak.Array | np.ndarray]:
         self._reports = reports
+
+        if self._reports is not None:
+            self._is_data = self._reports.get("is_data", None)
+
         self.n_events = len(arrays)
 
         if self.save_arrays:
             self.arrays = arrays
 
         return {"arrays": arrays}
+
+    @property
+    def reports(self) -> dict[str, Any] | None:
+        return self._reports
+
+    @property
+    def is_data(self) -> bool | None:
+        return self._is_data
 
 
 class PostprocessorsGraph(ProcessorsGraph):
@@ -478,7 +509,7 @@ class PostprocessorsGraph(ProcessorsGraph):
         return super().fit(input_processors, *args, **kwargs)
 
 
-class Postprocessor(ABC):
+class Postprocessor(Processor):
     def __init__(self, name: str, save_path: str | None = None) -> None:
         """Postprocessor base class. All postprocessors should inherit from this class.
 
@@ -489,40 +520,12 @@ class Postprocessor(ABC):
         save_path : str, optional
             Path with file name to save the postprocessor results in the save method, by default None.
         """
-        super().__init__()
-        self.name = name
+        super().__init__(name)
 
         if save_path is not None:
             os.makedirs("/".join(save_path.split("/")[:-1]), exist_ok=True)
 
         self.save_path = save_path
-
-        self.previous_processors: dict[str, Processor] | None = None
-        self._results: dict[str, Any] | None = None
-
-    @abstractmethod
-    def run(self, *args: Any, **kwargs: Any):
-        """Needs to be implemented by every postprocessor object."""
-        pass
-
-    def _run(self, *args: Any, **kwargs: Any) -> Postprocessor:
-        """Internal run method."""
-        args, kwargs = copy.deepcopy(args), copy.deepcopy(kwargs)
-        self._results = self.run(*args, **kwargs)
-        return self
-
-    def save(self) -> None:
-        """Save results of the postprocessor."""
-        pass
-
-    @property
-    def is_data(self) -> bool | None:
-        prev_proc = self.previous_processors
-
-        if prev_proc is not None and "input" in prev_proc:
-            return prev_proc["input"]._is_data  # type: ignore
-        else:
-            return None
 
 
 class CheckpointPostprocessor(Postprocessor):
@@ -541,3 +544,7 @@ class CheckpointPostprocessor(Postprocessor):
         self._is_data = is_data
 
         return {"processors": processors}
+
+    @property
+    def is_data(self) -> bool | None:
+        return self._is_data
