@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import gc
 import logging
 import os
 from typing import Any
@@ -8,14 +7,13 @@ from typing import Any
 import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
-from tqdm import tqdm
 
 from f9columnar.dataset_builder import PhysicsDataset
 from f9columnar.object_collections import Cut
 from f9columnar.plotting import set_default_font_family
 from f9columnar.processors import PostprocessorsGraph, Processor
 from f9columnar.utils.helpers import dump_json, get_ms_datetime
-from f9columnar.utils.loggers import timeit
+from f9columnar.utils.loggers import get_progress, timeit
 
 
 class CutFlow:
@@ -228,15 +226,17 @@ class ColumnarEventLoop:
         return self
 
     def _iterate_dataloaders(self, datasets: list[PhysicsDataset], is_data: bool) -> ColumnarEventLoop:
-        desc_ds = "Iterating over data datasets" if is_data else "Iterating over MC datasets"
-        desc_dl = "Iterating over data dataloader" if is_data else "Iterating over MC dataloader"
+        progress = get_progress()
+        progress.start()
 
-        total = 0
-        for dataset in tqdm(datasets, total=len(datasets), desc=desc_ds, leave=True):
+        ds_bar = progress.add_task("Iterating datasets", total=len(datasets))
+
+        for dataset in datasets:
             dataloader, num_entries = dataset.dataloader, dataset.num_entries
 
-            bar = tqdm(total=num_entries, desc=f"{desc_dl} for {dataset.name}", leave=False)
+            dl_bar = progress.add_task(f"Iterating dataloader for {dataset.name}", total=num_entries)
 
+            total = 0
             if dataloader is not None:
                 for fitted_processors in dataloader:
                     if self.fit_postprocessors:
@@ -244,7 +244,7 @@ class ColumnarEventLoop:
 
                     if "input" in fitted_processors:
                         n_events = fitted_processors["input"].n_events
-                        bar.update(n_events)
+                        progress.update(dl_bar, advance=n_events)
                         total += n_events
 
                     if self.use_cut_flow:
@@ -257,9 +257,10 @@ class ColumnarEventLoop:
             else:
                 logging.warning(f"[yellow]No dataloader found for {dataset.name}![/yellow]")
 
-            gc.collect()
+            progress.update(ds_bar, advance=1)
+            progress.remove_task(dl_bar)
 
-        bar.close()
+        progress.stop()
         logging.info(f"Total number of events processed: {total}")
 
         if self.use_cut_flow:
