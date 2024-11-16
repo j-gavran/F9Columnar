@@ -7,6 +7,15 @@ from functools import lru_cache, wraps
 from pathlib import Path
 
 from rich.logging import RichHandler
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    Progress,
+    SpinnerColumn,
+    TextColumn,
+    TimeElapsedColumn,
+    TimeRemainingColumn,
+)
 
 FILE_NAME_FORMAT = "{year:04d}{month:02d}{day:02d}-" + "{hour:02d}{minute:02d}{second:02d}.log"
 LOGGER_PATH = "logs"
@@ -161,3 +170,18 @@ def timeit(unit="s", repeat=1):
         return wrapper
 
     return decorator
+
+
+def get_progress():
+    progress_columns = (
+        SpinnerColumn(style="green"),
+        TextColumn("[progress.description]{task.description}"),
+        TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
+        BarColumn(bar_width=None),
+        MofNCompleteColumn(),
+        TextColumn("Elapsed:"),
+        TimeElapsedColumn(),
+        TextColumn("Remaining:"),
+        TimeRemainingColumn(),
+    )
+    return Progress(*progress_columns, auto_refresh=True)
