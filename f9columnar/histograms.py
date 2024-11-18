@@ -432,16 +432,19 @@ class HistogramMerger(Postprocessor):
         return self
 
     def run(self, processors: dict[str, Processor]) -> dict[str, dict[str, Processor]]:
+        hists_processor = None
+
         if self.is_data:
             if self.data_hist_name:
                 hists_processor = processors[self.data_hist_name]
-                assert isinstance(hists_processor, HistogramProcessor)
-                self._merge_hists(hists_processor)
         else:
             if self.mc_hist_name:
                 hists_processor = processors[self.mc_hist_name]
-                assert isinstance(hists_processor, HistogramProcessor)
-                self._merge_hists(hists_processor)
+
+        assert hists_processor is not None, "Invalid configuration!"
+        assert isinstance(hists_processor, HistogramProcessor), "Processor must be a HistogramProcessor!"
+
+        self._merge_hists(hists_processor)
 
         return {"processors": processors}
 
@@ -510,6 +513,8 @@ class NtupleHistogramMerger(Postprocessor):
         return self.merged_hists
 
     def run(self, processors: dict[str, Processor]) -> dict[str, dict[str, Processor]]:
+        hists_processor = None
+
         if self.is_data:
             if self.data_hist_name:
                 hists_processor = processors[self.data_hist_name]
@@ -517,8 +522,11 @@ class NtupleHistogramMerger(Postprocessor):
             if self.mc_hist_name:
                 hists_processor = processors[self.mc_hist_name]
 
-        hists = hists_processor.hists  # type: ignore
-        hists_metadata = hists_processor.hists_metadata  # type: ignore
+        assert hists_processor is not None, "Invalid configuration!"
+        assert isinstance(hists_processor, HistogramProcessor), "Processor must be a HistogramProcessor!"
+
+        hists = hists_processor.hists
+        hists_metadata = hists_processor.hists_metadata
 
         name_hists_dct = self._get_name_hists_dct(hists, hists_metadata)
         self._merge(name_hists_dct)
