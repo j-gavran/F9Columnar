@@ -218,13 +218,13 @@ class TestGraphInsert:
     g2 = make_dummy_graph(identifier="2")
 
     def test_insert(self, insert_node="C1"):
-        with pytest.raises(AssertionError):
+        with pytest.raises(ValueError):
             self.g3 = self.g1.insert(self.g2, insert_node="Input1")
 
-        with pytest.raises(AssertionError):
+        with pytest.raises(ValueError):
             self.g3 = self.g1.insert(self.g2, insert_node="Output2")
 
-        with pytest.raises(AssertionError):
+        with pytest.raises(ValueError):
             self.g3 = self.g1.insert(self.g2, insert_node="G1")
 
         self.g3 = self.g1.insert(self.g2, insert_node=insert_node)

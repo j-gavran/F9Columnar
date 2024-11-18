@@ -128,7 +128,8 @@ class TimeFlow(CutFlow):
         return self
 
     def plot(self, is_data: bool = False, n_start=None) -> None:
-        assert n_start is None, "n_start is not used in TimeFlow plot!"
+        if n_start is not None:
+            raise ValueError("n_start is not used in TimeFlow plot!")
 
         set_default_font_family()
 
@@ -273,7 +274,9 @@ class ColumnarEventLoop:
     def run(
         self, mc_only: bool = False, data_only: bool = False
     ) -> ColumnarEventLoop | dict[str, ColumnarEventLoop | None]:
-        assert not (mc_only and data_only), "Cannot run both MC and data only!"
+
+        if mc_only and data_only:
+            raise ValueError("Cannot run both MC and data only!")
 
         if not self.fit_postprocessors:
             logging.info("[yellow]Not fitting postprocessors! Will return fitted processors for MC and data.[/yellow]")
@@ -283,22 +286,29 @@ class ColumnarEventLoop:
         results: dict[str, ColumnarEventLoop | None] = {}
 
         if mc_only:
-            assert self.mc_datasets is not None, "No MC datasets found!"
+            if self.mc_datasets is None:
+                raise ValueError("No MC datasets found!")
+
             results["mc"] = self._iterate_dataloaders(self.mc_datasets, is_data=False)
             results["data"] = None
         elif data_only:
-            assert self.data_datasets is not None, "No data datasets found!"
+            if self.data_datasets is None:
+                raise ValueError("No data datasets found!")
+
             results["data"] = self._iterate_dataloaders(self.data_datasets, is_data=True)
             results["mc"] = None
         else:
-            assert self.mc_datasets is not None and self.data_datasets is not None, "No MC or data datasets found!"
+            if self.mc_datasets is None or self.data_datasets is None:
+                raise ValueError("No MC or data datasets found!")
+
             results["mc"] = self._iterate_dataloaders(self.mc_datasets, is_data=False)
             results["data"] = self._iterate_dataloaders(self.data_datasets, is_data=True)
 
         logging.info("[red][bold]Done running event tensor loop![/bold][red]")
 
         if self.fit_postprocessors:
-            assert self.postprocessors_graph is not None, "No postprocessors graph found!"
+            if self.postprocessors_graph is None:
+                raise ValueError("No postprocessors found!")
 
             for postprocessor in self.postprocessors_graph.processors.values():
                 postprocessor.save()

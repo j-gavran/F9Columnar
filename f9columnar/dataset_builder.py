@@ -87,13 +87,16 @@ class ROOTPhysicsDataset(PhysicsDataset):
         return file_desc_dct
 
     def setup_dataloader(self, **kwargs: Any) -> ROOTPhysicsDataset:
-        assert "processors" not in kwargs, "Processors should not be passed in setup_dataloader!"
+        if "processors" in kwargs:
+            raise ValueError("Processors should not be passed in setup_dataloader!")
+
         self.dataloader_config = kwargs
 
         if self.file_desc_dct is None:
             self.file_desc_dct = self._setup_file_desc_dct()
         else:
-            assert set(self.root_files) == set(self.file_desc_dct.keys()), "Desc. dct keys mismatch!"
+            if set(self.root_files) != set(self.file_desc_dct.keys()):
+                raise ValueError("Root files and file_desc_dct keys do not match!")
 
         return self
 
@@ -130,7 +133,9 @@ class HDF5PhysicsDataset(PhysicsDataset):
         return dct
 
     def setup_dataloader(self, **kwargs: Any) -> HDF5PhysicsDataset:
-        assert "processors" not in kwargs, "Processors should not be passed in setup_dataloader!"
+        if "processors" in kwargs:
+            raise ValueError("Processors should not be passed in setup_dataloader!")
+
         self.dataloader_config = kwargs
 
         self.file_desc_dct = self._setup_file_desc_dct()
@@ -170,7 +175,8 @@ class NtuplePhysicsDataset(PhysicsDataset):
         return file_desc_dct
 
     def setup_dataloader(self, **kwargs: Any) -> NtuplePhysicsDataset:
-        assert "processors" not in kwargs, "Processors should not be passed in setup_dataloader!"
+        if "processors" in kwargs:
+            raise ValueError("Processors should not be passed in setup_dataloader!")
 
         self.dataloader_config = kwargs
 
@@ -292,7 +298,8 @@ class DatasetBuilder(ABC):
         else:
             self.data_path = os.environ.get("DATA_PATH", None)
 
-        assert self.data_path is not None, "DATA_PATH not set!"
+        if self.data_path is None:
+            raise ValueError("DATA_PATH not set!")
 
     @abstractmethod
     def build_mc_datasets(self):
@@ -365,13 +372,15 @@ class NtupleDatasetBuilder(DatasetBuilder):
         root_base_files = [f"{f}.tree.root" for f in files]
 
         if self.ntuple_location == "rucio":
-            assert users is not None, "Users should be provided if rucio location!"
+            if users is None:
+                raise ValueError("Users should be provided if rucio location!")
 
             root_files = []
             for user, root_file in zip(users, root_base_files):
                 root_files.append(make_rucio_url(user, root_file))
         else:
-            assert self.ntuple_location is not None, "NTUPLE_LOCATION not set!"
+            if self.ntuple_location is None:
+                raise ValueError("NTUPLE_LOCATION not set!")
 
             root_files = [os.path.join(self.ntuple_location, root_file) for root_file in root_base_files]
 
@@ -381,7 +390,8 @@ class NtupleDatasetBuilder(DatasetBuilder):
             return root_files
 
     def _split_for_max_root_files(self, df: pd.DataFrame) -> list[pd.DataFrame]:
-        assert self.max_root_files is not None, "max_root_files should be set!"
+        if self.max_root_files is None:
+            raise ValueError("max_root_files should be set!")
 
         split_df = []
 

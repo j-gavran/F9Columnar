@@ -27,9 +27,14 @@ class RootFile:
     tree: uproot.TTree = None
 
     def __post_init__(self) -> None:
-        assert os.path.exists(self.file_name), f"File {self.file_name} does not exist."
-        assert os.path.isfile(self.file_name), f"{self.file_name} is not a file."
-        assert self.file_name.endswith(".root"), f"File {self.file_name} is not a ROOT file."
+        if not os.path.exists(self.file_name):
+            raise RuntimeError(f"File {self.file_name} does not exist.")
+
+        if not os.path.isfile(self.file_name):
+            raise RuntimeError(f"{self.file_name} is not a file.")
+
+        if not self.file_name.endswith(".root"):
+            raise ValueError(f"File {self.file_name} is not a ROOT file.")
 
         self.file_size = get_file_size(self.file_name)
 
@@ -87,7 +92,8 @@ class UprootIterator:
         entry_stop: int | None = None,
         **kwargs: Any,
     ) -> None:
-        assert type(step_size) is int, f"Step size {step_size} is not an integer."
+        if type(step_size) is not int:
+            raise ValueError(f"Step size {step_size} is not an integer.")
 
         self.root_file = root_file
         self.step_size = step_size
@@ -243,7 +249,8 @@ class UprootIteratorMaker:
                 iterator = self._make_iterator(root_files[root_file], entry_start, entry_end)
                 worker_uproot_iterators[i].append(iterator)
 
-        assert check_total == total_num_entries, "Total number of entries does not match."
+        if check_total != total_num_entries:
+            raise ValueError("Total number of entries does not match.")
 
         return worker_uproot_iterators
 
