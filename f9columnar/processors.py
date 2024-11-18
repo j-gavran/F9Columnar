@@ -432,7 +432,7 @@ class Processor(ABC):
 
         return self._is_data
 
-    def save(self) -> None:
+    def save(self) -> Any:
         """Save results of the processor. Should be implemented by the postprocessor."""
         pass
 
