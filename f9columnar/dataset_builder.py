@@ -58,6 +58,20 @@ class ROOTPhysicsDataset(PhysicsDataset):
         else:
             raise TypeError("root_files should be a list of strings or a string!")
 
+    def __add__(self, other: str | list[str] | ROOTPhysicsDataset) -> ROOTPhysicsDataset:
+        if type(other) is str:
+            other = [other]
+        elif type(other) is ROOTPhysicsDataset:
+            other = other.root_files
+        elif type(other) is list:
+            pass
+        else:
+            raise TypeError("Other should be a ROOTPhysicsDataset, file name or a list of file names!")
+
+        self.root_files += other
+
+        return self
+
     def _setup_file_desc_dct(self) -> dict[str, Any]:
         pop_attrs = ["root_files", "dataloader", "num_entries", "file_desc_dct"]
         file_desc_dct = {}
@@ -140,7 +154,7 @@ class NtuplePhysicsDataset(PhysicsDataset):
         self.dataset_selection = dataset_selection
 
     def _setup_file_desc_dct(self) -> dict[str, Any]:
-        pop_attrs = ["dataloader", "num_entries", "file_desc_dct"]
+        pop_attrs = ["dataloader", "num_entries", "file_desc_dct", "dataset_selection"]
         file_desc_dct = {}
 
         root_files = self.dataset_selection["root_file"]
