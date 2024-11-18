@@ -64,7 +64,8 @@ class Hist1d:
     log: bool = False
 
     def _get_regular_binning(self) -> Regular | Variable:
-        assert self.nbins is not None and self.lower is not None and self.upper is not None
+        if self.nbins is None or self.lower is None or self.upper is None:
+            raise ValueError("Provide nbins, lower, and upper.")
 
         binning: Regular | Variable
 
@@ -89,7 +90,8 @@ class Hist1d:
         return binning
 
     def _get_variable_binning(self) -> Variable:
-        assert self.bins is not None
+        if self.bins is None:
+            raise ValueError("Provide bins.")
 
         return Variable(
             self.bins,
@@ -148,7 +150,10 @@ class HistNd:
             _storage.append(hist1d.storage)
 
         _storage = list(set(_storage))
-        assert len(_storage) == 1
+
+        if not len(_storage) == 1:
+            raise ValueError("Storage types must be the same for all 1D histograms.")
+
         storage_type = _storage[0]
 
         storage: Double | Weight
@@ -292,7 +297,10 @@ class HistogramProcessor(Processor):
                 hist_kwargs_dct=hist_kwargs_dct,
                 return_hist1d=True,
             )
-            assert type(hist1d) is Hist1d
+
+            if type(hist1d) is not Hist1d:
+                raise TypeError("hist1d must be a Hist1d object!")
+
             hists1d.append(hist1d)
 
         histNd = HistNd(hist_name, hists1d)
@@ -441,15 +449,19 @@ class HistogramMerger(Postprocessor):
             if self.mc_hist_name:
                 hists_processor = processors[self.mc_hist_name]
 
-        assert hists_processor is not None, "Invalid configuration!"
-        assert isinstance(hists_processor, HistogramProcessor), "Processor must be a HistogramProcessor!"
+        if hists_processor is None:
+            raise RuntimeError("Invalid configuration!")
+
+        if not isinstance(hists_processor, HistogramProcessor):
+            raise TypeError("Processor must be a HistogramProcessor!")
 
         self._merge_hists(hists_processor)
 
         return {"processors": processors}
 
     def save(self) -> HistogramMerger:
-        assert self.save_path is not None, "Provide a save path for the merged histograms."
+        if self.save_path is None:
+            raise RuntimeError("Provide a save path for the merged histograms.")
 
         split_path = self.save_path.split(".")
         if split_path[-1] != "p":
@@ -522,8 +534,11 @@ class NtupleHistogramMerger(Postprocessor):
             if self.mc_hist_name:
                 hists_processor = processors[self.mc_hist_name]
 
-        assert hists_processor is not None, "Invalid configuration!"
-        assert isinstance(hists_processor, HistogramProcessor), "Processor must be a HistogramProcessor!"
+        if hists_processor is None:
+            raise RuntimeError("Invalid configuration!")
+
+        if not isinstance(hists_processor, HistogramProcessor):
+            raise TypeError("Processor must be a HistogramProcessor!")
 
         hists = hists_processor.hists
         hists_metadata = hists_processor.hists_metadata
@@ -534,7 +549,8 @@ class NtupleHistogramMerger(Postprocessor):
         return {"processors": processors}
 
     def save(self) -> NtupleHistogramMerger:
-        assert self.save_path is not None, "Provide a save path for the merged histograms."
+        if self.save_path is None:
+            raise RuntimeError("Provide a save path for the merged histograms.")
 
         split_path = self.save_path.split(".")
         if split_path[-1] != "p":
