@@ -12,7 +12,7 @@ import awkward as ak
 import networkx as nx
 import numpy as np
 
-from f9columnar.plotting import handle_plot_exception
+from f9columnar.utils.helpers import handle_plot_exception
 
 
 class ProcessorsGraph:

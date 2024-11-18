@@ -14,6 +14,7 @@ import pandas as pd
 import requests
 import uproot
 import yaml
+from matplotlib import rc
 from tqdm import tqdm
 from uncertainties import unumpy
 from uproot.exceptions import KeyInFileError
@@ -160,6 +161,24 @@ def hist_to_unumpy(h, flatten=False, zero_to_nan=False, std=True):
         err = np.sqrt(err)
 
     return unumpy.uarray(values, err)
+
+
+def handle_plot_exception(func):
+    """Decorator to handle all exceptions in plotting functions."""
+
+    def wrapper(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except Exception as e:
+            logging.warning(f"Plotting of {func.__name__} failed with exception: {e}")
+            return None
+
+    return wrapper
+
+
+def set_default_font_family():
+    """Set the matplotlib default font family to Latin Modern sans."""
+    rc("font", **{"family": "serif", "serif": ["Latin Modern sans"]})
 
 
 def url_download(url, data_dir, fname=None, chunk_size=1024):
