@@ -1,6 +1,4 @@
-# pytest -s --log-cli-level=INFO tests/test_root_dataloader.py
 import pytest
-from tqdm import tqdm
 
 from f9columnar.dataset_builder import ROOTPhysicsDataset
 from f9columnar.object_collections import ObjectCollection
@@ -29,15 +27,10 @@ def test_get_root_dataloader(dataset, step_size, num_workers):
         filter_name=name_func,
     )
 
-    bar = tqdm(total=total, desc="iterating", leave=False)
-
     total_dl = 0
     for batch in dl:
         arrays, _ = batch
-        bar.update(len(arrays))
         total_dl += len(arrays)
-
-    bar.close()
 
     assert total == total_dl
 
