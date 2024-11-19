@@ -7,7 +7,7 @@ import awkward as ak
 import numba
 import numpy as np
 
-from f9columnar.object_collections import Cut
+from f9columnar.processors_collection import Cut
 from f9columnar.utils.ak_helpers import ak_unique
 
 TRIGGER_PT = {

@@ -1,8 +1,8 @@
 import pytest
 
 from f9columnar.dataset_builder import ROOTPhysicsDataset
-from f9columnar.object_collections import ObjectCollection
 from f9columnar.processors import CheckpointProcessor, Processor, ProcessorsGraph
+from f9columnar.processors_collection import ProcessorsCollection
 from f9columnar.root_dataloader import get_root_dataloader
 from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.loggers import setup_logger
@@ -36,7 +36,7 @@ def test_get_root_dataloader(dataset, step_size, num_workers):
 
 
 class DummyPtProcessor(Processor):
-    branch_name = ["Electron_pt", "el_pt_NOSYS"]
+    branch_names = ["Electron_pt", "el_pt_NOSYS"]
 
     def __init__(self):
         super().__init__(name="electronPt")
@@ -51,7 +51,7 @@ class DummyPtProcessor(Processor):
 def test_pipeline(dataset, step_size, num_workers):
     setup_logger()
 
-    analysis_collection = ObjectCollection("analysisCollection", init=False)
+    analysis_collection = ProcessorsCollection("analysisCollection")
 
     analysis_collection += DummyPtProcessor()
 

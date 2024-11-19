@@ -9,8 +9,8 @@ import mplhep as hep
 import numpy as np
 
 from f9columnar.dataset_builder import PhysicsDataset
-from f9columnar.object_collections import Cut
 from f9columnar.processors import PostprocessorsGraph, Processor
+from f9columnar.processors_collection import Cut
 from f9columnar.utils.helpers import dump_json, get_ms_datetime, set_default_font_family
 from f9columnar.utils.loggers import get_progress, timeit
 

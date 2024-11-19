@@ -4,8 +4,8 @@ import torch
 import torch.nn as nn
 
 from f9columnar.dataset_builder import ROOTPhysicsDataset
-from f9columnar.object_collections import ObjectCollection
 from f9columnar.processors import CheckpointProcessor, Processor, ProcessorsGraph
+from f9columnar.processors_collection import ProcessorsCollection
 from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.loggers import setup_logger
 
@@ -277,7 +277,7 @@ def test_model_inference(step_size, num_workers, device, adl_benchmark_dataset):
     dummy_model.eval()
     dummy_model.share_memory()
 
-    analysis_collection = ObjectCollection("analysisCollection", init=False)
+    analysis_collection = ProcessorsCollection("analysisCollection")
 
     analysis_collection += DummyModelInference()
 

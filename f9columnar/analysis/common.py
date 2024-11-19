@@ -3,7 +3,7 @@ import logging
 import awkward as ak
 import numpy as np
 
-from f9columnar.object_collections import Cut, Variable, Weight
+from f9columnar.processors_collection import Cut, Variable, Weight
 from f9columnar.utils.helpers import load_luminosity, load_periods
 
 

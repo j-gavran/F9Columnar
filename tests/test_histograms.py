@@ -4,14 +4,14 @@ import awkward as ak
 
 from f9columnar.dataset_builder import ROOTPhysicsDataset
 from f9columnar.histograms import HistogramMerger, HistogramProcessor, NtupleHistogramMerger
-from f9columnar.object_collections import ObjectCollection
 from f9columnar.processors import CheckpointPostprocessor, CheckpointProcessor, PostprocessorsGraph, ProcessorsGraph
+from f9columnar.processors_collection import ProcessorsCollection
 from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.helpers import load_pickle
 
 
 class DummyBaseHistogram(HistogramProcessor):
-    branch_name = ["el_pt_NOSYS", "el_eta", "generatorWeight_NOSYS"]
+    branch_names = ["el_pt_NOSYS", "el_eta", "generatorWeight_NOSYS"]
 
     def __init__(self, name, as_data, weights_field):
         super().__init__(name, as_data, weights_field)
@@ -75,7 +75,7 @@ class DummyDataHistogram(DummyBaseHistogram):
 
 
 def get_dummy_hist_pipeline():
-    analysis_collection = ObjectCollection("analysisCollection", init=False)
+    analysis_collection = ProcessorsCollection("analysisCollection")
 
     analysis_collection += DummyMCHistogram()
     analysis_collection += DummyDataHistogram()
