@@ -30,6 +30,10 @@ class CutFlow:
         for processor_name, processor in cut_processors.items():
             if isinstance(processor, Cut):
                 start_n, end_n = processor.start_n, processor.end_n
+
+                if start_n is None or end_n is None:
+                    raise RuntimeError(f"Number of events for {processor_name} is None!")
+
                 processors_cut_dct[processor_name] = (start_n, end_n)
 
         return processors_cut_dct
