@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from f9columnar.dataset_builder import ROOTPhysicsDataset
-from f9columnar.hdf5_writer import DatasetHDF5Writer
+from f9columnar.hdf5_writer import DatasetHDF5PileWriter, DatasetHDF5Writer, NtupleHDF5PileWriter, NtupleHDF5Writer
 from f9columnar.processors import (
     CheckpointPostprocessor,
     CheckpointProcessor,
@@ -50,16 +50,55 @@ def get_dummy_pipeline():
     return analysis_graph, analysis_collection
 
 
-def get_hdf5_dataset_pipeline():
+def get_hdf5_pipeline(write_mode):
     postprocessors_graph = PostprocessorsGraph()
     postprocessors_graph += CheckpointPostprocessor("input")
-    postprocessors_graph += DatasetHDF5Writer(
-        "tests/data/test_dataset.h5",
-        dataset_name="test",
-        chunk_shape=10000,
-        column_names=["el_pt_NOSYS", "el_eta", "el_phi"],
-        name="dummyHDF5Writer",
-    )
+
+    column_names = ["el_pt_NOSYS", "el_eta", "el_phi"]
+
+    if write_mode == "dataset":
+        postprocessors_graph += DatasetHDF5Writer(
+            f"tests/data/test_{write_mode}.h5",
+            dataset_name="test",
+            chunk_shape=10000,
+            column_names=column_names,
+            name="dummyHDF5Writer",
+        )
+    elif write_mode == "dataset_piles":
+        postprocessors_graph += DatasetHDF5PileWriter(
+            f"tests/data/test_{write_mode}.h5",
+            dataset_name="test",
+            n_piles=10,
+            pile_assignment="random",
+            chunk_shape=10000,
+            column_names=column_names,
+            name="dummyHDF5Writer",
+        )
+    elif write_mode == "ntuple":
+        postprocessors_graph += NtupleHDF5Writer(
+            f"tests/data/test_{write_mode}.h5",
+            mc_column_names=column_names,
+            data_column_names=column_names,
+            chunk_shape=10000,
+            write_mc=True,
+            write_data=True,
+            name="dummyHDF5Writer",
+        )
+    elif write_mode == "ntuple_piles":
+        postprocessors_graph += NtupleHDF5PileWriter(
+            f"tests/data/test_{write_mode}.h5",
+            n_piles=10,
+            pile_assignment="deque",
+            mc_column_names=column_names,
+            data_column_names=column_names,
+            chunk_shape=10000,
+            write_mc=True,
+            write_data=True,
+            name="dummyHDF5Writer",
+        )
+    else:
+        pytest.skip("Not implemented")
+
     postprocessors_graph.chain()
 
     return postprocessors_graph
@@ -85,10 +124,7 @@ def test_hdf5_dataset_writer(write_mode, seesaw_fakes_mc16a_dataset):
     data_datasets[0].setup_dataloader(**dataloader_config).init_dataloader(analysis_graph)
     mc_datasets[0].setup_dataloader(**dataloader_config).init_dataloader(analysis_graph)
 
-    if write_mode == "dataset":
-        postprocessors_graph = get_hdf5_dataset_pipeline()
-    else:
-        pytest.skip("Not implemented")
+    postprocessors_graph = get_hdf5_pipeline(write_mode)
 
     event_loop = ColumnarEventLoop(
         mc_datasets=mc_datasets,
@@ -100,5 +136,48 @@ def test_hdf5_dataset_writer(write_mode, seesaw_fakes_mc16a_dataset):
     event_loop.run()
 
     with h5py.File(f"tests/data/test_{write_mode}.h5", "r") as f:
-        assert not np.any(np.ravel(f["test"][:]) == 0.0)
-        assert f["test"].shape[1] == 3
+        if write_mode == "dataset":
+            assert not np.any(np.ravel(f["test"][:]) == 0.0)
+            assert f["test"].shape[1] == 3
+            total = f["test"].shape[0]
+
+        elif write_mode == "dataset_piles":
+            piles = list(f["test"].keys())
+            assert len(piles) == 10
+
+            total = 0
+            for pile in piles:
+                assert not np.any(np.ravel(f["test"][pile][:]) == 0.0)
+                assert f["test"][pile].shape[1] == 3
+                total += f["test"][pile].shape[0]
+
+        elif write_mode == "ntuple":
+            data, mc = f["data"], f["mc"]
+            assert not np.any(np.ravel(data[:]) == 0.0)
+            assert not np.any(np.ravel(mc[:]) == 0.0)
+
+            assert data.shape[1] == 3
+            assert mc.shape[1] == 3
+
+            total = data.shape[0] + mc.shape[0]
+
+        elif write_mode == "ntuple_piles":
+            data, mc = f["data"], f["mc"]
+
+            assert len(data.keys()) == 10
+            assert len(mc.keys()) == 10
+
+            total = 0
+            for data_pile in data.keys():
+                if np.any(np.ravel(data[data_pile][:]) == 0.0):
+                    pass
+                assert not np.any(np.ravel(data[data_pile][:]) == 0.0)
+                assert data[data_pile].shape[1] == 3
+                total += data[data_pile].shape[0]
+
+            for mc_pile in mc.keys():
+                assert not np.any(np.ravel(mc[mc_pile][:]) == 0.0)
+                assert mc[mc_pile].shape[1] == 3
+                total += mc[mc_pile].shape[0]
+
+        assert total == 6279516
