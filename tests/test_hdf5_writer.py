@@ -169,8 +169,6 @@ def test_hdf5_dataset_writer(write_mode, seesaw_fakes_mc16a_dataset):
 
             total = 0
             for data_pile in data.keys():
-                if np.any(np.ravel(data[data_pile][:]) == 0.0):
-                    pass
                 assert not np.any(np.ravel(data[data_pile][:]) == 0.0)
                 assert data[data_pile].shape[1] == 3
                 total += data[data_pile].shape[0]
