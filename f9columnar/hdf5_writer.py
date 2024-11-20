@@ -206,7 +206,7 @@ class ArraysHDF5PileWriter(ArraysHDF5Writer):
         self,
         file_path: str,
         n_piles: int,
-        pile_assignment: str = "deque",
+        pile_assignment: str = "random",
         dataset_names: str | list[str] | None = None,
         name: str = "HDF5Writer",
     ) -> None:
@@ -305,17 +305,7 @@ class ArraysHDF5PileWriter(ArraysHDF5Writer):
         column_names: list[str],
         chunk_shape: int = 1000,
     ) -> None:
-        if self.pile_assignment == "deque":
-            pile_idx = self.pile_deque[0]
-            self.pile_deque.rotate(-1)
-        else:
-            pile_idx = np.random.choice(self.n_piles)
-
         self.current_dataset_name = dataset_name
-        self.current_pile_name = self.pile_datasets_dct[dataset_name][pile_idx]
-
-        if self.current_pile_shape is None:
-            self.set_current_pile_shape(chunk_shape)
 
         save_arrays = []
 
@@ -333,6 +323,17 @@ class ArraysHDF5PileWriter(ArraysHDF5Writer):
         chunk_save_arrays = np.array_split(save_arrays, array_chunks)
 
         for chunk_array in chunk_save_arrays:
+            if self.pile_assignment == "deque":
+                pile_idx = self.pile_deque[0]
+                self.pile_deque.rotate(-1)
+            else:
+                pile_idx = np.random.choice(self.n_piles)
+
+            self.current_pile_name = self.pile_datasets_dct[dataset_name][pile_idx]
+
+            if self.current_pile_shape is None:
+                self.set_current_pile_shape(chunk_shape)
+
             n_chunk = len(chunk_array)
 
             start_idx = self.current_pile_idx
@@ -396,7 +397,7 @@ class DatasetHDF5PileWriter(ArraysHDF5PileWriter):
         dataset_name: str,
         n_piles: int,
         column_names: list[str],
-        pile_assignment: str = "deque",
+        pile_assignment: str = "random",
         save_node: str = "output",
         chunk_shape: int = 1000,
         name: str = "datasetHDF5Writer",
@@ -512,7 +513,7 @@ class NtupleHDF5PileWriter(ArraysHDF5PileWriter):
         n_piles: int,
         mc_column_names: list[str],
         data_column_names: list[str] | None = None,
-        pile_assignment: str = "deque",
+        pile_assignment: str = "random",
         save_node: str = "output",
         chunk_shape: int = 1000,
         write_mc: bool = True,
