@@ -3,7 +3,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import vector
 
-from f9columnar.dataset_builder import ROOTPhysicsDataset
+from f9columnar.dataset_builder import RootPhysicsDataset
 from f9columnar.histograms import HistogramMerger, HistogramProcessor
 from f9columnar.processors import CheckpointPostprocessor, CheckpointProcessor, PostprocessorsGraph, ProcessorsGraph
 from f9columnar.processors_collection import ProcessorsCollection
@@ -322,7 +322,7 @@ def run_benchmark(root_file, dataloader_config, query):
     )
     postprocessors_graph.chain()
 
-    root_dataset = ROOTPhysicsDataset(name="Events", root_files=root_file, is_data=True)
+    root_dataset = RootPhysicsDataset(name="Events", root_files=root_file, is_data=True)
 
     dataloader_config["filter_name"] = analysis_collection.branch_name_filter
 
