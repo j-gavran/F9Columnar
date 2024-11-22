@@ -18,70 +18,6 @@ from f9columnar.processors import Processor, ProcessorsGraph
 from f9columnar.utils.helpers import get_file_size
 
 
-class HDF5LoaderIterator:
-    def __init__(
-        self,
-        name: str,
-        hdf5_iterators: list[HDF5Iterator],
-        worker_id: int,
-        processors: list[Callable[[ArrayLike, dict], tuple[ArrayLike, dict]]] | ProcessorsGraph | None,
-        hdf5_files_desc_dct: dict[str, dict[str, Any]] | None = None,
-    ) -> None:
-        self.name = name
-        self.hdf5_iterators = hdf5_iterators
-        self.worker_id = worker_id
-        self.processors = processors
-        self.hdf5_files_desc_dct = hdf5_files_desc_dct
-
-        self.current_iterator_idx = 0
-
-    def _run_processors(self, arrays: ArrayLike, reports: dict) -> tuple[ArrayLike, dict] | dict[str, Processor]:
-        if self.processors is None:
-            return arrays, reports
-        elif type(self.processors) is list:
-            for proc in self.processors:
-                arrays, reports = proc(arrays, reports)
-            return arrays, reports
-        elif type(self.processors) is ProcessorsGraph:
-            processors = self.processors.fit(arrays, reports)
-            return processors
-        else:
-            raise ValueError(f"Processors {self.processors} is not a valid type.")
-
-    def _make_report(self, reports: Any) -> dict:
-        reports = {"name": self.name, "worker_id": self.worker_id} | reports
-
-        if self.hdf5_files_desc_dct is not None:
-            file_name = os.path.basename(reports["file"])
-            reports = reports | self.hdf5_files_desc_dct[file_name]
-
-        return reports
-
-    def __iter__(self) -> HDF5LoaderIterator:
-        return self
-
-    def __next__(self) -> tuple[ArrayLike, dict] | dict[str, Processor]:
-        try:
-            current_iterator = self.hdf5_iterators[self.current_iterator_idx]
-            arrays, reports = next(current_iterator)
-
-        except StopIteration:
-            current_iterator.close()
-            self.current_iterator_idx += 1
-
-            if self.current_iterator_idx == len(self.hdf5_iterators):
-                raise StopIteration
-            else:
-                current_iterator = self.hdf5_iterators[self.current_iterator_idx]
-                arrays, reports = next(current_iterator)
-
-        reports = self._make_report(reports)
-
-        processors_return = self._run_processors(arrays, reports)
-
-        return processors_return
-
-
 class HDF5Iterator:
     def __init__(self, file: str, chunk_size: int | None, start_entry: int, stop_entry: int) -> None:
         self.file = file
@@ -227,6 +163,70 @@ class HDF5IteratorMaker:
         return worker_hdf5_iterators
 
 
+class HDF5LoaderIterator:
+    def __init__(
+        self,
+        name: str,
+        hdf5_iterators: list[HDF5Iterator],
+        worker_id: int,
+        processors: list[Callable[[ArrayLike, dict], tuple[ArrayLike, dict]]] | ProcessorsGraph | None,
+        hdf5_files_desc_dct: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
+        self.name = name
+        self.hdf5_iterators = hdf5_iterators
+        self.worker_id = worker_id
+        self.processors = processors
+        self.hdf5_files_desc_dct = hdf5_files_desc_dct
+
+        self.current_iterator_idx = 0
+
+    def _run_processors(self, arrays: ArrayLike, reports: dict) -> tuple[ArrayLike, dict] | dict[str, Processor]:
+        if self.processors is None:
+            return arrays, reports
+        elif type(self.processors) is list:
+            for proc in self.processors:
+                arrays, reports = proc(arrays, reports)
+            return arrays, reports
+        elif type(self.processors) is ProcessorsGraph:
+            processors = self.processors.fit(arrays, reports)
+            return processors
+        else:
+            raise ValueError(f"Processors {self.processors} is not a valid type.")
+
+    def _make_report(self, reports: Any) -> dict:
+        reports = {"name": self.name, "worker_id": self.worker_id} | reports
+
+        if self.hdf5_files_desc_dct is not None:
+            file_name = os.path.basename(reports["file"])
+            reports = reports | self.hdf5_files_desc_dct[file_name]
+
+        return reports
+
+    def __iter__(self) -> HDF5LoaderIterator:
+        return self
+
+    def __next__(self) -> tuple[ArrayLike, dict] | dict[str, Processor]:
+        try:
+            current_iterator = self.hdf5_iterators[self.current_iterator_idx]
+            arrays, reports = next(current_iterator)
+
+        except StopIteration:
+            current_iterator.close()
+            self.current_iterator_idx += 1
+
+            if self.current_iterator_idx == len(self.hdf5_iterators):
+                raise StopIteration
+            else:
+                current_iterator = self.hdf5_iterators[self.current_iterator_idx]
+                arrays, reports = next(current_iterator)
+
+        reports = self._make_report(reports)
+
+        processors_return = self._run_processors(arrays, reports)
+
+        return processors_return
+
+
 class HDF5IterableDataset(IterableDataset):
     def __init__(
         self,
@@ -266,7 +266,7 @@ class HDF5IterableDataset(IterableDataset):
 
         self.worker_hdf5_iterators = self._get_iterators()
 
-    def _setup(self):
+    def _setup(self) -> None:
         for file, dataset_name in product(self.files, self.dataset_names):
             if dataset_name not in self._get_keys(file):
                 logging.warning(f"Dataset {dataset_name} not found in {file}. Skipping!")
@@ -279,8 +279,8 @@ class HDF5IterableDataset(IterableDataset):
             shape = self._get_shape(file, dataset_name)
             self.metadata[metadata_key]["shape"] = shape
 
-    def _setup_piles(self):
-        piles_metadata = {}
+    def _setup_piles(self) -> None:
+        piles_metadata: dict[str, dict[str, Any]] = {}
 
         for file, dataset_name in product(self.files, self.dataset_names):
             if dataset_name not in self._get_keys(file):
@@ -343,7 +343,7 @@ class HDF5IterableDataset(IterableDataset):
     def _get_iterators(self) -> list[list[HDF5Iterator]]:
         return HDF5IteratorMaker(self.name, self.metadata, self.num_workers, self.shape, self.chunk_size).make()
 
-    def __iter__(self):
+    def __iter__(self) -> HDF5LoaderIterator:
         worker_info = torch.utils.data.get_worker_info()
 
         if worker_info is None:
