@@ -2,7 +2,7 @@ import os
 
 import awkward as ak
 
-from f9columnar.dataset_builder import ROOTPhysicsDataset
+from f9columnar.dataset_builder import RootPhysicsDataset
 from f9columnar.histograms import HistogramMerger, HistogramProcessor, NtupleHistogramMerger
 from f9columnar.processors import CheckpointPostprocessor, CheckpointProcessor, PostprocessorsGraph, ProcessorsGraph
 from f9columnar.processors_collection import ProcessorsCollection
@@ -105,10 +105,10 @@ def test_histogram_processor(seesaw_fakes_mc16a_dataset):
     postprocessors_graph.chain()
 
     data_files = [f for f in seesaw_fakes_mc16a_dataset.files if "physics_Main" in f]
-    data_datasets = [ROOTPhysicsDataset(name=seesaw_fakes_mc16a_dataset.name, root_files=data_files, is_data=True)]
+    data_datasets = [RootPhysicsDataset(name=seesaw_fakes_mc16a_dataset.name, root_files=data_files, is_data=True)]
 
     mc_files = [f for f in seesaw_fakes_mc16a_dataset.files if "physics_Main" not in f]
-    mc_datasets = [ROOTPhysicsDataset(name=seesaw_fakes_mc16a_dataset.name, root_files=mc_files, is_data=False)]
+    mc_datasets = [RootPhysicsDataset(name=seesaw_fakes_mc16a_dataset.name, root_files=mc_files, is_data=False)]
 
     dataloader_config = {
         "step_size": 2**17,
@@ -188,9 +188,9 @@ def test_histogram_ntuple_merging(seesaw_fakes_mc16a_dataset):
         else:
             file_type_dct["Zee"].append(f)
 
-    ds_data = ROOTPhysicsDataset(name="Data_16", root_files=file_type_dct["Data"], is_data=True)
-    ds_zee2jets = ROOTPhysicsDataset(name="Zee2jets_MC16a", root_files=file_type_dct["Zee2jets"], is_data=False)
-    ds_zee = ROOTPhysicsDataset(name="Zee_MC16a", root_files=file_type_dct["Zee"], is_data=False)
+    ds_data = RootPhysicsDataset(name="Data_16", root_files=file_type_dct["Data"], is_data=True)
+    ds_zee2jets = RootPhysicsDataset(name="Zee2jets_MC16a", root_files=file_type_dct["Zee2jets"], is_data=False)
+    ds_zee = RootPhysicsDataset(name="Zee_MC16a", root_files=file_type_dct["Zee"], is_data=False)
 
     dss = [ds_data, ds_zee2jets, ds_zee]
     for ds in dss:

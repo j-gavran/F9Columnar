@@ -3,7 +3,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from f9columnar.dataset_builder import ROOTPhysicsDataset
+from f9columnar.dataset_builder import RootPhysicsDataset
 from f9columnar.processors import CheckpointProcessor, Processor, ProcessorsGraph
 from f9columnar.processors_collection import ProcessorsCollection
 from f9columnar.run import ColumnarEventLoop
@@ -309,7 +309,7 @@ def test_model_inference(step_size, num_workers, device, adl_benchmark_dataset):
     if device == "cuda":
         dataloader_config["dataloader_kwargs"] = {"multiprocessing_context": "spawn"}
 
-    data_dataset = ROOTPhysicsDataset(name="adl", root_files=adl_benchmark_dataset.files, is_data=True)
+    data_dataset = RootPhysicsDataset(name="adl", root_files=adl_benchmark_dataset.files, is_data=True)
     data_dataset.setup_dataloader(**dataloader_config)
     data_dataset.init_dataloader(processors=analysis_graph)
 

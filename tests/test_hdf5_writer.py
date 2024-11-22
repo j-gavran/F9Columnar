@@ -3,7 +3,7 @@ import h5py
 import numpy as np
 import pytest
 
-from f9columnar.dataset_builder import ROOTPhysicsDataset
+from f9columnar.dataset_builder import RootPhysicsDataset
 from f9columnar.hdf5_writer import DatasetHDF5PileWriter, DatasetHDF5Writer, NtupleHDF5PileWriter, NtupleHDF5Writer
 from f9columnar.processors import (
     CheckpointPostprocessor,
@@ -68,7 +68,7 @@ def get_hdf5_pipeline(write_mode, write_mc=True, write_data=True, postfix=""):
         postprocessors_graph += DatasetHDF5PileWriter(
             f"tests/data/test_{write_mode}{postfix}.h5",
             dataset_name="test",
-            n_piles=3,
+            n_piles=10,
             pile_assignment="random",
             chunk_shape=1000,
             column_names=column_names,
@@ -87,7 +87,7 @@ def get_hdf5_pipeline(write_mode, write_mc=True, write_data=True, postfix=""):
     elif write_mode == "ntuple_piles":
         postprocessors_graph += NtupleHDF5PileWriter(
             f"tests/data/test_{write_mode}{postfix}.h5",
-            n_piles=3,
+            n_piles=10,
             pile_assignment="deque",
             mc_column_names=column_names,
             data_column_names=column_names,
@@ -109,10 +109,10 @@ def test_hdf5_dataset_writer(write_mode, seesaw_fakes_mc16a_dataset):
     analysis_graph, analysis_collection = get_dummy_pipeline()
 
     data_files = [f for f in seesaw_fakes_mc16a_dataset.files if "physics_Main" in f]
-    data_datasets = [ROOTPhysicsDataset(name=seesaw_fakes_mc16a_dataset.name, root_files=data_files, is_data=True)]
+    data_datasets = [RootPhysicsDataset(name=seesaw_fakes_mc16a_dataset.name, root_files=data_files, is_data=True)]
 
     mc_files = [f for f in seesaw_fakes_mc16a_dataset.files if "physics_Main" not in f]
-    mc_datasets = [ROOTPhysicsDataset(name=seesaw_fakes_mc16a_dataset.name, root_files=mc_files, is_data=False)]
+    mc_datasets = [RootPhysicsDataset(name=seesaw_fakes_mc16a_dataset.name, root_files=mc_files, is_data=False)]
 
     dataloader_config = {
         "step_size": 2**17,
