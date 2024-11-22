@@ -50,7 +50,7 @@ def get_dummy_pipeline():
     return analysis_graph, analysis_collection
 
 
-def get_hdf5_pipeline(write_mode):
+def get_hdf5_pipeline(write_mode, write_mc=True, write_data=True, postfix=""):
     postprocessors_graph = PostprocessorsGraph()
     postprocessors_graph += CheckpointPostprocessor("input")
 
@@ -58,42 +58,42 @@ def get_hdf5_pipeline(write_mode):
 
     if write_mode == "dataset":
         postprocessors_graph += DatasetHDF5Writer(
-            f"tests/data/test_{write_mode}.h5",
+            f"tests/data/test_{write_mode}{postfix}.h5",
             dataset_name="test",
-            chunk_shape=10000,
+            chunk_shape=1000,
             column_names=column_names,
             name="dummyHDF5Writer",
         )
     elif write_mode == "dataset_piles":
         postprocessors_graph += DatasetHDF5PileWriter(
-            f"tests/data/test_{write_mode}.h5",
+            f"tests/data/test_{write_mode}{postfix}.h5",
             dataset_name="test",
-            n_piles=10,
+            n_piles=3,
             pile_assignment="random",
-            chunk_shape=10000,
+            chunk_shape=1000,
             column_names=column_names,
             name="dummyHDF5Writer",
         )
     elif write_mode == "ntuple":
         postprocessors_graph += NtupleHDF5Writer(
-            f"tests/data/test_{write_mode}.h5",
+            f"tests/data/test_{write_mode}{postfix}.h5",
             mc_column_names=column_names,
             data_column_names=column_names,
-            chunk_shape=10000,
-            write_mc=True,
-            write_data=True,
+            chunk_shape=1000,
+            write_mc=write_mc,
+            write_data=write_data,
             name="dummyHDF5Writer",
         )
     elif write_mode == "ntuple_piles":
         postprocessors_graph += NtupleHDF5PileWriter(
-            f"tests/data/test_{write_mode}.h5",
-            n_piles=10,
+            f"tests/data/test_{write_mode}{postfix}.h5",
+            n_piles=3,
             pile_assignment="deque",
             mc_column_names=column_names,
             data_column_names=column_names,
-            chunk_shape=10000,
-            write_mc=True,
-            write_data=True,
+            chunk_shape=1000,
+            write_mc=write_mc,
+            write_data=write_data,
             name="dummyHDF5Writer",
         )
     else:

@@ -1,295 +1,411 @@
+from __future__ import annotations
+
+import copy
 import json
 import logging
 import multiprocessing
+import os
+from collections.abc import Callable
+from itertools import product
+from typing import Any
 
 import h5py
-import numpy as np
 import torch
+from numpy.typing import ArrayLike
 from torch.utils.data import DataLoader, IterableDataset
 
+from f9columnar.processors import Processor, ProcessorsGraph
+from f9columnar.utils.helpers import get_file_size
 
-class HDF5LoaderGenerator:
-    def __init__(self, file_path, dataset_name, chunk_size, processors, shape, chunks_idx, worker_id, desc_dct=None):
-        self.file_path = file_path
-        self.dataset_name = dataset_name
-        self.chunk_size = chunk_size
+
+class HDF5LoaderIterator:
+    def __init__(
+        self,
+        name: str,
+        hdf5_iterators: list[HDF5Iterator],
+        worker_id: int,
+        processors: list[Callable[[ArrayLike, dict], tuple[ArrayLike, dict]]] | ProcessorsGraph | None,
+        hdf5_files_desc_dct: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
+        self.name = name
+        self.hdf5_iterators = hdf5_iterators
+        self.worker_id = worker_id
         self.processors = processors
+        self.hdf5_files_desc_dct = hdf5_files_desc_dct
 
+        self.current_iterator_idx = 0
+
+    def _run_processors(self, arrays: ArrayLike, reports: dict) -> tuple[ArrayLike, dict] | dict[str, Processor]:
+        if self.processors is None:
+            return arrays, reports
+        elif type(self.processors) is list:
+            for proc in self.processors:
+                arrays, reports = proc(arrays, reports)
+            return arrays, reports
+        elif type(self.processors) is ProcessorsGraph:
+            processors = self.processors.fit(arrays, reports)
+            return processors
+        else:
+            raise ValueError(f"Processors {self.processors} is not a valid type.")
+
+    def _make_report(self, reports: Any) -> dict:
+        reports = {"name": self.name, "worker_id": self.worker_id} | reports
+
+        if self.hdf5_files_desc_dct is not None:
+            file_name = os.path.basename(reports["file"])
+            reports = reports | self.hdf5_files_desc_dct[file_name]
+
+        return reports
+
+    def __iter__(self) -> HDF5LoaderIterator:
+        return self
+
+    def __next__(self) -> tuple[ArrayLike, dict] | dict[str, Processor]:
+        try:
+            current_iterator = self.hdf5_iterators[self.current_iterator_idx]
+            arrays, reports = next(current_iterator)
+
+        except StopIteration:
+            current_iterator.close()
+            self.current_iterator_idx += 1
+
+            if self.current_iterator_idx == len(self.hdf5_iterators):
+                raise StopIteration
+            else:
+                current_iterator = self.hdf5_iterators[self.current_iterator_idx]
+                arrays, reports = next(current_iterator)
+
+        reports = self._make_report(reports)
+
+        processors_return = self._run_processors(arrays, reports)
+
+        return processors_return
+
+
+class HDF5Iterator:
+    def __init__(self, file: str, chunk_size: int | None, start_entry: int, stop_entry: int) -> None:
+        self.file = file
+        self.start_entry = start_entry
+        self.stop_entry = stop_entry
+
+        if chunk_size is None:
+            self.chunk_size = self.stop_entry - self.start_entry
+        else:
+            self.chunk_size = chunk_size
+
+        self.file, self.dataset_name = self.file.split(":")
+
+        self.handle = h5py.File(self.file, "r")
+
+        self._current_start_entry = self.start_entry
+        self._current_stop_entry = self.start_entry + self.chunk_size
+
+    def close(self) -> None:
+        self.handle.close()
+
+    def _make_report(self) -> dict[str, Any]:
+        return {
+            "file": self.file,
+            "dataset_name": self.dataset_name,
+            "chunk_size": self.chunk_size,
+            "start": self._current_start_entry,
+            "stop": self._current_stop_entry,
+        }
+
+    def __iter__(self) -> HDF5Iterator:
+        return self
+
+    def __next__(self) -> tuple[ArrayLike, dict[str, Any]]:
+        if self._current_start_entry >= self.stop_entry:
+            raise StopIteration
+
+        dataset = self.handle[self.dataset_name]
+        arrays = dataset[self._current_start_entry : self._current_stop_entry]
+
+        self._current_start_entry = self._current_stop_entry
+        self._current_stop_entry = min(self._current_stop_entry + self.chunk_size, self.stop_entry)
+
+        reports = self._make_report()
+
+        return arrays, reports
+
+
+class HDF5IteratorMaker:
+    def __init__(
+        self,
+        name: str,
+        hdf5_files_metadata: dict[str, dict[str, Any]],
+        num_workers: int,
+        shape: tuple[int, int],
+        chunk_size: int | None = None,
+    ) -> None:
+        self.name = name
+        self.hdf5_files_metadata = hdf5_files_metadata
+        self.num_workers = num_workers
         self.shape = shape
-        self.chunks_idx = chunks_idx
-        self.worker_id = worker_id
+        self.chunk_size = chunk_size
 
-        if desc_dct is None:
-            self.desc_dct = {}
-        else:
-            self.desc_dct = desc_dct
+        self.total_num_entries = shape[0]
 
-        self.n_chunks = self.shape[0] // self.chunk_size + 1
-        self.current_chunk_idx = 0
+    def _log_info(self) -> None:
+        all_hdf5_files = list(self.hdf5_files_metadata.keys())
+        hdf5_files = set([f.split(":")[0] for f in all_hdf5_files])
+        hdf5_datasets = set([f.split(":")[1] for f in all_hdf5_files])
 
-    def _make_report(self):
-        report_dct = {
-            "worker_id": self.worker_id,
-            "file": self.file_path,
-            "shape": self.shape,
-            "n_chunks": self.n_chunks,
-        }
-        return report_dct | self.desc_dct
+        total_files_size = sum([get_file_size(file) for file in hdf5_files])
 
-    def _load_chunk(self):
-        if self.current_chunk_idx == self.n_chunks:
-            raise StopIteration
+        info_str = "\n" + 15 * "=" + " info " + 15 * "="
+        info_str += f"\nName: {self.name}\n"
+        info_str += f"Number of HDF5 files: {len(hdf5_files)}\n"
+        info_str += f"Number of datasets: {len(hdf5_datasets)}\n"
+        info_str += f"Total size: {total_files_size:.3f} GB\n"
+        info_str += f"Total number of entries: {self.total_num_entries}\n"
+        info_str += 36 * "="
 
-        logging.debug(f"Loading chunk {self.current_chunk_idx}/{len(self.chunks_idx) - 1} on worker {self.worker_id}!")
+        logging.info(info_str)
 
-        chunk_idx = self.chunks_idx[self.current_chunk_idx]
+    def _make_iterator(self, hdf5_file: str, entry_start: int, entry_stop: int) -> HDF5Iterator:
+        return HDF5Iterator(hdf5_file, self.chunk_size, entry_start, entry_stop)
 
-        with h5py.File(self.file_path, "r") as f:
-            chunk_arrays = f[self.dataset_name][chunk_idx]
+    def make(self) -> list[list[HDF5Iterator]]:
+        self._log_info()
 
-        self.current_chunk_idx += 1
+        # how many entries each worker will process
+        splits = [self.total_num_entries // self.num_workers] * self.num_workers
+        splits[-1] += self.total_num_entries % self.num_workers
 
-        return chunk_arrays
+        all_num_entries_dct = {file: metadata["shape"][0] for file, metadata in self.hdf5_files_metadata.items()}
+        num_entries_dct = copy.deepcopy(all_num_entries_dct)
 
-    def __iter__(self):
-        return self
+        # keep track of the start and stop entries for each root file
+        hdf5_files_start_dct: dict[str, int] = {file: 0 for file in self.hdf5_files_metadata.keys()}
 
-    def __next__(self):
-        chunk_arrays = self._load_chunk()
-        reports = [self._make_report()]
+        result: list[dict[str, list[int]]] = [{} for _ in range(len(splits))]
 
-        if self.processors is not None:
-            return self.processors.fit(chunk_arrays, reports)
-        else:
-            return chunk_arrays, reports
+        done = []
+        for i, split in enumerate(splits):
 
+            total = 0
+            for hdf5_file, num_entries in num_entries_dct.items():
+                if hdf5_file in done:
+                    continue
 
-class PiledHDF5LoaderGenerator:
-    def __init__(self, file_path, piles_lst, processors, worker_id, desc_dct=None):
-        self.file_path = file_path
-        self.piles_lst = piles_lst
-        self.processors = processors
-        self.worker_id = worker_id
+                start_entry = hdf5_files_start_dct[hdf5_file]
 
-        if desc_dct is None:
-            self.desc_dct = {}
-        else:
-            self.desc_dct = desc_dct
+                total += num_entries
 
-        self.current_pile_idx = 0
-        self.current_pile = None
+                if total <= split:
+                    result[i][hdf5_file] = [start_entry, all_num_entries_dct[hdf5_file]]
+                    done.append(hdf5_file)
 
-    def _make_report(self):
-        report_dct = {
-            "worker_id": self.worker_id,
-            "file": self.file_path,
-            "current_pile": self.current_pile,
-            "current_pile_idx": self.current_pile_idx,
-        }
-        return report_dct | self.desc_dct
+                    if total == split:
+                        break
+                    else:
+                        continue
 
-    def _load_pile(self):
-        if self.current_pile_idx == len(self.piles_lst):
-            raise StopIteration
+                if total > split:
+                    delta = num_entries - (total - split)
+                    result[i][hdf5_file] = [start_entry, start_entry + delta]
+                    hdf5_files_start_dct[hdf5_file] += delta
+                    num_entries_dct[hdf5_file] -= delta
+                    break
 
-        logging.debug(f"Loading pile {self.current_pile_idx}/{len(self.piles_lst) - 1} on worker {self.worker_id}!")
+        worker_hdf5_iterators: list[list] = [[] for _ in range(self.num_workers)]
+        check_total = 0
 
-        pile = self.piles_lst[self.current_pile_idx]
+        for i, result_dct in enumerate(result):
+            for hdf5_file, start_end in result_dct.items():
+                entry_start, entry_end = start_end
+                check_total += entry_end - entry_start
 
-        with h5py.File(self.file_path, "r") as f:
-            pile_arrays = f[pile][:]
+                iterator = self._make_iterator(hdf5_file, entry_start, entry_end)
+                worker_hdf5_iterators[i].append(iterator)
 
-        self.current_pile = pile
-        self.current_pile_idx += 1
+        if check_total != self.total_num_entries:
+            raise ValueError("Total number of entries does not match.")
 
-        return pile_arrays
-
-    def __iter__(self):
-        return self
-
-    def __next__(self):
-        pile_arrays = self._load_pile()
-        reports = [self._make_report()]
-
-        if self.processors is not None:
-            return self.processors.fit(pile_arrays, reports)
-        else:
-            return pile_arrays, reports
+        return worker_hdf5_iterators
 
 
 class HDF5IterableDataset(IterableDataset):
     def __init__(
         self,
-        file_path,
-        dataset_name,
-        num_workers,
-        chunk_size=None,
-        use_piles=False,
-        processors=None,
-        desc_dct=None,
-    ):
-        """Create an iterable dataset from an hdf5 file. The data is split into chunks of size `chunk_size`.
-
-        Parameters
-        ----------
-        file_path : str
-            Path to the hdf5 file.
-        dataset_name : str
-            Name of the dataset in the hdf5 file.
-        num_workers : int
-            Number of workers to use.
-        chunk_size : int
-            Size of the data chunks.
-        use_piles : bool, optional
-            Flag to use piles, by default False.
-        processors : ProcessorsGraph
-            Processors graph to apply to the data.
-        desc_dct : dict
-            Description dictionary for additional information.
-        """
+        name: str,
+        files: list[str],
+        dataset_names: list[str],
+        num_workers: int,
+        chunk_size: int | None = None,
+        use_piles: bool = False,
+        processors: list[Callable[[ArrayLike, dict], tuple[ArrayLike, dict]]] | ProcessorsGraph | None = None,
+        hdf5_files_desc_dct: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
         super().__init__()
-        self.file_path = file_path
-        self.dataset_name = dataset_name
-        self.chunk_size = chunk_size
+        self.name = name
+        self.files = files
+        self.dataset_names = dataset_names
         self.num_workers = num_workers
+        self.chunk_size = chunk_size
         self.use_piles = use_piles
-        self.desc_dct = desc_dct
+        self.hdf5_files_desc_dct = hdf5_files_desc_dct
 
         if self.use_piles is False and self.chunk_size is None:
-            raise ValueError("chunk_size must be provided if use_piles is False!")
+            raise ValueError("Chunk size must be provided if not using piles!")
 
         self.processors = processors
-        if self.processors is not None:
+        if isinstance(self.processors, ProcessorsGraph):
             self.processors.copy_processors = True
 
-        if self.use_piles:
-            self.piles_lst = self._get_metadata(self.file_path)["piles"][dataset_name]
-            self.piles_shapes = self._get_shape()
-            self.shape = (sum([s[0] for s in self.piles_shapes]), self.piles_shapes[0][1])
-        else:
-            self.shape = self._get_shape()
-            self.chunks_idx = self._setup_chunks()
+        self.metadata: dict[str, dict[str, Any]] = {}
 
-    def _get_metadata(self, file_path):
+        if self.use_piles:
+            self._setup_piles()
+        else:
+            self._setup()
+
+        self.shape = self._get_total_shape()
+
+        self.worker_hdf5_iterators = self._get_iterators()
+
+    def _setup(self):
+        for file, dataset_name in product(self.files, self.dataset_names):
+            if dataset_name not in self._get_keys(file):
+                logging.warning(f"Dataset {dataset_name} not found in {file}. Skipping!")
+                continue
+
+            metadata_key = f"{file}:{dataset_name}"
+
+            self.metadata[metadata_key] = {"shape": None}
+
+            shape = self._get_shape(file, dataset_name)
+            self.metadata[metadata_key]["shape"] = shape
+
+    def _setup_piles(self):
+        piles_metadata = {}
+
+        for file, dataset_name in product(self.files, self.dataset_names):
+            if dataset_name not in self._get_keys(file):
+                logging.warning(f"Dataset {dataset_name} not found in {file}. Skipping!")
+                continue
+
+            piles_metadata[file] = {"piles_lst": None, "piles_shapes": None}
+
+            piles_lst = self._get_piles_metadata(file)["piles"][dataset_name]
+            piles_metadata[file]["piles_lst"] = piles_lst
+
+            piles_shapes = self._get_piles_shape(file, piles_lst)
+            piles_metadata[file]["piles_shapes"] = piles_shapes
+
+        for file, metadata in piles_metadata.items():
+            for pile, shape in zip(metadata["piles_lst"], metadata["piles_shapes"]):
+                metadata_key = f"{file}:{pile}"
+                self.metadata[metadata_key] = {"shape": shape}
+
+    @staticmethod
+    def _get_keys(file_path: str) -> list[str]:
+        with h5py.File(file_path, "r") as f:
+            keys = list(f.keys())
+
+        return keys
+
+    @staticmethod
+    def _get_piles_metadata(file_path: str) -> dict[str, Any]:
         with h5py.File(file_path, "r") as f:
             metadata = json.loads(f["metadata"][()])
+
         return metadata
 
-    def _get_shape(self):
-        with h5py.File(self.file_path, "r") as f:
-            if self.use_piles:
-                shape = [f[pile].shape for pile in self.piles_lst]
-            else:
-                shape = f[self.dataset_name].shape
+    @staticmethod
+    def _get_shape(file_path: str, dataset_name: str) -> tuple[int, int]:
+        with h5py.File(file_path, "r") as f:
+            shape = f[dataset_name].shape
 
         return shape
 
-    def _setup_chunks(self):
-        """Split the data in hdf5 into chunks of size `chunk_size`.
+    @staticmethod
+    def _get_piles_shape(file_path: str, piles_lst: str) -> list[tuple[int, int]]:
+        with h5py.File(file_path, "r") as f:
+            shape = [f[pile].shape for pile in piles_lst]
 
-        Returns
-        -------
-        list of arrays
-            Indices of the data chunks.
-        """
-        n_chunks = self.shape[0] // self.chunk_size + 1
+        return shape
 
-        idx = np.arange(0, self.shape[0], 1)
-        chunks_idx = np.array_split(idx, n_chunks)
+    def _get_total_shape(self) -> tuple[int, int]:
+        shapes_0, shapes_1 = [], []
 
-        return chunks_idx
+        for shape in self.metadata.values():
+            shapes_0.append(shape["shape"][0])
+            shapes_1.append(shape["shape"][1])
 
-    def _iter_default(self):
-        worker_info = torch.utils.data.get_worker_info()
+        if len(set(shapes_1)) > 1:
+            raise ValueError("All datasets must have the same number of columns")
 
-        if worker_info is None:
-            worker_id = 0
-        else:
-            worker_id = worker_info.id
+        return sum(shapes_0), shapes_1[0]
 
-        if len(self.chunks_idx) < self.num_workers:
-            raise ValueError(f"Number of chunks ({len(self.chunks_idx)}) must be < num_workers ({self.num_workers})!")
-
-        worker_split_chunks_idx, worker_shape_splits = [], []
-
-        for i in range(self.num_workers):
-            worker_split_chunks_idx.append(self.chunks_idx[i :: self.num_workers])
-            worker_shape_splits.append((sum([s.shape[0] for s in worker_split_chunks_idx[i]]), self.shape[1]))
-
-        return HDF5LoaderGenerator(
-            self.file_path,
-            self.dataset_name,
-            self.chunk_size,
-            self.processors,
-            shape=worker_shape_splits[worker_id],
-            chunks_idx=worker_split_chunks_idx[worker_id],
-            worker_id=worker_id,
-            desc_dct=self.desc_dct,
-        )
-
-    def _iter_piles(self):
-        worker_info = torch.utils.data.get_worker_info()
-
-        if worker_info is None:
-            worker_id = 0
-        else:
-            worker_id = worker_info.id
-
-        if len(self.piles_lst) < self.num_workers:
-            raise ValueError(f"Number of piles ({len(self.piles_lst)}) must be < num_workers ({self.num_workers})!")
-
-        worker_piles_split = []
-
-        for i in range(self.num_workers):
-            worker_piles_split.append(self.piles_lst[i :: self.num_workers])
-
-        return PiledHDF5LoaderGenerator(
-            self.file_path,
-            piles_lst=worker_piles_split[worker_id],
-            processors=self.processors,
-            worker_id=worker_id,
-            desc_dct=self.desc_dct,
-        )
+    def _get_iterators(self) -> list[list[HDF5Iterator]]:
+        return HDF5IteratorMaker(self.name, self.metadata, self.num_workers, self.shape, self.chunk_size).make()
 
     def __iter__(self):
-        if self.use_piles:
-            return self._iter_piles()
+        worker_info = torch.utils.data.get_worker_info()
+
+        if worker_info is None:
+            worker_id = 0
         else:
-            return self._iter_default()
+            worker_id = worker_info.id
+
+        hdf5_iterators = self.worker_hdf5_iterators[worker_id]
+
+        return HDF5LoaderIterator(
+            self.name,
+            hdf5_iterators,
+            worker_id,
+            self.processors,
+            self.hdf5_files_desc_dct,
+        )
 
 
 def get_hdf5_dataloader(
-    file_path,
-    dataset_name,
-    chunk_size=None,  # this is effectively the batch size
-    use_piles=False,
-    desc_dct=None,
-    processors=None,
-    num_workers=0,
-    prefetch_factor=None,
-    **kwargs,
-):
-    """Create a dataloader for a single hdf5 file."""
+    name: str,
+    files: str | list[str],
+    dataset_names: str | list[str],
+    num_workers: int,
+    chunk_size: int | None = None,
+    use_piles: bool = False,
+    hdf5_files_desc_dct: dict[str, dict[str, Any]] | None = None,
+    processors: list[Callable[[ArrayLike, dict], tuple[ArrayLike, dict]]] | ProcessorsGraph | None = None,
+    dataloader_kwargs: dict[str, Any] | None = None,
+) -> tuple[DataLoader, int]:
     if num_workers == -1:
         num_workers = multiprocessing.cpu_count()
 
+    if type(files) is str:
+        files = [files]
+    elif type(files) is not list:
+        raise ValueError("files must be a string or a list of strings!")
+
+    if type(dataset_names) is str:
+        dataset_names = [dataset_names]
+    elif type(dataset_names) is not list:
+        raise ValueError("dataset_names must be a string or a list of strings!")
+
+    if dataloader_kwargs is None:
+        dataloader_kwargs = {}
+
     hdf5_dataset = HDF5IterableDataset(
-        file_path,
-        dataset_name=dataset_name,
-        num_workers=num_workers,
+        name,
+        files,
+        dataset_names,
+        num_workers,
         chunk_size=chunk_size,
         use_piles=use_piles,
         processors=processors,
-        desc_dct=desc_dct,
+        hdf5_files_desc_dct=hdf5_files_desc_dct,
     )
 
     hdf5_dataloader = DataLoader(
         hdf5_dataset,
         batch_size=None,
         num_workers=num_workers,
-        prefetch_factor=prefetch_factor,
         collate_fn=lambda batch: batch,
-        **kwargs,
+        **dataloader_kwargs,
     )
 
     return hdf5_dataloader, hdf5_dataset.shape[0]
