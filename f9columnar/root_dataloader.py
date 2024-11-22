@@ -262,7 +262,7 @@ class RootLoaderIterator:
         uproot_iterators: list[UprootIterator],
         worker_id: int,
         processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
-        root_files_desc_dct: dict | None = None,
+        root_files_desc_dct: dict[str, Any] | None = None,
     ) -> None:
         self.name = name
         self.uproot_iterators = uproot_iterators
@@ -341,7 +341,7 @@ class RootIterableDataset(IterableDataset):
         name: str,
         worker_uproot_iterators: list[list[UprootIterator]],
         processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
-        root_files_desc_dct: dict | None = None,
+        root_files_desc_dct: dict[str, Any] | None = None,
     ) -> None:
         self.name = name
         self.worker_uproot_iterators = worker_uproot_iterators
@@ -375,7 +375,7 @@ def get_root_dataloader(
     num_workers: int,
     processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
     filter_name: Callable[[str], bool] | None = None,
-    root_files_desc_dct: dict | None = None,
+    root_files_desc_dct: dict[str, Any] | None = None,
     uproot_kwargs: dict[str, Any] | None = None,
     dataloader_kwargs: dict[str, Any] | None = None,
 ) -> tuple[DataLoader, int]:
