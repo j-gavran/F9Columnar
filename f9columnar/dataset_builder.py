@@ -47,7 +47,7 @@ class PhysicsDataset(ABC):
         pass
 
 
-class ROOTPhysicsDataset(PhysicsDataset):
+class RootPhysicsDataset(PhysicsDataset):
     def __init__(self, name: str, root_files: list[str] | str, is_data: bool) -> None:
         super().__init__(name, is_data=is_data)
 
@@ -58,15 +58,15 @@ class ROOTPhysicsDataset(PhysicsDataset):
         else:
             raise TypeError("root_files should be a list of strings or a string!")
 
-    def __add__(self, other: str | list[str] | ROOTPhysicsDataset) -> ROOTPhysicsDataset:
+    def __add__(self, other: str | list[str] | RootPhysicsDataset) -> RootPhysicsDataset:
         if type(other) is str:
             other = [other]
-        elif type(other) is ROOTPhysicsDataset:
+        elif type(other) is RootPhysicsDataset:
             other = other.root_files
         elif type(other) is list:
             pass
         else:
-            raise TypeError("Other should be a ROOTPhysicsDataset, file name or a list of file names!")
+            raise TypeError("Other should be a RootPhysicsDataset, file name or a list of file names!")
 
         self.root_files += other
 
@@ -86,7 +86,7 @@ class ROOTPhysicsDataset(PhysicsDataset):
 
         return file_desc_dct
 
-    def setup_dataloader(self, **kwargs: Any) -> ROOTPhysicsDataset:
+    def setup_dataloader(self, **kwargs: Any) -> RootPhysicsDataset:
         if "processors" in kwargs:
             raise ValueError("Processors should not be passed in setup_dataloader!")
 
@@ -100,7 +100,7 @@ class ROOTPhysicsDataset(PhysicsDataset):
 
         return self
 
-    def init_dataloader(self, processors: ProcessorsGraph | None = None) -> ROOTPhysicsDataset:
+    def init_dataloader(self, processors: ProcessorsGraph | None = None) -> RootPhysicsDataset:
         self.dataloader, self.num_entries = get_root_dataloader(
             self.name,
             self.root_files,
@@ -117,24 +117,43 @@ class ROOTPhysicsDataset(PhysicsDataset):
 
 
 class HDF5PhysicsDataset(PhysicsDataset):
-    def __init__(self, name: str, file_path: str, is_data: bool) -> None:
+    def __init__(
+        self,
+        name: str,
+        hdf5_files: str | list[str],
+        is_data: bool,
+        dataset_names: str | list[str] | None,
+    ) -> None:
         super().__init__(name, is_data=is_data)
-        self.file_path = file_path
+        self.hdf5_files = hdf5_files
 
-        self.dataset_name = "data" if is_data else "mc"
+        self.dataset_names: str | list[str]
+
+        if dataset_names is None:
+            self.dataset_names = "data" if is_data else "mc"
+        else:
+            self.dataset_names = dataset_names
 
     def _setup_file_desc_dct(self) -> dict[str, Any]:
-        pop_attrs = ["dataloader", "num_entries", "hdf_file_desc_dct"]
+        pop_attrs = ["hdf5_files", "dataloader", "num_entries", "file_desc_dct"]
+        file_desc_dct = {}
 
-        dct = copy.deepcopy(self.__dict__)
-        for attr in pop_attrs:
-            dct.pop(attr, None)
+        for hdf5_file in self.hdf5_files:
+            dct = copy.deepcopy(self.__dict__)
 
-        return dct
+            for attr in pop_attrs:
+                dct.pop(attr, None)
+
+            file_desc_dct[os.path.basename(hdf5_file)] = dct
+
+        return file_desc_dct
 
     def setup_dataloader(self, **kwargs: Any) -> HDF5PhysicsDataset:
         if "processors" in kwargs:
             raise ValueError("Processors should not be passed in setup_dataloader!")
+
+        if "dataset_names" in kwargs:
+            raise ValueError("Dataset names should not be passed in setup_dataloader!")
 
         self.dataloader_config = kwargs
 
@@ -144,10 +163,11 @@ class HDF5PhysicsDataset(PhysicsDataset):
 
     def init_dataloader(self, processors: ProcessorsGraph | None = None) -> HDF5PhysicsDataset:
         self.dataloader, self.num_entries = get_hdf5_dataloader(
-            self.file_path,
-            self.dataset_name,
-            desc_dct=self.file_desc_dct,
+            self.name,
+            files=self.hdf5_files,
+            dataset_names=self.dataset_names,
             processors=processors,
+            hdf5_files_desc_dct=self.file_desc_dct,
             **self.dataloader_config,
         )
         return self
