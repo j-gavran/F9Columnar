@@ -116,7 +116,7 @@ class RootPhysicsDataset(PhysicsDataset):
         return self
 
 
-class HDF5PhysicsDataset(PhysicsDataset):
+class Hdf5PhysicsDataset(PhysicsDataset):
     def __init__(
         self,
         name: str,
@@ -148,7 +148,7 @@ class HDF5PhysicsDataset(PhysicsDataset):
 
         return file_desc_dct
 
-    def setup_dataloader(self, **kwargs: Any) -> HDF5PhysicsDataset:
+    def setup_dataloader(self, **kwargs: Any) -> Hdf5PhysicsDataset:
         if "processors" in kwargs:
             raise ValueError("Processors should not be passed in setup_dataloader!")
 
@@ -161,7 +161,7 @@ class HDF5PhysicsDataset(PhysicsDataset):
 
         return self
 
-    def init_dataloader(self, processors: ProcessorsGraph | None = None) -> HDF5PhysicsDataset:
+    def init_dataloader(self, processors: ProcessorsGraph | None = None) -> Hdf5PhysicsDataset:
         self.dataloader, self.num_entries = get_hdf5_dataloader(
             self.name,
             files=self.hdf5_files,

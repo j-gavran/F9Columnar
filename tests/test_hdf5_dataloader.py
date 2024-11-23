@@ -3,7 +3,7 @@ import os
 import numpy as np
 import pytest
 
-from f9columnar.dataset_builder import HDF5PhysicsDataset, RootPhysicsDataset
+from f9columnar.dataset_builder import Hdf5PhysicsDataset, RootPhysicsDataset
 from f9columnar.hdf5_dataloader import get_hdf5_dataloader
 from f9columnar.processors import CheckpointProcessor, Processor, ProcessorsGraph
 from f9columnar.run import ColumnarEventLoop
@@ -169,7 +169,7 @@ def test_hdf5_dataloader_pipeline(write_mode, split_files, seesaw_fakes_mc16a_da
     if write_mode in ["dataset", "dataset_piles"]:
         data_only, mc_only = True, False
         data_datasets = [
-            HDF5PhysicsDataset(
+            Hdf5PhysicsDataset(
                 name="test",
                 hdf5_files=files,
                 dataset_names=dataset_names,
@@ -185,7 +185,7 @@ def test_hdf5_dataloader_pipeline(write_mode, split_files, seesaw_fakes_mc16a_da
 
         if split_files:
             data_datasets = [
-                HDF5PhysicsDataset(
+                Hdf5PhysicsDataset(
                     name="test",
                     hdf5_files=files[:2],
                     dataset_names="data",
@@ -193,7 +193,7 @@ def test_hdf5_dataloader_pipeline(write_mode, split_files, seesaw_fakes_mc16a_da
                 )
             ]
             mc_datasets = [
-                HDF5PhysicsDataset(
+                Hdf5PhysicsDataset(
                     name="test",
                     hdf5_files=files[2:],
                     dataset_names="mc",
@@ -202,7 +202,7 @@ def test_hdf5_dataloader_pipeline(write_mode, split_files, seesaw_fakes_mc16a_da
             ]
         else:
             data_datasets = [
-                HDF5PhysicsDataset(
+                Hdf5PhysicsDataset(
                     name="test",
                     hdf5_files=files,
                     dataset_names="data",
@@ -210,7 +210,7 @@ def test_hdf5_dataloader_pipeline(write_mode, split_files, seesaw_fakes_mc16a_da
                 )
             ]
             mc_datasets = [
-                HDF5PhysicsDataset(
+                Hdf5PhysicsDataset(
                     name="test",
                     hdf5_files=files,
                     dataset_names="mc",
