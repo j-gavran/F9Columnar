@@ -1,6 +1,8 @@
+from __future__ import annotations
+
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from typing import Dict, List
+from typing import Any
 
 import awkward as ak
 import numpy as np
@@ -12,26 +14,38 @@ from f9columnar.utils.ak_helpers import check_list_type, check_numpy_type
 @dataclass
 class BaseArrays:
     array: ak.Array
-    fields: List[str] = dataclass_field(default_factory=list)
+    fields: list[str] = dataclass_field(default_factory=list)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         self.fields = self.array.fields
 
     @property
-    def shape(self):
+    def shape(self) -> tuple[int, int]:
         return (len(self.array), len(self.fields))
 
-    def mask(self, mask, inplace=True):
+    def mask(self, mask: ak.Array | np.ndarray, inplace: bool = True) -> ak.Array | BaseArrays:
         if inplace:
             self.array = self.array[mask]
             return self
         else:
             return self.array[mask]
 
-    def _check_type(self, array):
+    def _check_type(self, value: Any) -> bool:
         raise NotImplementedError
 
-    def __setitem__(self, field, new_array):
+    def __getitem__(self, value: str | int | slice | ak.Array | np.ndarray) -> ak.Array:
+        if type(value) is str:
+            return self.array[value]
+        elif type(value) is int:
+            return self.array[value]
+        elif type(value) is slice:
+            return self.array[value]
+        elif type(value) is ak.Array or type(value) is np.ndarray:
+            return self.mask(value)
+        else:
+            raise ValueError("Value must be a field name or an array mask!")
+
+    def __setitem__(self, field: str, new_array: ak.Array | np.ndarray) -> BaseArrays:
         if not self._check_type(new_array):
             raise ValueError(f"Field {field} is not of the correct type!")
 
@@ -40,59 +54,56 @@ class BaseArrays:
 
         return self
 
-    def __getitem__(self, value):
-        if type(value) is str:
-            return self.array[value]
-        elif type(value) is int:
-            return self.array[value]
-        elif type(value) is ak.Array or type(value) is np.ndarray:
-            return self.mask(value)
-        elif type(value) is slice:
-            return self.array[value]
-        else:
-            raise ValueError("Value must be a field name or an array mask!")
-
-    def __len__(self):
-        return len(self.array)
-
-    def __delitem__(self, field):
+    def __delitem__(self, field: str) -> BaseArrays:
         self.array = ak.without_field(self.array, field)
         self.fields.remove(field)
         return self
 
+    def __len__(self) -> int:
+        return len(self.array)
+
 
 @dataclass
 class FlatArrays(BaseArrays):
-    def _check_type(self, array):
+    def _check_type(self, array: ak.Array | np.ndarray | Any) -> bool:
         return check_numpy_type(array)
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.__class__.__name__}(shape={self.shape})"
 
 
 @dataclass
 class JaggedArrays(BaseArrays):
-    def _check_type(self, array):
+    def _check_type(self, array: ak.Array | Any) -> bool:
         return check_list_type(array)
 
-    def _get_non_empty_mask(self):
-        return ak.num(self.array[self.fields[0]]) > 0
+    def _get_non_empty_mask(self, all_fields=True) -> ak.Array:
+        if not all_fields:
+            return ak.num(self.array[self.fields[0]]) > 0
 
-    def remove_empty(self):
-        mask = self._get_non_empty_mask()
+        for i, field in enumerate(self.fields):
+            mask = ak.num(self.array[field]) > 0
+            if i == 0:
+                non_empty_mask = mask
+            else:
+                non_empty_mask = non_empty_mask & mask
+
+        return non_empty_mask
+
+    def remove_empty(self, all_fields: bool = True) -> JaggedArrays:
+        mask = self._get_non_empty_mask(all_fields)
         self.mask(mask, inplace=True)
         return self
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.__class__.__name__}(shape={self.shape})"
 
 
 @dataclass
 class Arrays:
     """This class is used to store flat and jagged arrays separately. It is used to store awkward arrays in a more
-    structured way. It is initialized in the `ArrayProcessor` to separate flat and jagged fields. The funconality is
-    similar to `ak.Array` but with seperate handling of flat and jagged arrays. It is intended to make it easier to
-    work with ntuples that contain both flat (e.g. MC weights) and jagged fields (e.g. pt).
+    structured way. The funconality is similar to `ak.Array` but with seperate handling of flat and jagged arrays. It
+    is intended to make it easier to work with ntuples that contain both flat and jagged fields.
 
     Parameters
     ----------
@@ -140,14 +151,14 @@ class Arrays:
     flat_arrays: FlatArrays | None = None
     jagged_arrays: JaggedArrays | None = None
 
-    flat_fields: List[str] = dataclass_field(default_factory=list)
-    jagged_fields: List[str] = dataclass_field(default_factory=list)
-    fields: List[str] = dataclass_field(default_factory=list)
+    flat_fields: list[str] = dataclass_field(default_factory=list)
+    jagged_fields: list[str] = dataclass_field(default_factory=list)
+    fields: list[str] = dataclass_field(default_factory=list)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         self.update_fields()
 
-    def update_fields(self):
+    def update_fields(self) -> Arrays:
         self.fields = []
 
         if self.flat_arrays is not None:
@@ -161,70 +172,117 @@ class Arrays:
         return self
 
     @property
-    def shape(self):
+    def shape(self) -> tuple[int, int, int]:
         return (len(self), len(self.flat_fields), len(self.jagged_fields))
 
-    def mask_flat(self, mask, inplace=True):
-        if inplace:
-            if self.flat_arrays is not None:
-                self.flat_arrays.mask(mask, inplace=True)
-
-            if self.jagged_arrays is not None:
-                self.jagged_arrays.mask(mask, inplace=True)
-
-            return self
-        else:
-            flat_masked, jagged_masked = None, None
-
-            if self.flat_arrays is not None:
-                flat_masked = self.flat_arrays.mask(mask, inplace=False)
-
-            if self.jagged_arrays is not None:
-                jagged_masked = self.jagged_arrays.mask(mask, inplace=False)
-
-            return flat_masked, jagged_masked
-
-    def mask_jagged(self, mask, inplace=True):
-        if inplace:
-            if self.jagged_arrays is not None:
-                self.jagged_arrays.mask(mask, inplace=True)
-
-            return self
-        else:
-            jagged_masked = None
-
-            if self.jagged_arrays is not None:
-                jagged_masked = self.jagged_arrays.mask(mask, inplace=False)
-
-            return jagged_masked
-
-    def remove_empty(self, inplace=True, return_mask=False):
+    def remove_empty(
+        self, inplace: bool = True, return_mask: bool = False, all_fields: bool = True
+    ) -> Arrays | ak.Array | tuple[ak.Array | None, ak.Array] | None:
         if self.jagged_arrays is None:
             if return_mask:
                 return None
             else:
                 return self
 
-        non_empty_mask = self.jagged_arrays._get_non_empty_mask()
+        non_empty_mask = self.jagged_arrays._get_non_empty_mask(all_fields)
 
         if return_mask:
             return non_empty_mask
         else:
-            return self.mask_flat(non_empty_mask, inplace=inplace)
+            if inplace:
+                return self.mask_flat_inplace(non_empty_mask)
+            else:
+                return self.mask_flat(non_empty_mask)
 
-    def __setitem__(self, field, new_array):
+    def mask_flat(self, mask: ak.Array | np.ndarray) -> tuple[ak.Array | None, ak.Array | None]:
+        if self.flat_arrays is not None:
+            flat_masked = self.flat_arrays.mask(mask, inplace=False)
+        else:
+            flat_masked = None
+
+        if self.jagged_arrays is not None:
+            jagged_masked = self.jagged_arrays.mask(mask, inplace=False)
+        else:
+            jagged_masked = None
+
+        return flat_masked, jagged_masked
+
+    def mask_flat_inplace(self, mask: ak.Array | np.ndarray) -> Arrays:
+        if self.flat_arrays is not None:
+            self.flat_arrays.mask(mask, inplace=True)
+
+        if self.jagged_arrays is not None:
+            self.jagged_arrays.mask(mask, inplace=True)
+
+        return self
+
+    def mask_jagged(self, mask: ak.Array | np.ndarray) -> ak.Array | None:
+        if self.jagged_arrays is not None:
+            jagged_masked = self.jagged_arrays.mask(mask, inplace=False)
+        else:
+            jagged_masked = None
+
+        return jagged_masked
+
+    def mask_jagged_inplace(self, mask: ak.Array | np.ndarray) -> Arrays:
+        if self.jagged_arrays is not None:
+            self.jagged_arrays.mask(mask, inplace=True)
+
+        return self
+
+    def _get_by_field(self, field: str) -> ak.Array | None:
+        if self.flat_arrays is not None and field in self.flat_fields:
+            return self.flat_arrays[field]
+        elif self.jagged_arrays is not None and field in self.jagged_fields:
+            return self.jagged_arrays[field]
+        else:
+            raise KeyError(f"Field {field} not found in flat or jagged fields!")
+
+    def _get_new_sliced_arrays(self, slice_idx: int | slice) -> Arrays:
+        flat_slice, jagged_slice = None, None
+
+        if self.flat_arrays is not None:
+            flat_slice = self.flat_arrays[slice_idx]
+
+        if self.jagged_arrays is not None:
+            jagged_slice = self.jagged_arrays[slice_idx]
+
+        return self.__class__(flat_arrays=flat_slice, jagged_arrays=jagged_slice)
+
+    def _get_new_masked_arrays(self, mask: ak.Array | np.ndarray) -> Arrays:
+        if self.flat_arrays is None and self.jagged_arrays is None:
+            return self
+
+        if check_numpy_type(mask):
+            flat_masked, jagged_masked = self.mask_flat(mask)
+        elif self.jagged_arrays is not None and check_list_type(mask):
+            flat_masked, jagged_masked = self.flat_arrays, self.mask_jagged(mask)
+        else:
+            raise ValueError("Invalid mask type!")
+
+        return self.__class__(flat_arrays=flat_masked, jagged_arrays=jagged_masked)
+
+    def __getitem__(self, value: str | int | slice | ak.Array | np.ndarray) -> ak.Array | Arrays:
+        if type(value) is str:
+            return self._get_by_field(value)
+        elif type(value) is int or type(value) is slice:
+            return self._get_new_sliced_arrays(value)
+        elif type(value) is ak.Array or type(value) is np.ndarray:
+            return self._get_new_masked_arrays(value)
+        else:
+            raise ValueError("Value must be a field name, int, array mask or slice!")
+
+    def __setitem__(self, field: str, new_array: ak.Array | np.ndarray) -> Arrays:
         if check_numpy_type(new_array):
             if self.flat_arrays is None:
                 self.flat_arrays = FlatArrays(ak.Array({field: new_array}))
             else:
                 self.flat_arrays[field] = new_array
-
         elif check_list_type(new_array):
             if self.jagged_arrays is None:
                 self.jagged_arrays = JaggedArrays(ak.Array({field: new_array}))
             else:
                 self.jagged_arrays[field] = new_array
-
         else:
             raise ValueError("Array is not of the correct type!")
 
@@ -232,70 +290,41 @@ class Arrays:
 
         return self
 
-    def _get_by_field(self, field):
-        if field in self.flat_fields:
-            return self.flat_arrays[field]
-        elif field in self.jagged_fields:
-            return self.jagged_arrays[field]
-        else:
-            raise KeyError(f"Field {field} not found in flat or jagged fields!")
-
-    def _get_by_slice(self, slice_idx):
-        return self.flat_arrays[slice_idx], self.jagged_arrays[slice_idx]
-
-    def _get_by_mask(self, mask):
-        if check_numpy_type(mask):
-            self.mask_flat(mask, inplace=True)
-        elif check_list_type(mask):
-            self.mask_jagged(mask, inplace=True)
-        else:
-            raise ValueError("Mask is not of the correct type!")
-
-        return self
-
-    def __getitem__(self, value):
-        if type(value) is str:
-            return self._get_by_field(value)
-        elif type(value) is int:
-            return self._get_by_slice(value)
-        elif type(value) is ak.Array or type(value) is np.ndarray:
-            return self._get_by_mask(value)
-        elif type(value) is slice:
-            return self._get_by_slice(value)
-        else:
-            raise ValueError("Value must be a field name, int, array mask or slice!")
-
-    def __len__(self):
-        if self.flat_arrays is None and self.jagged_arrays is not None:
-            return len(self.jagged_arrays)
-        elif self.flat_arrays is not None and self.jagged_arrays is None:
-            return len(self.flat_arrays)
-        elif self.flat_arrays is None and self.jagged_arrays is None:
-            return np.nan
-        else:
-            len_flat, len_jagged = len(self.flat_arrays), len(self.jagged_arrays)
-            assert len_flat == len_jagged, "Flat and jagged arrays have different lengths!"
-            return len_flat
-
-    def __delitem__(self, field):
-        if field in self.flat_fields:
+    def __delitem__(self, field: str) -> Arrays:
+        if self.flat_arrays is not None and field in self.flat_fields:
             del self.flat_arrays[field]
-        elif field in self.jagged_fields:
+
+            if len(self.flat_arrays.fields) == 0:
+                self.flat_arrays = None
+
+        elif self.jagged_arrays is not None and field in self.jagged_fields:
             del self.jagged_arrays[field]
+
+            if len(self.jagged_arrays.fields) == 0:
+                self.jagged_arrays = None
+
         else:
             raise KeyError(f"Field {field} not found in flat or jagged fields!")
 
         self.fields.remove(field)
 
-        if self.flat_arrays is not None and len(self.flat_arrays.fields) == 0:
-            self.flat_arrays = None
-
-        if self.jagged_arrays is not None and len(self.jagged_arrays.fields) == 0:
-            self.jagged_arrays = None
-
         return self
 
-    def __str__(self):
+    def __len__(self) -> int:
+        if self.flat_arrays is None and self.jagged_arrays is not None:
+            return len(self.jagged_arrays)
+        elif self.flat_arrays is not None and self.jagged_arrays is None:
+            return len(self.flat_arrays)
+        elif self.flat_arrays is not None and self.jagged_arrays is not None:
+            len_flat, len_jagged = len(self.flat_arrays), len(self.jagged_arrays)
+            if len_flat != len_jagged:
+                raise RuntimeError("Flat and jagged arrays have different lengths!")
+            else:
+                return len_flat
+        else:
+            return -1
+
+    def __str__(self) -> str:
         return f"{self.__class__.__name__}(shape={self.shape})"
 
 
@@ -330,11 +359,11 @@ class GroupArrays:
 
     group_arrays: dict
 
-    group_field_map: Dict[str, List[str]] = dataclass_field(default_factory=dict)
-    field_group_map: Dict[str, str] = dataclass_field(default_factory=dict)
+    group_field_map: dict[str, list[str]] = dataclass_field(default_factory=dict)
+    field_group_map: dict[str, str] = dataclass_field(default_factory=dict)
 
-    groups: List[str] = dataclass_field(default_factory=list)
-    fields: List[str] = dataclass_field(default_factory=list)
+    groups: list[str] = dataclass_field(default_factory=list)
+    fields: list[str] = dataclass_field(default_factory=list)
 
     def __post_init__(self):
         self.update_fields()
@@ -470,7 +499,7 @@ class GroupArrays:
 
 class ArraysHandler:
     @staticmethod
-    def _get_fields(arrays):
+    def _get_fields(arrays: ak.Array) -> tuple[list[str], list[str], list[str]]:
         arrays_contents = arrays.type.content.contents
         arrays_fields = arrays.type.content.fields
 
@@ -486,7 +515,7 @@ class ArraysHandler:
 
         return flat_fields, jagged_fields, other_fields
 
-    def make_arrays(self, arrays):
+    def make_arrays(self, arrays: ak.Array) -> Arrays:
         flat_fields, jagged_fields, _ = self._get_fields(arrays)
 
         flat_arrays, jagged_arrays = None, None
@@ -503,7 +532,7 @@ class ArraysHandler:
 
         return arrays
 
-    def make_array_groups(self, arrays, groups):
+    def make_array_groups(self, arrays: ak.Array, groups: list[str]) -> GroupArrays:
         fields = arrays.fields
 
         group_arrays_dct, all_group_fields = {}, []
@@ -526,8 +555,8 @@ class ArraysHandler:
         return arrays
 
 
-class ArrayProcessor(Processor):
-    def __init__(self, groups=None):
+class ArraysProcessor(Processor):
+    def __init__(self, groups: list[str] | None = None) -> None:
         """Processor to separate flat and jagged fields into two arrays from an awkward array.
 
         Parameters
@@ -546,13 +575,11 @@ class ArrayProcessor(Processor):
         Returned arrays are dictionary containing the `Arrays` if groups are provided, otherwise `Arrays` object.
 
         """
-        super().__init__(name="arrayProcessor")
-        assert groups is None or isinstance(groups, list), "Groups must be a list of strings or None!"
+        super().__init__(name="arraysProcessor")
         self.groups = groups
-
         self.arrays_handler = ArraysHandler()
 
-    def run(self, arrays):
+    def run(self, arrays: ak.Array) -> dict[str, Arrays | GroupArrays]:
         if self.groups is None:
             arrays = self.arrays_handler.make_arrays(arrays)
         else:
