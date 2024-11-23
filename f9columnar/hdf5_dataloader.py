@@ -18,7 +18,7 @@ from f9columnar.processors import Processor, ProcessorsGraph
 from f9columnar.utils.helpers import get_file_size
 
 
-class HDF5Iterator:
+class Hdf5Iterator:
     def __init__(self, file: str, chunk_size: int | None, start_entry: int, stop_entry: int) -> None:
         self.file = file
         self.start_entry = start_entry
@@ -48,7 +48,7 @@ class HDF5Iterator:
             "stop": self._current_stop_entry,
         }
 
-    def __iter__(self) -> HDF5Iterator:
+    def __iter__(self) -> Hdf5Iterator:
         return self
 
     def __next__(self) -> tuple[ArrayLike, dict[str, Any]]:
@@ -66,7 +66,7 @@ class HDF5Iterator:
         return arrays, reports
 
 
-class HDF5IteratorMaker:
+class Hdf5IteratorMaker:
     def __init__(
         self,
         name: str,
@@ -92,7 +92,7 @@ class HDF5IteratorMaker:
 
         info_str = "\n" + 15 * "=" + " info " + 15 * "="
         info_str += f"\nName: {self.name}\n"
-        info_str += f"Number of HDF5 files: {len(hdf5_files)}\n"
+        info_str += f"Number of hdf5 files: {len(hdf5_files)}\n"
         info_str += f"Number of datasets: {len(hdf5_datasets)}\n"
         info_str += f"Total size: {total_files_size:.3f} GB\n"
         info_str += f"Total number of entries: {self.total_num_entries}\n"
@@ -100,10 +100,10 @@ class HDF5IteratorMaker:
 
         logging.info(info_str)
 
-    def _make_iterator(self, hdf5_file: str, entry_start: int, entry_stop: int) -> HDF5Iterator:
-        return HDF5Iterator(hdf5_file, self.chunk_size, entry_start, entry_stop)
+    def _make_iterator(self, hdf5_file: str, entry_start: int, entry_stop: int) -> Hdf5Iterator:
+        return Hdf5Iterator(hdf5_file, self.chunk_size, entry_start, entry_stop)
 
-    def make(self) -> list[list[HDF5Iterator]]:
+    def make(self) -> list[list[Hdf5Iterator]]:
         self._log_info()
 
         # how many entries each worker will process
@@ -163,11 +163,11 @@ class HDF5IteratorMaker:
         return worker_hdf5_iterators
 
 
-class HDF5LoaderIterator:
+class Hdf5LoaderIterator:
     def __init__(
         self,
         name: str,
-        hdf5_iterators: list[HDF5Iterator],
+        hdf5_iterators: list[Hdf5Iterator],
         worker_id: int,
         processors: list[Callable[[ArrayLike, dict], tuple[ArrayLike, dict]]] | ProcessorsGraph | None,
         hdf5_files_desc_dct: dict[str, dict[str, Any]] | None = None,
@@ -202,7 +202,7 @@ class HDF5LoaderIterator:
 
         return reports
 
-    def __iter__(self) -> HDF5LoaderIterator:
+    def __iter__(self) -> Hdf5LoaderIterator:
         return self
 
     def __next__(self) -> tuple[ArrayLike, dict] | dict[str, Processor]:
@@ -227,7 +227,7 @@ class HDF5LoaderIterator:
         return processors_return
 
 
-class HDF5IterableDataset(IterableDataset):
+class Hdf5IterableDataset(IterableDataset):
     def __init__(
         self,
         name: str,
@@ -340,10 +340,10 @@ class HDF5IterableDataset(IterableDataset):
 
         return sum(shapes_0), shapes_1[0]
 
-    def _get_iterators(self) -> list[list[HDF5Iterator]]:
-        return HDF5IteratorMaker(self.name, self.metadata, self.num_workers, self.shape, self.chunk_size).make()
+    def _get_iterators(self) -> list[list[Hdf5Iterator]]:
+        return Hdf5IteratorMaker(self.name, self.metadata, self.num_workers, self.shape, self.chunk_size).make()
 
-    def __iter__(self) -> HDF5LoaderIterator:
+    def __iter__(self) -> Hdf5LoaderIterator:
         worker_info = torch.utils.data.get_worker_info()
 
         if worker_info is None:
@@ -353,7 +353,7 @@ class HDF5IterableDataset(IterableDataset):
 
         hdf5_iterators = self.worker_hdf5_iterators[worker_id]
 
-        return HDF5LoaderIterator(
+        return Hdf5LoaderIterator(
             self.name,
             hdf5_iterators,
             worker_id,
@@ -389,7 +389,7 @@ def get_hdf5_dataloader(
     if dataloader_kwargs is None:
         dataloader_kwargs = {}
 
-    hdf5_dataset = HDF5IterableDataset(
+    hdf5_dataset = Hdf5IterableDataset(
         name,
         files,
         dataset_names,

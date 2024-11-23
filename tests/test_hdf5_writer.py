@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from f9columnar.dataset_builder import RootPhysicsDataset
-from f9columnar.hdf5_writer import DatasetHDF5PileWriter, DatasetHDF5Writer, NtupleHDF5PileWriter, NtupleHDF5Writer
+from f9columnar.hdf5_writer import DatasetHdf5PileWriter, DatasetHdf5Writer, NtupleHdf5PileWriter, NtupleHdf5Writer
 from f9columnar.processors import (
     CheckpointPostprocessor,
     CheckpointProcessor,
@@ -57,7 +57,7 @@ def get_hdf5_pipeline(write_mode, write_mc=True, write_data=True, postfix=""):
     column_names = ["el_pt_NOSYS", "el_eta", "el_phi"]
 
     if write_mode == "dataset":
-        postprocessors_graph += DatasetHDF5Writer(
+        postprocessors_graph += DatasetHdf5Writer(
             f"tests/data/test_{write_mode}{postfix}.h5",
             dataset_name="test",
             chunk_shape=1000,
@@ -65,7 +65,7 @@ def get_hdf5_pipeline(write_mode, write_mc=True, write_data=True, postfix=""):
             name="dummyHDF5Writer",
         )
     elif write_mode == "dataset_piles":
-        postprocessors_graph += DatasetHDF5PileWriter(
+        postprocessors_graph += DatasetHdf5PileWriter(
             f"tests/data/test_{write_mode}{postfix}.h5",
             dataset_name="test",
             n_piles=10,
@@ -75,7 +75,7 @@ def get_hdf5_pipeline(write_mode, write_mc=True, write_data=True, postfix=""):
             name="dummyHDF5Writer",
         )
     elif write_mode == "ntuple":
-        postprocessors_graph += NtupleHDF5Writer(
+        postprocessors_graph += NtupleHdf5Writer(
             f"tests/data/test_{write_mode}{postfix}.h5",
             mc_column_names=column_names,
             data_column_names=column_names,
@@ -85,7 +85,7 @@ def get_hdf5_pipeline(write_mode, write_mc=True, write_data=True, postfix=""):
             name="dummyHDF5Writer",
         )
     elif write_mode == "ntuple_piles":
-        postprocessors_graph += NtupleHDF5PileWriter(
+        postprocessors_graph += NtupleHdf5PileWriter(
             f"tests/data/test_{write_mode}{postfix}.h5",
             n_piles=10,
             pile_assignment="deque",

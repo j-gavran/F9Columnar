@@ -14,7 +14,7 @@ import numpy as np
 from f9columnar.processors import Postprocessor, Processor
 
 
-class ArraysHDF5Writer(Postprocessor):
+class ArraysHdf5Writer(Postprocessor):
     def __init__(self, file_path: str, dataset_names: str | list[str] | None = None, name: str = "HDF5Writer") -> None:
         """Class for HDF5 data writer postprocessors that write awkward arrays to HDF5 file.
 
@@ -201,7 +201,7 @@ class ArraysHDF5Writer(Postprocessor):
         pass
 
 
-class ArraysHDF5PileWriter(ArraysHDF5Writer):
+class ArraysHdf5PileWriter(ArraysHdf5Writer):
     def __init__(
         self,
         file_path: str,
@@ -282,11 +282,11 @@ class ArraysHDF5PileWriter(ArraysHDF5Writer):
 
         return piles_info_dct
 
-    def set_current_pile_idx(self, value: int) -> ArraysHDF5PileWriter:
+    def set_current_pile_idx(self, value: int) -> ArraysHdf5PileWriter:
         self.piles_info_dct[self.current_dataset_name][self.current_pile_name]["current_idx"] = value
         return self
 
-    def set_current_pile_shape(self, value: int) -> ArraysHDF5PileWriter:
+    def set_current_pile_shape(self, value: int) -> ArraysHdf5PileWriter:
         self.piles_info_dct[self.current_dataset_name][self.current_pile_name]["current_shape"] = value
         return self
 
@@ -354,7 +354,7 @@ class ArraysHDF5PileWriter(ArraysHDF5Writer):
         pass
 
 
-class DatasetHDF5Writer(ArraysHDF5Writer):
+class DatasetHdf5Writer(ArraysHdf5Writer):
     def __init__(
         self,
         file_path: str,
@@ -390,7 +390,7 @@ class DatasetHDF5Writer(ArraysHDF5Writer):
         return {"processors": processors}
 
 
-class DatasetHDF5PileWriter(ArraysHDF5PileWriter):
+class DatasetHdf5PileWriter(ArraysHdf5PileWriter):
     def __init__(
         self,
         file_path: str,
@@ -429,7 +429,7 @@ class DatasetHDF5PileWriter(ArraysHDF5PileWriter):
         return {"processors": processors}
 
 
-class NtupleHDF5Writer(ArraysHDF5Writer):
+class NtupleHdf5Writer(ArraysHdf5Writer):
     def __init__(
         self,
         file_path: str,
@@ -506,7 +506,7 @@ class NtupleHDF5Writer(ArraysHDF5Writer):
         return {"processors": processors}
 
 
-class NtupleHDF5PileWriter(ArraysHDF5PileWriter):
+class NtupleHdf5PileWriter(ArraysHdf5PileWriter):
     def __init__(
         self,
         file_path: str,
