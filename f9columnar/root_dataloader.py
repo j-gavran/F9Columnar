@@ -27,9 +27,14 @@ class RootFile:
     tree: uproot.TTree = None
 
     def __post_init__(self) -> None:
-        assert os.path.exists(self.file_name), f"File {self.file_name} does not exist."
-        assert os.path.isfile(self.file_name), f"{self.file_name} is not a file."
-        assert self.file_name.endswith(".root"), f"File {self.file_name} is not a ROOT file."
+        if not os.path.exists(self.file_name):
+            raise RuntimeError(f"File {self.file_name} does not exist.")
+
+        if not os.path.isfile(self.file_name):
+            raise RuntimeError(f"{self.file_name} is not a file.")
+
+        if not self.file_name.endswith(".root"):
+            raise ValueError(f"File {self.file_name} is not a ROOT file.")
 
         self.file_size = get_file_size(self.file_name)
 
@@ -87,7 +92,8 @@ class UprootIterator:
         entry_stop: int | None = None,
         **kwargs: Any,
     ) -> None:
-        assert type(step_size) is int, f"Step size {step_size} is not an integer."
+        if type(step_size) is not int:
+            raise ValueError(f"Step size {step_size} is not an integer.")
 
         self.root_file = root_file
         self.step_size = step_size
@@ -243,7 +249,8 @@ class UprootIteratorMaker:
                 iterator = self._make_iterator(root_files[root_file], entry_start, entry_end)
                 worker_uproot_iterators[i].append(iterator)
 
-        assert check_total == total_num_entries, "Total number of entries does not match."
+        if check_total != total_num_entries:
+            raise ValueError("Total number of entries does not match.")
 
         return worker_uproot_iterators
 
@@ -255,7 +262,7 @@ class RootLoaderIterator:
         uproot_iterators: list[UprootIterator],
         worker_id: int,
         processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
-        root_files_desc_dct: dict | None = None,
+        root_files_desc_dct: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self.name = name
         self.uproot_iterators = uproot_iterators
@@ -334,7 +341,7 @@ class RootIterableDataset(IterableDataset):
         name: str,
         worker_uproot_iterators: list[list[UprootIterator]],
         processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
-        root_files_desc_dct: dict | None = None,
+        root_files_desc_dct: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self.name = name
         self.worker_uproot_iterators = worker_uproot_iterators
@@ -368,7 +375,7 @@ def get_root_dataloader(
     num_workers: int,
     processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
     filter_name: Callable[[str], bool] | None = None,
-    root_files_desc_dct: dict | None = None,
+    root_files_desc_dct: dict[str, dict[str, Any]] | None = None,
     uproot_kwargs: dict[str, Any] | None = None,
     dataloader_kwargs: dict[str, Any] | None = None,
 ) -> tuple[DataLoader, int]:

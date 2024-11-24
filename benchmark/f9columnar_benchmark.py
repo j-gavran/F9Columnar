@@ -3,10 +3,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import vector
 
-from f9columnar.dataset_builder import ROOTPhysicsDataset
+from f9columnar.dataset_builder import RootPhysicsDataset
 from f9columnar.histograms import HistogramMerger, HistogramProcessor
-from f9columnar.object_collections import ObjectCollection
 from f9columnar.processors import CheckpointPostprocessor, CheckpointProcessor, PostprocessorsGraph, ProcessorsGraph
+from f9columnar.processors_collection import ProcessorsCollection
 from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.helpers import dump_json, load_pickle, open_root_file
 from f9columnar.utils.loggers import setup_logger
@@ -296,7 +296,7 @@ QUERIES = [Q1, Q2, Q3, Q4, Q5, Q6, Q7, Q8]
 def run_benchmark(root_file, dataloader_config, query):
     assert query in [1, 2, 3, 4, 5, 6, 7, 8]
 
-    analysis_collection = ObjectCollection("analysisCollection", init=False)
+    analysis_collection = ProcessorsCollection("analysisCollection")
 
     processor_query = QUERIES[query - 1]()
 
@@ -322,7 +322,7 @@ def run_benchmark(root_file, dataloader_config, query):
     )
     postprocessors_graph.chain()
 
-    root_dataset = ROOTPhysicsDataset(name="Events", root_files=root_file, is_data=True)
+    root_dataset = RootPhysicsDataset(name="Events", root_files=root_file, is_data=True)
 
     dataloader_config["filter_name"] = analysis_collection.branch_name_filter
 

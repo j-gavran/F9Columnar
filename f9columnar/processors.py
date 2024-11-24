@@ -12,7 +12,7 @@ import awkward as ak
 import networkx as nx
 import numpy as np
 
-from f9columnar.plotting import handle_plot_exception
+from f9columnar.utils.helpers import handle_plot_exception
 
 
 class ProcessorsGraph:
@@ -130,8 +130,8 @@ class ProcessorsGraph:
             else:
                 raise ValueError(f"Node {processor.name} already exists. Node names must be unique!")
 
-            if self.global_attributes is not None:
-                assert processor.name not in self.global_attributes, f"Node {processor.name} already exists in global!"
+            if self.global_attributes is not None and processor.name in self.global_attributes:
+                raise RuntimeError(f"Node {processor.name} already exists in global!")
 
         return self
 
@@ -147,7 +147,9 @@ class ProcessorsGraph:
                 processor_edges[i] = (f"{edge[0]}{self.identifier}", f"{edge[1]}{self.identifier}")
 
         if processor_edges is None:
-            assert self.processors_edges, "No edges to connect processors!"
+            if self.processors_edges is None:
+                raise ValueError("No edges to connect processors!")
+
             processor_edges = self.processors_edges
         else:
             if len(self.processors_edges) != 0:
@@ -166,7 +168,8 @@ class ProcessorsGraph:
 
             self.graph.add_edge(parent, child)
 
-        assert nx.is_directed_acyclic_graph(self.graph), "Graph is not a DAG!"
+        if not nx.is_directed_acyclic_graph(self.graph):
+            raise ValueError("Graph is not a DAG!")
 
         self.topo_sorted = list(nx.topological_sort(self.graph))
 
@@ -210,7 +213,9 @@ class ProcessorsGraph:
             if edge[1] == extend_node:
                 extend_idx.append(i)
 
-        assert len(extend_idx) == 1, f"Found {len(extend_idx)} extendable nodes in graph. Must be exactly 1!"
+        if len(extend_idx) != 1:
+            raise ValueError(f"Found {len(extend_idx)} extendable nodes in graph. Must be exactly 1!")
+
         _extend_idx = extend_idx[0]
 
         new_edges = copy.deepcopy(self_edges)
@@ -242,14 +247,16 @@ class ProcessorsGraph:
         else:
             raise TypeError(f"Unsupported type {type(last_node)} for last_node.")
 
-        assert insert_node not in last_node + [self_edges[0][0]], f"Cannot insert at node {insert_node}!"
+        if insert_node in last_node + [self_edges[0][0]]:
+            raise ValueError(f"Cannot insert at node {insert_node}!")
 
         insert_idx = []
         for i, edge in enumerate(self_edges):
             if edge[0] == insert_node:
                 insert_idx.append(i)
 
-        assert len(insert_idx) == 1, f"Found {len(insert_idx)} insertable nodes in graph. Must be exactly 1!"
+        if len(insert_idx) != 1:
+            raise ValueError(f"Found {len(insert_idx)} insertable nodes in graph. Must be exactly 1!")
 
         _insert_idx = insert_idx[0]
 
@@ -432,7 +439,7 @@ class Processor(ABC):
 
         return self._is_data
 
-    def save(self) -> None:
+    def save(self) -> Any:
         """Save results of the processor. Should be implemented by the postprocessor."""
         pass
 

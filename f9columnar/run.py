@@ -2,18 +2,19 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any
+from typing import Any, TypeVar
 
 import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
 
 from f9columnar.dataset_builder import PhysicsDataset
-from f9columnar.object_collections import Cut
-from f9columnar.plotting import set_default_font_family
 from f9columnar.processors import PostprocessorsGraph, Processor
-from f9columnar.utils.helpers import dump_json, get_ms_datetime
+from f9columnar.processors_collection import Cut
+from f9columnar.utils.helpers import dump_json, get_ms_datetime, set_default_font_family
 from f9columnar.utils.loggers import get_progress, timeit
+
+PhysicsDatasetType = TypeVar("PhysicsDatasetType", bound=PhysicsDataset, covariant=True)
 
 
 class CutFlow:
@@ -31,6 +32,10 @@ class CutFlow:
         for processor_name, processor in cut_processors.items():
             if isinstance(processor, Cut):
                 start_n, end_n = processor.start_n, processor.end_n
+
+                if start_n is None or end_n is None:
+                    raise RuntimeError(f"Number of events for {processor_name} is None!")
+
                 processors_cut_dct[processor_name] = (start_n, end_n)
 
         return processors_cut_dct
@@ -128,7 +133,8 @@ class TimeFlow(CutFlow):
         return self
 
     def plot(self, is_data: bool = False, n_start=None) -> None:
-        assert n_start is None, "n_start is not used in TimeFlow plot!"
+        if n_start is not None:
+            raise ValueError("n_start is not used in TimeFlow plot!")
 
         set_default_font_family()
 
@@ -176,11 +182,12 @@ class TimeFlow(CutFlow):
 class ColumnarEventLoop:
     def __init__(
         self,
-        mc_datasets: list[PhysicsDataset] | None = None,
-        data_datasets: list[PhysicsDataset] | None = None,
+        mc_datasets: list[PhysicsDatasetType] | None = None,
+        data_datasets: list[PhysicsDatasetType] | None = None,
         postprocessors_graph: PostprocessorsGraph | None = None,
         fit_postprocessors: bool = True,
         cut_flow: bool = False,
+        disable_rich: bool = False,
     ):
         """Loop over MC and data datasets using root dataloader and run postprocessors.
 
@@ -196,6 +203,8 @@ class ColumnarEventLoop:
             Fit postprocessors flag.
         cut_flow : bool
             Cut flow flag. If True will log cut (only for Cut type) and time (all) flow of processors.
+        disable_rich : bool
+            Disable rich progress bar if True.
 
         """
         self.mc_datasets = mc_datasets
@@ -209,6 +218,8 @@ class ColumnarEventLoop:
             self.cut_flow, self.time_flow = CutFlow(), TimeFlow()
         else:
             self.use_cut_flow = False
+
+        self.disable_rich = disable_rich
 
     @property
     def postprocessors(self) -> dict[str, Processor] | None:
@@ -225,16 +236,17 @@ class ColumnarEventLoop:
 
         return self
 
-    def _iterate_dataloaders(self, datasets: list[PhysicsDataset], is_data: bool) -> ColumnarEventLoop:
-        progress = get_progress()
-        progress.start()
-
-        ds_bar = progress.add_task("Iterating datasets", total=len(datasets))
+    def _iterate_dataloaders(self, datasets: list[PhysicsDatasetType], is_data: bool) -> ColumnarEventLoop:
+        if not self.disable_rich:
+            progress = get_progress()
+            progress.start()
+            ds_bar = progress.add_task("Iterating datasets", total=len(datasets))
 
         for dataset in datasets:
             dataloader, num_entries = dataset.dataloader, dataset.num_entries
 
-            dl_bar = progress.add_task(f"Iterating dataloader for {dataset.name}", total=num_entries)
+            if not self.disable_rich:
+                dl_bar = progress.add_task(f"Iterating dataloader for {dataset.name}", total=num_entries)
 
             total = 0
             if dataloader is not None:
@@ -244,7 +256,10 @@ class ColumnarEventLoop:
 
                     if "input" in fitted_processors:
                         n_events = fitted_processors["input"].n_events
-                        progress.update(dl_bar, advance=n_events)
+
+                        if not self.disable_rich:
+                            progress.update(dl_bar, advance=n_events)
+
                         total += n_events
 
                     if self.use_cut_flow:
@@ -257,10 +272,13 @@ class ColumnarEventLoop:
             else:
                 logging.warning(f"[yellow]No dataloader found for {dataset.name}![/yellow]")
 
-            progress.update(ds_bar, advance=1)
-            progress.remove_task(dl_bar)
+            if not self.disable_rich:
+                progress.update(ds_bar, advance=1)
+                progress.remove_task(dl_bar)
 
-        progress.stop()
+        if not self.disable_rich:
+            progress.stop()
+
         logging.info(f"Total number of events processed: {total}")
 
         if self.use_cut_flow:
@@ -273,7 +291,9 @@ class ColumnarEventLoop:
     def run(
         self, mc_only: bool = False, data_only: bool = False
     ) -> ColumnarEventLoop | dict[str, ColumnarEventLoop | None]:
-        assert not (mc_only and data_only), "Cannot run both MC and data only!"
+
+        if mc_only and data_only:
+            raise ValueError("Cannot run both MC and data only!")
 
         if not self.fit_postprocessors:
             logging.info("[yellow]Not fitting postprocessors! Will return fitted processors for MC and data.[/yellow]")
@@ -283,22 +303,29 @@ class ColumnarEventLoop:
         results: dict[str, ColumnarEventLoop | None] = {}
 
         if mc_only:
-            assert self.mc_datasets is not None, "No MC datasets found!"
+            if self.mc_datasets is None:
+                raise ValueError("No MC datasets found!")
+
             results["mc"] = self._iterate_dataloaders(self.mc_datasets, is_data=False)
             results["data"] = None
         elif data_only:
-            assert self.data_datasets is not None, "No data datasets found!"
+            if self.data_datasets is None:
+                raise ValueError("No data datasets found!")
+
             results["data"] = self._iterate_dataloaders(self.data_datasets, is_data=True)
             results["mc"] = None
         else:
-            assert self.mc_datasets is not None and self.data_datasets is not None, "No MC or data datasets found!"
+            if self.mc_datasets is None or self.data_datasets is None:
+                raise ValueError("No MC or data datasets found!")
+
             results["mc"] = self._iterate_dataloaders(self.mc_datasets, is_data=False)
             results["data"] = self._iterate_dataloaders(self.data_datasets, is_data=True)
 
         logging.info("[red][bold]Done running event tensor loop![/bold][red]")
 
         if self.fit_postprocessors:
-            assert self.postprocessors_graph is not None, "No postprocessors graph found!"
+            if self.postprocessors_graph is None:
+                raise ValueError("No postprocessors found!")
 
             for postprocessor in self.postprocessors_graph.processors.values():
                 postprocessor.save()
