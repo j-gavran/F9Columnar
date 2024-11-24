@@ -10,6 +10,7 @@ from itertools import product
 from typing import Any
 
 import h5py
+import numpy as np
 import torch
 from numpy.typing import ArrayLike
 from torch.utils.data import DataLoader, IterableDataset
@@ -19,10 +20,19 @@ from f9columnar.utils.helpers import get_file_size
 
 
 class Hdf5Iterator:
-    def __init__(self, file: str, chunk_size: int | None, start_entry: int, stop_entry: int) -> None:
+    def __init__(
+        self,
+        file: str,
+        chunk_size: int | None,
+        start_entry: int,
+        stop_entry: int,
+        shuffle: bool = False,
+        holdout_range: tuple[float, float] | None = None,
+    ) -> None:
         self.file = file
         self.start_entry = start_entry
         self.stop_entry = stop_entry
+        self.shuffle = shuffle
 
         if chunk_size is None:
             self.chunk_size = self.stop_entry - self.start_entry
@@ -33,11 +43,27 @@ class Hdf5Iterator:
 
         self.handle = h5py.File(self.file, "r")
 
+        if holdout_range is not None:
+            self._apply_holdout(holdout_range)
+
         self._current_start_entry = self.start_entry
         self._current_stop_entry = self.start_entry + self.chunk_size
 
+        if self._current_stop_entry > self.stop_entry:
+            self._current_stop_entry = self.stop_entry
+
     def close(self) -> None:
         self.handle.close()
+
+    def _apply_holdout(self, holdout_range: tuple[float, float]) -> None:
+        total = self.stop_entry - self.start_entry
+
+        lower, upper = holdout_range
+
+        holdout_start_entry = self.start_entry + int(lower * total)
+        holdout_stop_entry = self.start_entry + int(upper * total)
+
+        self.start_entry, self.stop_entry = holdout_start_entry, holdout_stop_entry
 
     def _make_report(self) -> dict[str, Any]:
         return {
@@ -51,12 +77,15 @@ class Hdf5Iterator:
     def __iter__(self) -> Hdf5Iterator:
         return self
 
-    def __next__(self) -> tuple[ArrayLike, dict[str, Any]]:
+    def __next__(self) -> tuple[np.ndarray, dict[str, Any]]:
         if self._current_start_entry >= self.stop_entry:
             raise StopIteration
 
         dataset = self.handle[self.dataset_name]
         arrays = dataset[self._current_start_entry : self._current_stop_entry]
+
+        if self.shuffle:
+            np.random.shuffle(arrays)
 
         self._current_start_entry = self._current_stop_entry
         self._current_stop_entry = min(self._current_stop_entry + self.chunk_size, self.stop_entry)
@@ -74,12 +103,16 @@ class Hdf5IteratorMaker:
         num_workers: int,
         shape: tuple[int, int],
         chunk_size: int | None = None,
+        shuffle: bool = False,
+        holdout_range: tuple[float, float] | None = None,
     ) -> None:
         self.name = name
         self.hdf5_files_metadata = hdf5_files_metadata
         self.num_workers = num_workers
         self.shape = shape
         self.chunk_size = chunk_size
+        self.shuffle = shuffle
+        self.holdout_range = holdout_range
 
         self.total_num_entries = shape[0]
 
@@ -101,7 +134,14 @@ class Hdf5IteratorMaker:
         logging.info(info_str)
 
     def _make_iterator(self, hdf5_file: str, entry_start: int, entry_stop: int) -> Hdf5Iterator:
-        return Hdf5Iterator(hdf5_file, self.chunk_size, entry_start, entry_stop)
+        return Hdf5Iterator(
+            hdf5_file,
+            self.chunk_size,
+            entry_start,
+            entry_stop,
+            shuffle=self.shuffle,
+            holdout_range=self.holdout_range,
+        )
 
     def make(self) -> list[list[Hdf5Iterator]]:
         self._log_info()
@@ -236,6 +276,8 @@ class Hdf5IterableDataset(IterableDataset):
         num_workers: int,
         chunk_size: int | None = None,
         use_piles: bool = False,
+        shuffle: bool = False,
+        holdout_range: tuple[float, float] | None = None,
         processors: list[Callable[[ArrayLike, dict], tuple[ArrayLike, dict]]] | ProcessorsGraph | None = None,
         hdf5_files_desc_dct: dict[str, dict[str, Any]] | None = None,
     ) -> None:
@@ -246,6 +288,8 @@ class Hdf5IterableDataset(IterableDataset):
         self.num_workers = num_workers
         self.chunk_size = chunk_size
         self.use_piles = use_piles
+        self.shuffle = shuffle
+        self.holdout_range = holdout_range
         self.hdf5_files_desc_dct = hdf5_files_desc_dct
 
         if self.use_piles is False and self.chunk_size is None:
@@ -341,7 +385,9 @@ class Hdf5IterableDataset(IterableDataset):
         return sum(shapes_0), shapes_1[0]
 
     def _get_iterators(self) -> list[list[Hdf5Iterator]]:
-        return Hdf5IteratorMaker(self.name, self.metadata, self.num_workers, self.shape, self.chunk_size).make()
+        return Hdf5IteratorMaker(
+            self.name, self.metadata, self.num_workers, self.shape, self.chunk_size, self.shuffle, self.holdout_range
+        ).make()
 
     def __iter__(self) -> Hdf5LoaderIterator:
         worker_info = torch.utils.data.get_worker_info()
@@ -369,6 +415,8 @@ def get_hdf5_dataloader(
     num_workers: int,
     chunk_size: int | None = None,
     use_piles: bool = False,
+    shuffle: bool = False,
+    holdout_range: tuple[float, float] | None = None,
     hdf5_files_desc_dct: dict[str, dict[str, Any]] | None = None,
     processors: list[Callable[[ArrayLike, dict], tuple[ArrayLike, dict]]] | ProcessorsGraph | None = None,
     dataloader_kwargs: dict[str, Any] | None = None,
@@ -396,6 +444,8 @@ def get_hdf5_dataloader(
         num_workers,
         chunk_size=chunk_size,
         use_piles=use_piles,
+        shuffle=shuffle,
+        holdout_range=holdout_range,
         processors=processors,
         hdf5_files_desc_dct=hdf5_files_desc_dct,
     )
