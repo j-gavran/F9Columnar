@@ -110,6 +110,74 @@ class DummyGroupsProcessor(Processor):
 
     def run(self, arrays):
         assert len(arrays.fields) == len(TEST_BRANCH_NAMES)
+
+        # test set item
+        met_new = ak.zeros_like(arrays["met_NOSYS"])
+        arrays["met", "new"] = met_new
+        assert ak.all(arrays["met_new"] == met_new)
+        assert "met_new" in arrays["met"].fields
+        assert "met_new" in arrays["met"].jagged_fields
+        assert "met_new" in arrays.fields
+
+        el_pt_new = ak.ones_like(arrays["el_pt_NOSYS"])
+        arrays["el_new", "el_pt"] = el_pt_new
+        assert arrays["el_new"].fields == ["el_new_el_pt"]
+
+        weight_new = np.ones(len(arrays["generatorWeight_NOSYS"]))
+        arrays["weight_new", "weight"] = weight_new
+        assert ak.all(arrays["weight_new"]["weight_new_weight"] == 1.0)
+        assert ak.all(arrays["weight_new", "weight_new_weight"] == 1.0)
+
+        with pytest.raises(ValueError):
+            arrays["el", None] = arrays["met"]
+
+        with pytest.raises(ValueError):
+            arrays["el"] = arrays["met"]
+
+        # test get item
+        arrays_shape = copy.deepcopy(arrays.shape)
+
+        slice_range = arrays["el"][0:10]
+        slice_range_group = arrays["el", 0:10]
+        slice_range_all = arrays[None, 0:10]
+
+        assert slice_range.shape[0] == 10
+        assert slice_range_group.shape["el"][0] == 10
+        assert all([v[0] == 10 for v in slice_range_all.shape.values()])
+
+        slice_idx = arrays["el"][0]
+        slice_idx_group = arrays["el", 0]
+        slice_idx_all = arrays[None, 0]
+
+        assert slice_idx.shape[0] == 1
+        assert slice_idx_group.shape["el"][0] == 1
+        assert all([v[0] == 1 for v in slice_idx_all.shape.values()])
+
+        slice_arr = arrays["el"][np.array([1, 2, 3])]
+        slice_arr_group = arrays["el", np.array([1, 2, 3])]
+        slice_arr_all = arrays[None, np.array([1, 2, 3])]
+
+        assert slice_arr.shape[0] == 3
+        assert slice_arr_group.shape["el"][0] == 3
+        assert all([v[0] == 3 for v in slice_arr_all.shape.values()])
+
+        assert arrays.shape == arrays_shape
+
+        # test deletion
+        del arrays["el_new"]
+        assert "el_new" not in arrays.groups
+
+        del arrays["weight_new"]
+        assert "weight_new" not in arrays.groups
+
+        del arrays["mu_eta"]
+        assert "mu_eta" not in arrays.fields
+
+        # test remove empty
+        arrays.remove_empty()
+        assert arrays["el"].shape[0] <= arrays_shape["el"][0]
+        assert len(arrays) != 0
+
         return {"arrays": arrays}
 
 
