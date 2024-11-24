@@ -4,7 +4,13 @@ import numpy as np
 import pytest
 
 from f9columnar.dataset_builder import RootPhysicsDataset
-from f9columnar.hdf5_writer import DatasetHdf5PileWriter, DatasetHdf5Writer, NtupleHdf5PileWriter, NtupleHdf5Writer
+from f9columnar.hdf5_writer import (
+    DatasetHdf5PileWriter,
+    DatasetHdf5Writer,
+    NtupleHdf5PileWriter,
+    NtupleHdf5Writer,
+    PileShuffler,
+)
 from f9columnar.processors import (
     CheckpointPostprocessor,
     CheckpointProcessor,
@@ -179,3 +185,23 @@ def test_hdf5_dataset_writer(write_mode, seesaw_fakes_mc16a_dataset):
                 total += mc[mc_pile].shape[0]
 
         assert total == 6279516
+
+
+@pytest.mark.parametrize("write_mode", ["dataset_piles", "ntuple_piles"])
+def test_pile_shuffler(write_mode):
+    file = f"tests/data/test_{write_mode}.h5"
+
+    if write_mode == "dataset_piles":
+        pile_shuffler = PileShuffler(file, "test")
+    else:
+        pile_shuffler = PileShuffler(file, ["data", "mc"])
+
+    with h5py.File(file, "r") as f:
+        p0_before = f["test"]["p0"][:] if write_mode == "dataset_piles" else f["data"]["p0"][:]
+
+    pile_shuffler.shuffle()
+
+    with h5py.File(file, "r") as f:
+        p0_after = f["test"]["p0"][:] if write_mode == "dataset_piles" else f["data"]["p0"][:]
+
+    assert not np.all(p0_before == p0_after)

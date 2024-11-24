@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import time
 from abc import abstractmethod
 from collections import deque
 from typing import Any
@@ -12,6 +13,7 @@ import h5py
 import numpy as np
 
 from f9columnar.processors import Postprocessor, Processor
+from f9columnar.utils.loggers import timeit
 
 
 class ArraysHdf5Writer(Postprocessor):
@@ -578,3 +580,56 @@ class NtupleHdf5PileWriter(ArraysHdf5PileWriter):
             self.write_arrays(arrays, "mc", self.mc_column_names, self.chunk_shape)
 
         return {"processors": processors}
+
+
+class PileShuffler:
+    def __init__(self, file_path: str, dataset_names: str | list[str] | None = None) -> None:
+        self.file_path = file_path
+
+        if type(dataset_names) is str:
+            self.dataset_names = [dataset_names]
+        elif type(dataset_names) is list:
+            self.dataset_names = dataset_names
+        else:
+            self.dataset_names = []
+
+        self.pile_datasets = self._get_pile_datasets()
+
+    def _get_pile_datasets(self) -> dict[str, list[str]]:
+        pile_datasets = {}
+
+        with h5py.File(self.file_path, "r") as f:
+            for dataset_name in self.dataset_names:
+                if dataset_name not in f:
+                    raise ValueError(f"Dataset {dataset_name} not found in the file!")
+
+                pile_datasets[dataset_name] = list(f[dataset_name].keys())
+
+        return pile_datasets
+
+    def _shuffle_dataset_pile(self, dataset_name: str, pile: str) -> float:
+        start_time = time.time()
+
+        with h5py.File(self.file_path, "r+") as f:
+            data = f[f"{dataset_name}/{pile}"][:]
+            np.random.shuffle(data)
+            f[f"{dataset_name}/{pile}"][:] = data
+
+        return time.time() - start_time
+
+    @timeit("s")
+    def shuffle(self) -> list[float]:
+        shuffle_args = []
+
+        for dataset_name, piles in self.pile_datasets.items():
+            for pile in piles:
+                shuffle_args.append((dataset_name, pile))
+
+        results = []
+        for shuffle_arg in shuffle_args:
+            result = self._shuffle_dataset_pile(*shuffle_arg)
+            results.append(result)
+
+        logging.info(f"Shuffled {len(results)} piles!")
+
+        return results
