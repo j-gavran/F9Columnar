@@ -15,6 +15,7 @@ from torch.utils.data import DataLoader, IterableDataset
 
 from f9columnar.processors import Processor, ProcessorsGraph
 from f9columnar.utils.helpers import get_file_size
+from f9columnar.utils.loggers import get_progress
 
 
 @dataclass
@@ -60,6 +61,10 @@ class RootFiles:
     total_num_entries: int = 0
 
     def __post_init__(self) -> None:
+        progress = get_progress()
+        progress.start()
+        bar = progress.add_task("Preparing ROOT files", total=len(self.file_names))
+
         for i, file_name in enumerate(self.file_names):
             if type(self.key) is list:
                 root_file = RootFile(file_name, self.key[i])
@@ -68,15 +73,24 @@ class RootFiles:
             else:
                 raise ValueError(f"Key {self.key} is not a valid type.")
 
+            progress.update(bar, advance=1)
+
             root_file = root_file.open()
 
             self.files_dct[file_name] = root_file
-
             self.file_size_dct[file_name] = root_file.file_size
-            self.num_entries_dct[file_name] = root_file.num_entries
+
+            num_entries = root_file.num_entries
+
+            if num_entries == 0:
+                continue
+
+            self.num_entries_dct[file_name] = num_entries
 
             self.total_file_size += root_file.file_size
-            self.total_num_entries += root_file.num_entries
+            self.total_num_entries += num_entries
+
+        progress.stop()
 
     def __getitem__(self, file_name: str) -> RootFile:
         return self.files_dct[file_name]
