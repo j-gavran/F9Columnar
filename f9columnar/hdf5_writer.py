@@ -11,6 +11,7 @@ from typing import Any
 import awkward as ak
 import h5py
 import numpy as np
+from rich.progress import track
 
 from f9columnar.processors import Postprocessor, Processor
 from f9columnar.utils.loggers import timeit
@@ -626,7 +627,7 @@ class PileShuffler:
                 shuffle_args.append((dataset_name, pile))
 
         results = []
-        for shuffle_arg in shuffle_args:
+        for shuffle_arg in track(shuffle_args, description="Shuffling piles...", total=len(shuffle_args)):
             result = self._shuffle_dataset_pile(*shuffle_arg)
             results.append(result)
 
