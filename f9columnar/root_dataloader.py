@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import copy
 import logging
-import multiprocessing
 import os
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -12,6 +11,7 @@ import awkward as ak
 import pandas as pd
 import torch
 import uproot
+from torch import multiprocessing
 from torch.utils.data import DataLoader, IterableDataset
 
 from f9columnar.processors import Processor, ProcessorsGraph
@@ -358,6 +358,9 @@ def get_root_dataloader(
     dataloader_kwargs: dict[str, Any] | None = None,
 ) -> tuple[DataLoader, int]:
 
+    if multiprocessing.get_start_method() == "fork" and num_workers > 0:
+        logging.info("Using 'fork' start method. Consider using 'spawn' or 'forkserver'.")
+
     if num_workers == -1:
         num_workers = multiprocessing.cpu_count()
 
@@ -366,7 +369,7 @@ def get_root_dataloader(
 
     logging.info("Making ROOT dataloader!")
 
-    df_maker = UprootIteratorsDfMaker(name, files, key, step_size, num_workers)
+    df_maker = UprootIteratorsDfMaker(name, files, key, step_size, num_workers if num_workers > 0 else 1)
     iteratorts_df = df_maker.make()
 
     total_num_entries = df_maker.total_num_entries

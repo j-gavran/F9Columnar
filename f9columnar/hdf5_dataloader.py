@@ -3,7 +3,6 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import multiprocessing
 import os
 from collections.abc import Callable
 from itertools import product
@@ -13,6 +12,7 @@ import h5py
 import numpy as np
 import torch
 from numpy.typing import ArrayLike
+from torch import multiprocessing
 from torch.utils.data import DataLoader, IterableDataset
 
 from f9columnar.processors import Processor, ProcessorsGraph
@@ -421,6 +421,10 @@ def get_hdf5_dataloader(
     processors: list[Callable[[ArrayLike, dict], tuple[ArrayLike, dict]]] | ProcessorsGraph | None = None,
     dataloader_kwargs: dict[str, Any] | None = None,
 ) -> tuple[DataLoader, int]:
+
+    if multiprocessing.get_start_method() == "fork" and num_workers > 0:
+        logging.info("Using 'fork' start method. Consider using 'spawn' or 'forkserver'.")
+
     if num_workers == -1:
         num_workers = multiprocessing.cpu_count()
 
@@ -441,7 +445,7 @@ def get_hdf5_dataloader(
         name,
         files,
         dataset_names,
-        num_workers,
+        num_workers=num_workers if num_workers > 0 else 1,
         chunk_size=chunk_size,
         use_piles=use_piles,
         shuffle=shuffle,
