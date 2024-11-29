@@ -455,6 +455,10 @@ class Hdf5IterableDataset(IterableDataset):
         )
 
 
+def default_collate_fn(batch: list[Any]) -> list[Any]:
+    return batch
+
+
 def get_hdf5_dataloader(
     name: str,
     files: str | list[str],
@@ -505,7 +509,7 @@ def get_hdf5_dataloader(
         hdf5_dataset,
         batch_size=None,
         num_workers=num_workers,
-        collate_fn=lambda batch: batch,
+        collate_fn=default_collate_fn,
         **dataloader_kwargs,
     )
 
