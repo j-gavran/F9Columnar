@@ -316,13 +316,13 @@ class RootIterableDataset(IterableDataset):
     def __init__(
         self,
         name: str,
-        iterators_df: pd.DataFrame,
+        worker_iterators_df: pd.DataFrame,
         processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
         filter_name: Callable[[str], bool] | None = None,
         root_files_desc_dct: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self.name = name
-        self.iterators_df = iterators_df
+        self.worker_iterators_df = worker_iterators_df
         self.processors = processors
         self.filter_name = filter_name
         self.root_files_desc_dct = root_files_desc_dct
@@ -335,7 +335,7 @@ class RootIterableDataset(IterableDataset):
         else:
             worker_id = worker_info.id
 
-        iterators_df = self.iterators_df[self.iterators_df["worker_id"] == worker_id].copy()
+        iterators_df = self.worker_iterators_df[self.worker_iterators_df["worker_id"] == worker_id].copy()
 
         return RootLoaderIterator(
             self.name,
@@ -370,13 +370,13 @@ def get_root_dataloader(
     logging.info("Making ROOT dataloader!")
 
     df_maker = UprootIteratorsDfMaker(name, files, key, step_size, num_workers if num_workers > 0 else 1)
-    iteratorts_df = df_maker.make()
+    worker_iteratorts_df = df_maker.make()
 
     total_num_entries = df_maker.total_num_entries
 
     root_iterable_dataset = RootIterableDataset(
         name,
-        iteratorts_df,
+        worker_iteratorts_df,
         processors=processors,
         filter_name=filter_name,
         root_files_desc_dct=root_files_desc_dct,
