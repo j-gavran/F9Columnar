@@ -359,7 +359,7 @@ def get_root_dataloader(
 ) -> tuple[DataLoader, int]:
 
     if multiprocessing.get_start_method() == "fork" and num_workers > 0:
-        logging.info("Using 'fork' start method. Consider using 'spawn' or 'forkserver'.")
+        logging.debug("Using 'fork' start method. Consider using 'spawn' or 'forkserver'.")
 
     if num_workers == -1:
         num_workers = multiprocessing.cpu_count()
