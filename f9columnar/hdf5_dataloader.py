@@ -372,13 +372,14 @@ class Hdf5IterableDataset(IterableDataset):
                 logging.warning(f"Dataset {dataset_name} not found in {file}. Skipping!")
                 continue
 
-            piles_metadata[file] = {"piles_lst": None, "piles_shapes": None}
+            if file not in piles_metadata:
+                piles_metadata[file] = {"piles_lst": [], "piles_shapes": []}
 
             piles_lst = self._get_piles_metadata(file)["piles"][dataset_name]
-            piles_metadata[file]["piles_lst"] = piles_lst
+            piles_metadata[file]["piles_lst"] += piles_lst
 
             piles_shapes = self._get_piles_shape(file, piles_lst)
-            piles_metadata[file]["piles_shapes"] = piles_shapes
+            piles_metadata[file]["piles_shapes"] += piles_shapes
 
         for file, metadata in piles_metadata.items():
             for pile, shape in zip(metadata["piles_lst"], metadata["piles_shapes"]):
