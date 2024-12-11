@@ -229,7 +229,7 @@ class Hdf5LoaderIterator:
         name: str,
         iterators_df: pd.DataFrame,
         worker_id: int,
-        processors: list[Callable[[ArrayLike, dict], tuple[ArrayLike, dict]]] | ProcessorsGraph | None,
+        processors: list[Callable[[ArrayLike, dict], tuple[ArrayLike, dict]]] | ProcessorsGraph | None = None,
         hdf5_files_desc_dct: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self.name = name
