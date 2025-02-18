@@ -1,81 +1,37 @@
 # F9 Columnar
 
-### 🚧 **Work in Progress** ⚠️
+### What is this?
+
+This is a minimal Python package for processing event data saved in ROOT or HDF5 files in a batch-like manner. It is designed to work with data that does not fit into memory or is too slow to process in a single thread. The package is built on top of PyTorch and awkward arrays. For parallel processing, it uses `DataLoader` with an `IterableDataset` from PyTorch. The main idea is to have a columnar event loop that returns batches of events. The code and usage is the same as in a standard PyTorch training loop over epochs.
+
+### Why?
+
+The main motivation for this package is to provide a simple and efficient way to process and/or load large amounts of data to be used as input for machine learning training. It provides [`RootDataLoader`](f9columnar/root_dataloader.py) and [`Hdf5DataLoader`](f9columnar/hdf5_dataloader.py) classes that can be used to load data from ROOT or HDF5 files. To process data in parallel, the package provides  processors classes that can be chained together into a graph to perform more complex calculationss and do histogramming.
 
 ##  Setup
 
-### User install
-
-#### With PyTorch GPU
+### Install with PyTorch GPU
 
 ```shell
 pip install f9columnar[torch]
 ```
 
-#### With PyTorch CPU (recommended)
+### Install with PyTorch CPU (recommended)
 
 ```shell
 pip install f9columnar
 pip install torch --index-url https://download.pytorch.org/whl/cpu
 ```
 
-#### Without PyTorch
+### Install without PyTorch
 
 ```shell
 pip install f9columnar
 ```
 
-### Development install
-
-Use [poetry](https://python-poetry.org/) to install the required packages:
-
-```shell
-poetry config cache-dir $PWD
-poetry config virtualenvs.in-project true
-poetry install -E torch
-```
-
-This environment is duplicated for batch processing on dCache.
-
-## aCT
-
-[ARC](https://doc.vega.izum.si/arc) Control Tower (aCT) is a system for submitting and managing payloads on ARC (and other) Computing Elements. It is used to submit jobs on sites in Slovenia.
-
-### Installation
-
-Install aCT client from the repository with the following command to the virtual environment (or with poetry):
-
-```shell
-pip install "git+https://github.com/ARCControlTower/aCT.git@test#subdirectory=src/act/client/aCT-client"
-```
-
-The command `act` is available in `PATH` as the virtual environment is activated. See the scripts in the [`submit`](f9columnar/submit/) directory for further details.
-
-### Voms proxy setup
-
-Note that it is recommended to be in `/atlas/si` group and make the proxy with it. Active it using (in a separate terminal):
-
-```shell
-setupATLAS
-lsetup emi
-voms-proxy-init --valid 96:0 --voms atlas:/atlas/si
-```
-
-To propagate the proxy to the system use
-
-```shell
-act proxy
-```
-
-At this point you are ready to use aCT.
-
 ## Getting started example
 
-The code is written in a way that it can be used standalone or as a part of an analysis containing data and MC samples. The following example shows the standalone usage.
-
-### Basic example
-
-The main idea is to have a columnar event loop that returns arrays of events. The code and usage is the same as in a standard torch training loop over epochs, but instead of having epochs we iterate over batches of events.
+The following example shows how to load data from many ROOT files and apply a simple filter to select only two branches, define variables, do a cut and make a histogram.
 
 ```python
 from f9columnar.root_dataloader import get_root_dataloader
@@ -101,7 +57,7 @@ for events in root_dataloader:
     # ... do something with the arrays
 ```
 
-Doing calculations on arrays inside of workers can be done using a `Processor`. Many processors can be chained together into a `ProcessorsGraph` (DAG) to perform more complex calculations. Processors are applied to the arrays in the order given by the topological sort of the DAG. Note that each worker runs the same processor graph on batches of array events and returns the result to the event loop when done. So in the above example there would be 12 (`num_workers`) processor graphs running in parallel on small batches of events. An example of calculating tau visible mass and then applying a cut on this variable is shown below.
+Doing calculations on arrays inside of workers can be done using a `Processor`. Many processors can be chained together into a `ProcessorsGraph` (DAG). Processors are applied to the arrays in the order given by the topological sort of the DAG. Note that each worker runs the same processor graph on batches of array events and returns the result to the event loop when done. So in the above example there would be 12 (`num_workers`) processor graphs running in parallel on small batches of events. An example of calculating tau visible mass and then applying a cut on this variable is shown below.
 
 ```python
 from f9columnar.processors import ProcessorsGraph, CheckpointProcessor
@@ -185,7 +141,60 @@ for processed_graph in dataloader:
     # ... do something with the histograms and arrays
 ```
 
+A higher level of abstraction is also possible using the [`ColumnarEventLoop`](f9columnar/columnar_event_loop.py) class. See benchmark [examples](benchmark/f9columnar_benchmark.py) for some more details.
+
+## aCT
+
+Basic job submitting to Slovenian grid is also possible using aCT. Currently it only supports Ntuple analysis data format from rucio (for [R21](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/MultiLeptonAnalysis) and [R25](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/EnhancedCPToolkit)).
+
+### Installation
+
+[ARC](https://doc.vega.izum.si/arc) Control Tower (aCT) is a system for submitting and managing payloads on ARC (and other) Computing Elements. It is used to submit jobs on sites in Slovenia. Install aCT client from the repository with the following command to the virtual environment (or with poetry):
+
+```shell
+pip install "git+https://github.com/ARCControlTower/aCT.git@test#subdirectory=src/act/client/aCT-client"
+```
+
+The command `act` is available in `PATH` as the virtual environment is activated. See the scripts in the [`submit`](f9columnar/submit/) directory for further details.
+
+### Voms proxy setup
+
+Note that it is recommended to be in `/atlas/si` group and make the proxy with it. Active it using (in a separate terminal):
+
+```shell
+setupATLAS
+lsetup emi
+voms-proxy-init --valid 96:0 --voms atlas:/atlas/si
+```
+
+To propagate the proxy to the system use
+
+```shell
+act proxy
+```
+
+At this point you are ready to use aCT.
+
+## Examples
+
+- [Mini-analysis](https://gitlab.cern.ch/jgavrano/columnar-seesaw)
+- [Converting ROOT to HDF5](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML/-/blob/main/seesaw/fakes/hdf5_converter.py?ref_type=heads)
+- [HDF5 Dataloader for ML](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML/-/blob/main/seesaw/fakes/hdf5_dataloader.py?ref_type=heads)
+- [Histogramming](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML/-/blob/main/seesaw/fakes/el_fake_hists.py?ref_type=heads)
+
 ## Development
+
+### Development install
+
+Use [poetry](https://python-poetry.org/) to install the required packages:
+
+```shell
+poetry config cache-dir $PWD
+poetry config virtualenvs.in-project true
+poetry install -E torch
+```
+
+Note: this environment should be duplicated for batch processing on dCache.
 
 ### Making a portable venv with conda
 
