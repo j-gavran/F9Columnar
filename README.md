@@ -2,11 +2,11 @@
 
 ### What is this?
 
-This is a minimal Python package for processing event data saved in ROOT or HDF5 files in a batch-like manner. It is designed to work with data that does not fit into memory or is too slow to process in a single thread. The package is built on top of PyTorch and awkward arrays. For parallel processing, it uses `DataLoader` with an `IterableDataset` from PyTorch. The main idea is to have a columnar event loop that returns batches of events. The code and usage is the same as in a standard PyTorch training loop over epochs.
+This is a lightweight Python package for processing event data stored in ROOT or HDF5 files in a batch-oriented manner. It is designed for datasets that are too large to fit into memory or too slow to process in a single thread. Built on top of PyTorch and Awkward Arrays, the package leverages PyTorch's DataLoader with an IterableDataset for efficient parallel processing. It implements a columnar event loop that returns batches of events, following the same structure as a standard PyTorch training loop over epochs.
 
 ### Why?
 
-The main motivation for this package is to provide a simple and efficient way to process and/or load large amounts of data to be used as input for machine learning training. It provides [`RootDataLoader`](f9columnar/root_dataloader.py) and [`Hdf5DataLoader`](f9columnar/hdf5_dataloader.py) classes that can be used to load data from ROOT or HDF5 files. To process data in parallel, the package provides  processors classes that can be chained together into a graph to perform more complex calculationss and do histogramming.
+The primary goal of this package is to provide a simple and efficient solution for loading and processing large datasets, particularly for machine learning applications. It includes [`RootDataLoader`](f9columnar/root_dataloader.py) and [`Hdf5DataLoader`](f9columnar/hdf5_dataloader.py) classes for reading data from ROOT and HDF5 files. Additionally, it supports parallel data processing through processor classes, which can be chained together to perform complex calculations and histogramming.
 
 ##  Setup
 
@@ -31,7 +31,7 @@ pip install f9columnar
 
 ## Getting started example
 
-The following example shows how to load data from many ROOT files and apply a simple filter to select only two branches, define variables, do a cut and make a histogram.
+The following example demonstrates how to load data from multiple ROOT files, apply a simple filter to select two branches, define variables, apply a cut, and create a histogram.
 
 ```python
 from f9columnar.root_dataloader import get_root_dataloader
@@ -57,7 +57,9 @@ for events in root_dataloader:
     # ... do something with the arrays
 ```
 
-Doing calculations on arrays inside of workers can be done using a `Processor`. Many processors can be chained together into a `ProcessorsGraph` (DAG). Processors are applied to the arrays in the order given by the topological sort of the DAG. Note that each worker runs the same processor graph on batches of array events and returns the result to the event loop when done. So in the above example there would be 12 (`num_workers`) processor graphs running in parallel on small batches of events. An example of calculating tau visible mass and then applying a cut on this variable is shown below.
+Calculations on arrays within worker processes can be performed using a `Processor`. Multiple processors can be linked together in a `ProcessorsGraph`, forming a directed acyclic graph (DAG). These processors are applied to arrays in the sequence determined by the DAG’s topological order.
+
+Each worker executes the same processor graph on batches of event data and returns the results to the event loop once processing is complete. In the example above, 12 (`num_workers`) processor graphs would be running in parallel, each handling small batches of events. Below is an example demonstrating how to calculate the tau visible mass and apply a cut to this variable.
 
 ```python
 from f9columnar.processors import ProcessorsGraph, CheckpointProcessor
@@ -141,7 +143,7 @@ for processed_graph in dataloader:
     # ... do something with the histograms and arrays
 ```
 
-A higher level of abstraction is also possible using the [`ColumnarEventLoop`](f9columnar/columnar_event_loop.py) class. See benchmark [examples](benchmark/f9columnar_benchmark.py) for some more details.
+A higher level of abstraction is also possible using the [`ColumnarEventLoop`](f9columnar/run.py) class. See benchmark [examples](benchmark/f9columnar_benchmark.py) for some more details.
 
 ## aCT
 
