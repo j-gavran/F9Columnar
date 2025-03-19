@@ -1,6 +1,6 @@
 # F9 Columnar
 
-A lightweight Python package for batch processing of ROOT or HDF5 event data.
+A lightweight Python package for batch processing of ROOT and HDF5 event data.
 
 ### Project description
 
