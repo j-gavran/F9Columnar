@@ -443,9 +443,17 @@ class NtupleHdf5Writer(ArraysHdf5Writer):
         write_mc: bool = True,
         write_data: bool = True,
         name: str = "datasetHDF5Writer",
+        dataset_names: list[str] | None = None,
         **hdf5_kwargs: Any,
     ) -> None:
-        super().__init__(file_path, dataset_names=None, name=name)
+
+        if dataset_names is None:
+            dataset_names = ["mc", "data"]
+
+        if len(dataset_names) != 2:
+            raise ValueError("Dataset names must be a list of two strings!")
+
+        super().__init__(file_path, dataset_names=dataset_names, name=name)
         self.save_node = save_node
         self.chunk_shape = chunk_shape
 
@@ -463,25 +471,26 @@ class NtupleHdf5Writer(ArraysHdf5Writer):
             self.data_column_names = data_column_names
 
         metadata = {}
+        mc_group, data_group = self.dataset_names[0], self.dataset_names[1]
 
         if write_mc:
             self.create_datasets(
-                dataset_names=["mc"],
+                dataset_names=[mc_group],
                 shape=(self.chunk_shape, len(self.mc_column_names)),
                 maxshape=(None, len(self.mc_column_names)),
                 **hdf5_kwargs,
             )
-            metadata["mc_columns"] = self.mc_column_names
+            metadata[f"{mc_group}_columns"] = self.mc_column_names
 
         if write_data:
             self.create_datasets(
                 mode="a" if self.write_mc else "w",
-                dataset_names=["data"],
+                dataset_names=[data_group],
                 shape=(self.chunk_shape, len(self.data_column_names)),
                 maxshape=(None, len(self.data_column_names)),
                 **hdf5_kwargs,
             )
-            metadata["data_columns"] = self.data_column_names
+            metadata[f"{data_group}_columns"] = self.data_column_names
 
         self.add_metadata(metadata)
 
@@ -498,12 +507,12 @@ class NtupleHdf5Writer(ArraysHdf5Writer):
 
         if self.is_data and self.write_data:
             self._current_idx, self._current_shape = self._current_mc_idx, self._current_mc_shape
-            self.write_arrays(arrays, "data", self.data_column_names, self.chunk_shape)
+            self.write_arrays(arrays, self.dataset_names[1], self.data_column_names, self.chunk_shape)
             self._current_mc_idx, self._current_mc_shape = self._current_idx, self._current_shape
 
         if not self.is_data and self.write_mc:
             self._current_idx, self._current_shape = self._current_data_idx, self._current_data_shape
-            self.write_arrays(arrays, "mc", self.mc_column_names, self.chunk_shape)
+            self.write_arrays(arrays, self.dataset_names[0], self.mc_column_names, self.chunk_shape)
             self._current_data_idx, self._current_data_shape = self._current_idx, self._current_shape
 
         return {"processors": processors}
@@ -522,9 +531,19 @@ class NtupleHdf5PileWriter(ArraysHdf5PileWriter):
         write_mc: bool = True,
         write_data: bool = True,
         name: str = "datasetHDF5Writer",
+        dataset_names_map: dict[str, str] | None = None,
         **hdf5_kwargs: Any,
     ) -> None:
-        super().__init__(file_path, n_piles, pile_assignment, dataset_names=["mc", "data"], name=name)
+
+        if dataset_names_map is None:
+            dataset_names = ["mc", "data"]
+        else:
+            dataset_names = [dataset_names_map["mc"], dataset_names_map["data"]]
+
+        if len(dataset_names) != 2:
+            raise ValueError("Dataset names must be a list of two strings!")
+
+        super().__init__(file_path, n_piles, pile_assignment, dataset_names=dataset_names, name=name)
         self.save_node = save_node
         self.chunk_shape = chunk_shape
 
@@ -542,25 +561,26 @@ class NtupleHdf5PileWriter(ArraysHdf5PileWriter):
             self.data_column_names = data_column_names
 
         metadata: dict[str, Any] = {}
+        mc_group, data_group = self.dataset_names[0], self.dataset_names[1]
 
         if write_mc:
             self.create_datasets(
-                dataset_names=self.pile_datasets_dct["mc"],
+                dataset_names=self.pile_datasets_dct[mc_group],
                 shape=(self.chunk_shape, len(self.mc_column_names)),
                 maxshape=(None, len(self.mc_column_names)),
                 **hdf5_kwargs,
             )
-            metadata["mc_columns"] = self.mc_column_names
+            metadata[f"{mc_group}_columns"] = self.mc_column_names
 
         if write_data:
             self.create_datasets(
                 mode="a" if self.write_mc else "w",
-                dataset_names=self.pile_datasets_dct["data"],
+                dataset_names=self.pile_datasets_dct[data_group],
                 shape=(self.chunk_shape, len(self.data_column_names)),
                 maxshape=(None, len(self.data_column_names)),
                 **hdf5_kwargs,
             )
-            metadata["data_columns"] = self.data_column_names
+            metadata[f"{data_group}_columns"] = self.data_column_names
 
         metadata["piles"] = self.pile_datasets_dct
 
@@ -575,10 +595,10 @@ class NtupleHdf5PileWriter(ArraysHdf5PileWriter):
             raise AttributeError("Arrays attribute not found in the processor!")
 
         if self.is_data and self.write_data:
-            self.write_arrays(arrays, "data", self.data_column_names, self.chunk_shape)
+            self.write_arrays(arrays, self.dataset_names[1], self.data_column_names, self.chunk_shape)
 
         if not self.is_data and self.write_mc:
-            self.write_arrays(arrays, "mc", self.mc_column_names, self.chunk_shape)
+            self.write_arrays(arrays, self.dataset_names[0], self.mc_column_names, self.chunk_shape)
 
         return {"processors": processors}
 
