@@ -162,7 +162,6 @@ class Hdf5IteratorDfMaker:
 
         done = []
         for i, split in enumerate(splits):
-
             total = 0
             for hdf5_file, num_entries in num_entries_dct.items():
                 if hdf5_file in done:
@@ -473,7 +472,6 @@ def get_hdf5_dataloader(
     processors: list[Callable[[ArrayLike, dict], tuple[ArrayLike, dict]]] | ProcessorsGraph | None = None,
     dataloader_kwargs: dict[str, Any] | None = None,
 ) -> tuple[DataLoader, int]:
-
     if multiprocessing.get_start_method() == "fork" and num_workers > 0:
         logging.debug("Using 'fork' start method. Consider using 'spawn' or 'forkserver'.")
 

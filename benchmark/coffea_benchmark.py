@@ -17,7 +17,6 @@ proc = psutil.Process()
 
 
 def run(query, chunksize, workers, file):
-
     # https://stackoverflow.com/questions/9551838/how-to-purge-disk-i-o-caches-on-linux
     try:
         subprocess.run("sync", check=True)

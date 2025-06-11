@@ -152,7 +152,6 @@ class UprootIteratorsDfMaker:
 
         done = []
         for i, split in enumerate(splits):
-
             total = 0
             for root_file, num_entries in num_entries_dct.items():
                 if root_file in done:
@@ -357,7 +356,6 @@ def get_root_dataloader(
     root_files_desc_dct: dict[str, dict[str, Any]] | None = None,
     dataloader_kwargs: dict[str, Any] | None = None,
 ) -> tuple[DataLoader, int]:
-
     if multiprocessing.get_start_method() == "fork" and num_workers > 0:
         logging.debug("Using 'fork' start method. Consider using 'spawn' or 'forkserver'.")
 

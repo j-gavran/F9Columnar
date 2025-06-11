@@ -460,7 +460,7 @@ class GroupArrays:
                 if field is not None:
                     raise ValueError("Field name must be None when setting Arrays object!")
                 else:
-                    self.group_arrays[group] = self.group_arrays[group] + new_array
+                    self.group_arrays[group] = self.group_arrays[group] + new_array  # type: ignore
             elif type(new_array) is ak.Array or type(new_array) is np.ndarray:
                 arrays = self.group_arrays[group]
                 arrays[field] = new_array
@@ -472,7 +472,7 @@ class GroupArrays:
                 if field is not None:
                     raise ValueError("Field name must be None when setting Arrays object!")
                 else:
-                    self.group_arrays[group] = new_array
+                    self.group_arrays[group] = new_array  # type: ignore
             elif type(new_array) is np.ndarray:
                 new_array = ak.Array({field: new_array})
             elif type(new_array) is ak.Array:
@@ -515,7 +515,7 @@ class GroupArrays:
             new_group_arrays = copy.deepcopy(self.group_arrays)
 
             if value is None:
-                for group, arrays in self.group_arrays.items():
+                for group, arrays in self.group_arrays.items():  # type: ignore
                     new_group_arrays[group] = arrays[other_value]
 
                 return self.__class__(group_arrays=new_group_arrays)

@@ -291,7 +291,6 @@ class ColumnarEventLoop:
     def run(
         self, mc_only: bool = False, data_only: bool = False
     ) -> ColumnarEventLoop | dict[str, ColumnarEventLoop | None]:
-
         if mc_only and data_only:
             raise ValueError("Cannot run both MC and data only!")
 

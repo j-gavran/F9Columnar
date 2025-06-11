@@ -135,7 +135,6 @@ class ActDriver(ActInterface):
 
         missing = []
         for dir_name in downloaded_dirs:
-
             if os.path.isfile(dir_name):
                 continue
 
