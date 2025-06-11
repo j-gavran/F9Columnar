@@ -495,7 +495,6 @@ class NtupleHistogramMerger(Postprocessor):
         hists: dict[str, Hist],
         hists_metadata: dict[str, dict[str, Any]],
     ) -> dict[str, dict[str, Hist]]:
-
         name_hists_dct: dict[str, dict[str, Hist]] = {}
 
         for hist_name, hist_obj in hists.items():

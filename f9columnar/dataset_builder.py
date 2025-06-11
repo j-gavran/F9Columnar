@@ -388,7 +388,6 @@ class NtupleDatasetBuilder(DatasetBuilder):
         users: list[str] | None = None,
         return_base_files: bool = False,
     ) -> tuple[list[str], list[str]] | list[str]:
-
         root_base_files = [f"{f}.tree.root" for f in files]
 
         if self.ntuple_location == "rucio":
@@ -527,7 +526,9 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
         return self
 
-    def init(self, processors: ProcessorsGraph | None = None) -> tuple[
+    def init(
+        self, processors: ProcessorsGraph | None = None
+    ) -> tuple[
         list[NtupleMCDataset] | list[NtupleMergedPhysicsDataset],
         list[NtupleDataDataset] | list[NtupleMergedPhysicsDataset],
     ]:

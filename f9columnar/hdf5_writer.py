@@ -72,7 +72,7 @@ class ArraysHdf5Writer(Postprocessor):
         if maxshape is not None and shape is None:
             raise ValueError("Shape must be provided if maxshape is provided!")
 
-        if chunks is None and maxshape or compression:
+        if maxshape is not None or compression:
             logging.info("Auto-chunking is enabled by default, if you use compression or maxshape.")
             chunks = True
 
@@ -298,7 +298,7 @@ class ArraysHdf5PileWriter(ArraysHdf5Writer):
         return self.piles_info_dct[self.current_dataset_name][self.current_pile_name]["current_idx"]
 
     @property
-    def current_pile_shape(self) -> int:
+    def current_pile_shape(self) -> int | None:
         return self.piles_info_dct[self.current_dataset_name][self.current_pile_name]["current_shape"]
 
     def write_arrays(
@@ -344,7 +344,7 @@ class ArraysHdf5PileWriter(ArraysHdf5Writer):
 
             self.set_current_pile_idx(stop_idx)
 
-            if self.current_pile_idx > self.current_pile_shape:
+            if self.current_pile_idx > self.current_pile_shape:  # type: ignore
                 resize = (stop_idx, chunk_array.shape[1])
                 self.set_current_pile_shape(stop_idx)
             else:
@@ -446,7 +446,6 @@ class NtupleHdf5Writer(ArraysHdf5Writer):
         dataset_names: list[str] | None = None,
         **hdf5_kwargs: Any,
     ) -> None:
-
         if dataset_names is None:
             dataset_names = ["mc", "data"]
 
@@ -534,7 +533,6 @@ class NtupleHdf5PileWriter(ArraysHdf5PileWriter):
         dataset_names_map: dict[str, str] | None = None,
         **hdf5_kwargs: Any,
     ) -> None:
-
         if dataset_names_map is None:
             dataset_names = ["mc", "data"]
         else:

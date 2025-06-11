@@ -1,5 +1,15 @@
 # F9 Columnar
 
+<div align="center">
+
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+[![python](https://img.shields.io/badge/-Python_3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![pytorch](https://img.shields.io/badge/-PyTorch_2.7-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
+[![License](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
+[![pytorch](https://img.shields.io/pypi/v/f9columnar)](https://pypi.org/project/f9columnar/0.2.6/)
+
+</div>
+
 A lightweight Python package for batch processing of ROOT and HDF5 event data.
 
 ### Project description
@@ -144,153 +154,3 @@ for processed_graph in dataloader:
 ```
 
 A higher level of abstraction is also possible using the [`ColumnarEventLoop`](f9columnar/run.py) class. See benchmark [examples](benchmark/f9columnar_benchmark.py) for some more details.
-
-## aCT
-
-Basic job submitting to Slovenian grid is also possible using aCT. Currently it only supports Ntuple analysis data format from rucio (for [R21](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/MultiLeptonAnalysis) and [R25](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/EnhancedCPToolkit)).
-
-### Installation
-
-[ARC](https://doc.vega.izum.si/arc) Control Tower (aCT) is a system for submitting and managing payloads on ARC (and other) Computing Elements. It is used to submit jobs on sites in Slovenia. Install aCT client from the repository with the following command to the virtual environment (or with poetry):
-
-```shell
-pip install "git+https://github.com/ARCControlTower/aCT.git@test#subdirectory=src/act/client/aCT-client"
-```
-
-The command `act` is available in `PATH` as the virtual environment is activated. See the scripts in the [`submit`](f9columnar/submit/) directory for further details.
-
-### Voms proxy setup
-
-Note that it is recommended to be in `/atlas/si` group and make the proxy with it. Active it using (in a separate terminal):
-
-```shell
-setupATLAS
-lsetup emi
-voms-proxy-init --valid 96:0 --voms atlas:/atlas/si
-```
-
-To propagate the proxy to the system use
-
-```shell
-act proxy
-```
-
-At this point you are ready to use aCT.
-
-## Examples
-
-- [Mini-analysis](https://gitlab.cern.ch/jgavrano/columnar-seesaw)
-- [Converting ROOT to HDF5](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML/-/blob/main/seesaw/fakes/hdf5_converter.py?ref_type=heads)
-- [HDF5 Dataloader for ML](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML/-/blob/main/seesaw/fakes/hdf5_dataloader.py?ref_type=heads)
-- [Histogramming](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML/-/blob/main/seesaw/fakes/el_fake_hists.py?ref_type=heads)
-
-## Development
-
-### Development install
-
-Use [poetry](https://python-poetry.org/) to install the required packages:
-
-```shell
-poetry config cache-dir $PWD
-poetry config virtualenvs.in-project true
-poetry install -E torch
-```
-
-Note: this environment should be duplicated for batch processing on dCache.
-
-### Making a portable venv with conda
-
-Make sure you have [Miniconda](https://docs.anaconda.com/miniconda/) installed:
-
-```shell
-mkdir miniconda3
-wget https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -O miniconda3/miniconda.sh
-bash miniconda3/miniconda.sh -b -u -p miniconda3
-rm -rf miniconda3/miniconda.sh
-miniconda3/bin/conda init bash
-```
-
-`init` command will add some path variables to your `~/.bashrc` that you can delete when done.
-
-To test conda install use:
-
-```shell
-conda -V
-```
-
-Next, make a virtual environment:
-
-```shell
-conda create -n batch_venv python=3.12.4
-source activate batch_venv
-```
-
-Install the required packages:
-
-```shell
-pip install f9columnar
-pip install torch --index-url https://download.pytorch.org/whl/cpu
-```
-
-In order to make this environment portable use [conda-pack](https://conda.github.io/conda-pack/):
-
-```shell
-conda install conda-pack
-conda pack
-conda deactivate
-```
-
-On remote machine unpack the environment:
-
-```shell
-tar -xzf batch_venv.tar.gz
-source batch_venv/bin/activate
-conda-unpack
-```
-
-### dCache
-
-Basic instructions can be found [here](https://doc.sling.si/en/navodila/podatki/).
-
-To upload the above described venv to dCache use:
-
-```shell
-arccp batch_venv.tar davs://dcache.sling.si:2880/atlas/jang/
-```
-
-where you can make your own directory with `arcmkdir`.
-
-### lxplus venv setup
-
-Log into lxplus:
-```shell
-ssh <name>@lxplus.cern.ch
-```
-
-Since we want custom python packages and installing on `afs` is not recommended, we will use `eos`:
-```shell
-cd /eos/user/j/jgavrano
-```
-
-Source an LCG release to use as base:
-```shell
-setupATLAS
-lsetup "views LCG_105b x86_64-el9-gcc13-opt"
-```
-
-Setup `venv` and install required packages from `requirements`:
-```shell
-PYTHONUSERBASE=/eos/user/j/jgavrano/F9Columnar/ pip3 install --user --no-cache-dir -r requirements.txt
-```
-
-Test with libraries in `eos`:
-```shell
-PYTHONPATH=/eos/user/j/jgavrano/F9Columnar/lib/python3.9/site-packages/:$PYTHONPATH python3 <script_name>.py
-```
-
-Setup python with custom `venv`:
-```shell
-export PYTHONPATH=/eos/user/j/jgavrano/F9Columnar/lib/python3.9/site-packages/:$PYTHONPATH
-```
-
-To make it public go to cernbox website and share it with `atlas-current-physicists`.
