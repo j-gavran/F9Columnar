@@ -59,9 +59,9 @@ class ArraysHdf5Writer(Postprocessor):
         self,
         mode: str = "w",
         dataset_names: list[str] | None = None,
-        shape: tuple[int, int] | None = None,
+        shape: tuple[int, int] | tuple[int, int, int] | None = None,
         chunks: bool = False,
-        maxshape: tuple[int | None, int] | None = None,
+        maxshape: tuple[int | None, int] | tuple[int | None, int, int] | None = None,
         dtype: str = "float32",
         compression: str = "lzf",
         compression_opts: int | None = None,
@@ -597,6 +597,374 @@ class NtupleHdf5PileWriter(ArraysHdf5PileWriter):
 
         if not self.is_data and self.write_mc:
             self.write_arrays(arrays, self.dataset_names[0], self.mc_column_names, self.chunk_shape)
+
+        return {"processors": processors}
+
+
+class PhysicsObjectDatasetHdf5Writer(ArraysHdf5Writer):
+    def __init__(
+        self,
+        file_path: str,
+        flat_column_names: list[str] | None = None,
+        jagged_column_names: dict[str, list[str]] | None = None,
+        chunk_shape: int = 1000,
+        max_lengths: dict[str, int] | int = 10,
+        pad_values: dict[str, float] | float | None = 0.0,
+        n_piles: int | None = None,
+        pile_assignment: str = "random",
+        save_node: str = "output",
+        **hdf5_kwargs,
+    ) -> None:
+        """Generalized HDF5 writer for physics objects. It supports both flat and jagged arrays.
+
+        Parameters
+        ----------
+        file_path : str
+            Path to the created HDF5 file.
+        flat_column_names : list[str] | None, optional
+            List of flat column names to be saved in the HDF5 file. If None, jagged_column_names must be provided.
+        jagged_column_names : dict[str, list[str]] | None, optional
+            Dictionary of jagged column names to be saved in the HDF5 file. The keys are the names of the physics
+            objects (e.g. electrons, jets, etc.), and the values are lists of column names for each physics object.
+            If None, flat_column_names must be provided.
+        chunk_shape : int, optional
+            Number of events to be saved in each chunk. This is used to split the data into chunks for writing.
+        max_lengths : dict[str, int] | int, optional
+            Maximum length of the jagged arrays. If an int is provided, it will be used for all jagged arrays.
+            If a dictionary is provided, the keys must match the keys in jagged_column_names and the values are the
+            maximum lengths for each jagged array.
+        pad_values : dict[str, float] | float | None, optional
+            Values to pad the jagged arrays with. If a float is provided, it will be used for all jagged arrays.
+            If a dictionary is provided, the keys must match the keys in jagged_column_names and the values are the
+            pad values for each jagged array. If None, no padding will be applied and the resulting arrays will be
+            numpy masked arrays.
+        n_piles : int | None, optional
+            Number of piles to split the data into. If None, the data will be saved in a single dataset.
+        pile_assignment : str, optional
+            Method of assigning data to piles. Can be 'deque' or 'random'. If 'deque', the data will be assigned to
+            piles in a double-ended queue fashion. If 'random', the data will be assigned to piles randomly.
+        save_node : str, optional
+            Name of the node in the processor that contains the arrays to be saved. Default is "output".
+
+        """
+        super().__init__(
+            file_path,
+            dataset_names=None,
+            name="physicsObjectDatasetHdf5Writer",
+            **hdf5_kwargs,
+        )
+        if flat_column_names is None and jagged_column_names is None:
+            raise ValueError("At least one of flat_column_names or jagged_column_names must be provided.")
+
+        self.chunk_shape = chunk_shape
+
+        self.n_piles = n_piles
+        self.pile_assignment = pile_assignment
+
+        self.save_node = save_node
+
+        self.object_info_dct: dict[str, dict[str, int]] = {}
+        self.object_piles_info_dct: dict[str, dict[int, dict[str, int]]] = {}
+
+        self.object_column_names_dct: dict[str, list[str]] = {}
+
+        self.pad_values: dict[str, float] | None = None
+        self.max_lengths: dict[str, int] | None = None
+
+        _metadata: dict[str, Any] = {}
+
+        if flat_column_names is not None:
+            self.write_flat = True
+            _flat_meatdata = self._create_event_datasets(flat_column_names, **hdf5_kwargs)
+            _metadata.update(_flat_meatdata)
+        else:
+            self.write_flat = False
+
+        if jagged_column_names is not None:
+            self.write_jagged = True
+
+            self._set_max_lengths(jagged_column_names, max_lengths)
+            self._set_pad_values(jagged_column_names, pad_values)
+
+            _jagged_metadata = self._create_jagged_datasets(jagged_column_names, **hdf5_kwargs)
+            _metadata.update(_jagged_metadata)
+        else:
+            self.write_jagged = False
+
+        _piles_metadata: dict[str, list[str]] = {}
+        if "events_piles" in _metadata:
+            _piles_metadata["events"] = _metadata["events_piles"]
+            _metadata.pop("events_piles")
+
+        if "jagged_piles" in _metadata:
+            _piles_metadata.update(_metadata["jagged_piles"])
+            _metadata.pop("jagged_piles")
+
+        if len(_piles_metadata) != 0:
+            _metadata["piles"] = _piles_metadata
+
+        self.add_metadata(_metadata)
+
+        self.pile_deque: deque[int] | None = None
+
+        if self.n_piles is not None and self.pile_assignment == "deque":
+            self.pile_deque = deque(range(self.n_piles))
+
+        self.current_dataset_name: str
+        self._current_pile_idx = 0
+
+    def _set_max_lengths(self, jagged_column_names: dict[str, list[str]], max_lengths: dict[str, int] | int) -> None:
+        if type(max_lengths) is int:
+            self.max_lengths = {column_name: max_lengths for column_name in jagged_column_names.keys()}
+        elif type(max_lengths) is dict:
+            self.max_lengths = max_lengths
+        else:
+            raise TypeError("max_lengths must be an int or a dictionary with column names as keys.")
+
+    def _set_pad_values(
+        self, jagged_column_names: dict[str, list[str]], pad_values: dict[str, float] | float | None
+    ) -> None:
+        if pad_values is None:
+            self.pad_values = None
+        elif type(pad_values) is float:
+            self.pad_values = {column_name: pad_values for column_name in jagged_column_names.keys()}
+        elif type(pad_values) is dict:
+            self.pad_values = pad_values
+        else:
+            raise TypeError("pad_values must be a float, None or a dictionary with column names as keys.")
+
+    def _create_event_datasets(self, flat_column_names: list[str], **hdf5_kwargs) -> dict[str, list[str]]:
+        _metadata: dict[str, Any] = {}
+
+        if self.n_piles is None:
+            dataset_names = ["events"]
+        else:
+            dataset_names = [f"events/p{p}" for p in range(self.n_piles)]
+
+        self.create_datasets(
+            mode="w",
+            dataset_names=dataset_names,
+            shape=(self.chunk_shape, len(flat_column_names)),
+            maxshape=(None, len(flat_column_names)),
+            **hdf5_kwargs,
+        )
+
+        _metadata["events_columns"] = flat_column_names
+
+        if self.n_piles is None:
+            self.object_info_dct["events"] = {"current_idx": 0, "current_shape": self.chunk_shape}
+        else:
+            self.object_piles_info_dct["events"] = {}
+            for p in range(self.n_piles):
+                self.object_piles_info_dct["events"][p] = {
+                    "current_idx": 0,
+                    "current_shape": self.chunk_shape,
+                }
+
+        self.object_column_names_dct["events"] = flat_column_names
+
+        if self.n_piles is not None:
+            _metadata["events_piles"] = [f"p{i}" for i in range(self.n_piles)]
+
+        return _metadata
+
+    def _create_jagged_datasets(self, jagged_column_names: dict[str, list[str]], **hdf5_kwargs) -> dict[str, list[str]]:
+        _metadata: dict[str, Any] = {}
+        _piles_metadata: dict[str, list[str]] = {}
+
+        for physics_object_name, physics_object_column_names in jagged_column_names.items():
+            if self.n_piles is None:
+                dataset_names = [physics_object_name]
+            else:
+                dataset_names = [f"{physics_object_name}/p{p}" for p in range(self.n_piles)]
+
+            if self.max_lengths is None:
+                raise ValueError(f"max_lengths must be provided for {physics_object_name} datasets!")
+
+            max_length = self.max_lengths[physics_object_name]
+
+            self.create_datasets(
+                mode="a" if self.write_flat else "w",
+                dataset_names=dataset_names,
+                shape=(self.chunk_shape, max_length, len(physics_object_column_names)),
+                maxshape=(None, max_length, len(physics_object_column_names)),
+                **hdf5_kwargs,
+            )
+
+            _metadata[f"{physics_object_name}_columns"] = physics_object_column_names
+
+            if self.n_piles is None:
+                self.object_info_dct[physics_object_name] = {"current_idx": 0, "current_shape": self.chunk_shape}
+            else:
+                self.object_piles_info_dct[physics_object_name] = {}
+                for p in range(self.n_piles):
+                    self.object_piles_info_dct[physics_object_name][p] = {
+                        "current_idx": 0,
+                        "current_shape": self.chunk_shape,
+                    }
+
+                _piles_metadata[physics_object_name] = [f"p{i}" for i in range(self.n_piles)]
+
+            self.object_column_names_dct[physics_object_name] = physics_object_column_names
+
+        if self.n_piles is not None:
+            _metadata["jagged_piles"] = _piles_metadata
+
+        return _metadata
+
+    def _get_flat_arrays(self, arrays: ak.Array, column_names: list[str]) -> np.ndarray:
+        save_arrays = []
+
+        for column_name in column_names:
+            if column_name not in arrays.fields:
+                raise RuntimeError(f"Column {column_name} not found in arrays!")
+
+            column = ak.to_numpy(arrays[column_name])
+            column = column[:, None]
+            save_arrays.append(column)
+
+        return np.concatenate(save_arrays, axis=-1)
+
+    def _get_jagged_arrays(self, arrays: ak.Array, column_names: list[str]) -> np.ndarray:
+        save_arrays = []
+
+        for column_name in column_names:
+            if column_name not in arrays.fields:
+                raise RuntimeError(f"Column {column_name} not found in arrays!")
+
+            column_matrix = arrays[column_name]
+
+            if self.max_lengths is not None:
+                column_matrix = ak.pad_none(column_matrix, self.max_lengths[self.current_dataset_name], clip=True)
+
+            if self.pad_values is not None:
+                column_matrix = ak.fill_none(column_matrix, self.pad_values[self.current_dataset_name])
+
+            column_matrix = ak.to_numpy(column_matrix)
+            column_matrix = column_matrix[:, :, None]
+
+            save_arrays.append(column_matrix)
+
+        return np.concatenate(save_arrays, axis=-1)
+
+    def get_pile_idx(self) -> int:
+        if self.n_piles is None:
+            raise RuntimeError("n_piles is not set!")
+
+        if self.pile_assignment == "deque":
+            if self.pile_deque is None:
+                raise RuntimeError("Pile deque is not initialized!")
+
+            idx = self.pile_deque[0]
+            self.pile_deque.rotate(-1)
+            return idx
+        else:
+            return np.random.choice(self.n_piles)
+
+    def set_current_idx(self, value: int) -> None:
+        if self.n_piles is None:
+            self.object_info_dct[self.current_dataset_name]["current_idx"] = value
+        else:
+            self.object_piles_info_dct[self.current_dataset_name][self.current_pile_idx]["current_idx"] = value
+
+        return None
+
+    def set_current_shape(self, value: int) -> None:
+        if self.n_piles is None:
+            self.object_info_dct[self.current_dataset_name]["current_shape"] = value
+        else:
+            self.object_piles_info_dct[self.current_dataset_name][self.current_pile_idx]["current_shape"] = value
+
+        return None
+
+    def set_current_pile_idx(self, value: int) -> None:
+        self._current_pile_idx = value
+        return None
+
+    @property
+    def current_idx(self) -> int:
+        if self.n_piles is None:
+            return self.object_info_dct[self.current_dataset_name]["current_idx"]
+        else:
+            return self.object_piles_info_dct[self.current_dataset_name][self.current_pile_idx]["current_idx"]
+
+    @property
+    def current_shape(self) -> int:
+        if self.n_piles is None:
+            return self.object_info_dct[self.current_dataset_name]["current_shape"]
+        else:
+            return self.object_piles_info_dct[self.current_dataset_name][self.current_pile_idx]["current_shape"]
+
+    @property
+    def current_pile_idx(self) -> int:
+        return self._current_pile_idx
+
+    def write_object_arrays(
+        self,
+        arrays: ak.Array,
+        dataset_name: str,
+        column_names: list[str],
+        pile_idx_lst: list[int],
+        is_flat: bool = True,
+    ) -> None:
+        self.current_dataset_name = dataset_name
+
+        if is_flat:
+            save_arrays = self._get_flat_arrays(arrays, column_names)
+        else:
+            save_arrays = self._get_jagged_arrays(arrays, column_names)
+
+        array_chunks = len(save_arrays) // self.chunk_shape + 1
+        chunk_save_arrays = np.array_split(save_arrays, array_chunks)
+
+        for i, chunk_array in enumerate(chunk_save_arrays):
+            n_chunk = len(chunk_array)
+
+            start_idx = self.current_idx
+            stop_idx = start_idx + n_chunk
+
+            self.set_current_idx(stop_idx)
+
+            if self.current_idx > self.current_shape:
+                if is_flat:
+                    resize = (stop_idx, chunk_array.shape[1])
+                else:
+                    resize = (stop_idx, self.max_lengths[self.current_dataset_name], chunk_array.shape[2])  # type: ignore
+
+                self.set_current_shape(stop_idx)
+            else:
+                resize = None
+
+            if self.n_piles is None:
+                current_dataset_name = self.current_dataset_name
+            else:
+                current_dataset_name = f"{self.current_dataset_name}/p{self.current_pile_idx}"
+                self.set_current_pile_idx(pile_idx_lst[i])
+
+            self.add_data(chunk_array, current_dataset_name, idx=(start_idx, stop_idx), resize=resize)
+
+    def run(self, processors: dict[str, Processor]) -> dict[str, dict[str, Processor]]:
+        arrays_processor = processors[self.save_node]
+
+        if hasattr(arrays_processor, "arrays"):
+            arrays = arrays_processor.arrays
+        else:
+            raise AttributeError("Arrays attribute not found in the processor!")
+
+        if self.n_piles is not None:
+            n_add_iters = len(arrays) // self.chunk_shape + 1
+            pile_idx_lst = [self.get_pile_idx() for _ in range(n_add_iters)]
+        else:
+            pile_idx_lst = []
+
+        for physics_object_name, physics_object_column_names in self.object_column_names_dct.items():
+            self.write_object_arrays(
+                arrays,
+                dataset_name=physics_object_name,
+                column_names=physics_object_column_names,
+                pile_idx_lst=pile_idx_lst,
+                is_flat=(physics_object_name == "events"),
+            )
 
         return {"processors": processors}
 
