@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import awkward as ak
+import numpy as np
 import pandas as pd
 import torch
 import uproot
@@ -354,6 +355,7 @@ def get_root_dataloader(
     processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
     filter_name: Callable[[str], bool] | None = None,
     root_files_desc_dct: dict[str, dict[str, Any]] | None = None,
+    split_uniform_factor: int | None = None,
     dataloader_kwargs: dict[str, Any] | None = None,
 ) -> tuple[DataLoader, int]:
     if multiprocessing.get_start_method() == "fork" and num_workers > 0:
@@ -362,13 +364,48 @@ def get_root_dataloader(
     if num_workers == -1:
         num_workers = multiprocessing.cpu_count()
 
+    if split_uniform_factor is not None:
+        original_num_workers = num_workers
+        num_workers = 1
+
     if dataloader_kwargs is None:
         dataloader_kwargs = {}
 
     logging.info("Making ROOT dataloader!")
 
-    df_maker = UprootIteratorsDfMaker(name, files, key, step_size, num_workers if num_workers > 0 else 1)
+    df_maker = UprootIteratorsDfMaker(name, files, key, step_size, num_workers)
     worker_iteratorts_df = df_maker.make()
+
+    if split_uniform_factor is not None:
+        logging.info(f"Splitting the dataset into {split_uniform_factor} uniform parts.")
+
+        uniform_dct: dict[str, list[Any]] = {"worker_id": [], "file": [], "start": [], "stop": [], "step_size": []}
+        for _, row in worker_iteratorts_df.iterrows():
+            start, stop, step_size = row["start"], row["stop"], row["step_size"]
+            total_num_entries = stop - start
+
+            splits = [total_num_entries // split_uniform_factor] * split_uniform_factor
+            splits[-1] += total_num_entries % split_uniform_factor
+
+            current_start = start
+            for split_idx in range(split_uniform_factor):
+                split_size = splits[split_idx]
+                new_start = current_start
+                new_stop = new_start + split_size
+                current_start = new_stop
+
+                new_step_size = min(step_size, new_stop - new_start)
+
+                uniform_dct["worker_id"].append(row["worker_id"])
+                uniform_dct["file"].append(row["file"])
+                uniform_dct["start"].append(new_start)
+                uniform_dct["stop"].append(new_stop)
+                uniform_dct["step_size"].append(new_step_size)
+
+        worker_iteratorts_df = pd.DataFrame(uniform_dct)
+
+        worker_ids = np.random.choice(np.arange(original_num_workers), size=len(worker_iteratorts_df), replace=True)
+        worker_iteratorts_df["worker_id"] = worker_ids
 
     total_num_entries = df_maker.total_num_entries
 
