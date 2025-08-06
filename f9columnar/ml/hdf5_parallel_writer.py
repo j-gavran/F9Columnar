@@ -8,7 +8,7 @@ import awkward as ak
 import h5py
 import numpy as np
 
-from f9columnar.ml.hdf5_writer_postprocessor import ArraysHdf5Writer
+from f9columnar.ml.hdf5_writer import ArraysHdf5Writer
 from f9columnar.processors import Processor
 
 
