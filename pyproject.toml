@@ -32,6 +32,8 @@ mplhep = "^0.3.50"
 uproot = "^5.3.10"
 awkward = "^2.6.7"
 vector = "^1.4.1"
+scikit-learn = "^1.6.1"
+imbalanced-learn = "^0.13.0"
 hist = { extras = ["plot"], version = "^2.7.3" }
 
 [tool.poetry.extras]

@@ -5,17 +5,22 @@ import os
 import time
 from functools import lru_cache, wraps
 from pathlib import Path
+from typing import Any
 
+from rich.console import RenderableType
 from rich.logging import RichHandler
 from rich.progress import (
     BarColumn,
     MofNCompleteColumn,
     Progress,
+    ProgressColumn,
     SpinnerColumn,
     TextColumn,
     TimeElapsedColumn,
     TimeRemainingColumn,
 )
+from rich.style import Style
+from rich.text import Text
 
 FILE_NAME_FORMAT = "{year:04d}{month:02d}{day:02d}-" + "{hour:02d}{minute:02d}{second:02d}.log"
 LOGGER_PATH = "logs"
@@ -183,5 +188,26 @@ def get_progress():
         TimeElapsedColumn(),
         TextColumn("Remaining:"),
         TimeRemainingColumn(),
+    )
+    return Progress(*progress_columns, auto_refresh=True)
+
+
+class BatchesProcessedColumn(ProgressColumn):
+    def __init__(self, style: str | Style) -> None:
+        self.style = style
+        super().__init__()
+
+    def render(self, task: Any) -> RenderableType:
+        return Text(f"Batch: {int(task.completed)}", style=self.style)
+
+
+def get_batch_progress() -> Progress:
+    progress_columns = (
+        SpinnerColumn(spinner_name="aesthetic", speed=1.0, style="bold green"),
+        TextColumn("[progress.description]{task.description} |"),
+        BatchesProcessedColumn(style="white"),
+        TextColumn("|"),
+        TextColumn("Elapsed:"),
+        TimeElapsedColumn(),
     )
     return Progress(*progress_columns, auto_refresh=True)

@@ -284,7 +284,12 @@ class ProcessorsGraph:
 
     def fit(self, *args: Any, **kwargs: Any) -> dict[str, Processor]:
         if self.copy_processors:
-            processors = copy.deepcopy(self.processors)
+            processors = {}
+            for name, processor in self.processors.items():
+                if processor.allow_copy:
+                    processors[name] = copy.deepcopy(processor)
+                else:
+                    processors[name] = processor
         else:
             processors = self.processors
 
@@ -361,7 +366,7 @@ class ProcessorsGraph:
 
 
 class Processor(ABC):
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, allow_copy: bool = True) -> None:
         """Base class for processors. All processors should inherit from this class. Run method gets called in the `fit`
         method of the ProcessorsGraph.
 
@@ -391,6 +396,7 @@ class Processor(ABC):
 
         """
         self.name = name
+        self.allow_copy = allow_copy
 
         self.worker_id: int | None = None
         self.previous_processors: dict[str, Processor] | None = None
@@ -517,7 +523,7 @@ class PostprocessorsGraph(ProcessorsGraph):
 
 
 class Postprocessor(Processor):
-    def __init__(self, name: str, save_path: str | None = None) -> None:
+    def __init__(self, name: str, save_path: str | None = None, allow_copy: bool = False) -> None:
         """Postprocessor base class. All postprocessors should inherit from this class.
 
         Parameters
@@ -527,7 +533,7 @@ class Postprocessor(Processor):
         save_path : str, optional
             Path with file name to save the postprocessor results in the save method, by default None.
         """
-        super().__init__(name)
+        super().__init__(name, allow_copy)
 
         if save_path is not None:
             os.makedirs("/".join(save_path.split("/")[:-1]), exist_ok=True)
