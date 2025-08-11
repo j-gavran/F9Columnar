@@ -230,6 +230,9 @@ class DatasetHdf5Writer(BaseArraysHdf5Writer):
         else:
             raise AttributeError("Arrays attribute not found in the processor!")
 
+        if len(arrays) == 0:
+            return {"processors": processors}
+
         self.write_arrays(arrays, self.dataset_names[0], self.column_names, self.chunk_shape)
 
         return {"processors": processors}
@@ -306,6 +309,9 @@ class NtupleHdf5Writer(BaseArraysHdf5Writer):
             arrays = arrays_processor.arrays
         else:
             raise AttributeError("Arrays attribute not found in the processor!")
+
+        if len(arrays) == 0:
+            return {"processors": processors}
 
         if self.is_data and self.write_data:
             self._current_idx, self._current_shape = self._current_mc_idx, self._current_mc_shape
