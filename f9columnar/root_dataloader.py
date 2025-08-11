@@ -4,6 +4,7 @@ import copy
 import logging
 import os
 from collections.abc import Callable, Iterator
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -17,7 +18,6 @@ from torch.utils.data import DataLoader, IterableDataset
 
 from f9columnar.processors import Processor, ProcessorsGraph
 from f9columnar.utils.helpers import get_file_size
-from f9columnar.utils.loggers import get_progress
 
 
 @dataclass
@@ -66,11 +66,7 @@ class RootFiles:
     total_file_size: float = 0.0
     total_num_entries: int = 0
 
-    def __post_init__(self) -> None:
-        progress = get_progress()
-        progress.start()
-        bar = progress.add_task("Preparing ROOT files", total=len(self.file_names))
-
+    def load(self) -> RootFiles:
         for i, file_name in enumerate(self.file_names):
             if type(self.key) is list:
                 root_file = RootFile(file_name, self.key[i])
@@ -78,8 +74,6 @@ class RootFiles:
                 root_file = RootFile(file_name, self.key)
             else:
                 raise ValueError(f"Key {self.key} is not a valid type.")
-
-            progress.update(bar, advance=1)
 
             root_file = root_file.open()
 
@@ -98,7 +92,7 @@ class RootFiles:
             self.total_file_size += root_file.file_size
             self.total_num_entries += num_entries
 
-        progress.stop()
+        return self
 
     def __getitem__(self, file_name: str) -> RootFile:
         return self.files_dct[file_name]
@@ -131,8 +125,49 @@ class UprootIteratorsDfMaker:
 
         logging.info(info_str)
 
+    @staticmethod
+    def _run_get_root_files(files_lst: list[str], key: str | list[str], it) -> RootFiles:
+        return RootFiles(files_lst, key).load()
+
+    def _join_root_files(self, root_files: list[RootFiles]) -> RootFiles:
+        combined_files, combined_file_size_dct, combined_num_entries_dct = {}, {}, {}
+
+        total_file_size, total_num_entries = 0.0, 0
+
+        for root_file in root_files:
+            combined_files.update(root_file.files_dct)
+            combined_file_size_dct.update(root_file.file_size_dct)
+            combined_num_entries_dct.update(root_file.num_entries_dct)
+
+            total_file_size += root_file.total_file_size
+            total_num_entries += root_file.total_num_entries
+
+        return RootFiles(
+            list(combined_files.keys()),
+            key=self.key,
+            files_dct=combined_files,
+            file_size_dct=combined_file_size_dct,
+            num_entries_dct=combined_num_entries_dct,
+            total_file_size=total_file_size,
+            total_num_entries=total_num_entries,
+        )
+
     def _split(self) -> list[dict[str, list[int]]]:
-        root_files = RootFiles(self.files, self.key)
+        logging.info("Preparing ROOT files (this may take a while).")
+
+        jobs_idx_split = np.array_split(np.arange(len(self.files)), self.num_workers)
+
+        with ProcessPoolExecutor(max_workers=self.num_workers) as executor:
+            futures = []
+            for it, job_idx in enumerate(jobs_idx_split):
+                files_lst = [self.files[i] for i in job_idx]
+                futures.append(executor.submit(self._run_get_root_files, files_lst, self.key, it))
+
+        root_files_results = []
+        for future in futures:
+            root_files_results.append(future.result())
+
+        root_files = self._join_root_files(root_files_results)
 
         self._log_info(root_files.total_file_size, root_files.total_num_entries)
 

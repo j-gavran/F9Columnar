@@ -561,7 +561,10 @@ class Hdf5WriterProcessor(Processor):
 
             writer.add_data(chunk_arrays_dct, current_dataset_name, idx=(start_idx, stop_idx), resize=resize)
 
-    def run(self, arrays: dict[str, Any]) -> dict[str, Any]:
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        if len(arrays) == 0:
+            return {"arrays": arrays}
+
         worker_id = self.reports["worker_id"]  # type: ignore[index]
         self._setup_piles_lst(worker_id)
 
