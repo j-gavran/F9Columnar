@@ -28,19 +28,26 @@ class ProcessorsCollection:
     def __getitem__(self, name: str) -> Processor:
         return self.objects[name]
 
+    def _add_processor(self, processor: Processor) -> None:
+        # Check if processor being added is unique
+        if processor in self.objects.values():
+            raise ValueError(f"{processor.name} already exists in the {self.collection_name} collection!")
+
+        # Check if name of unique processor being added is unique
+        if processor.name in self.objects:
+            raise ValueError(
+                f'Processor with name "{processor.name}" already exists in the {self.collection_name} collection! Choose a unique name.'
+            )
+
+        self.objects[processor.name] = processor
+
     def add(self, *objs: Processor | ProcessorsCollection) -> ProcessorsCollection:
         for obj in objs:
             if isinstance(obj, ProcessorsCollection):
                 for v in obj.objects.values():
-                    if v in self.objects:
-                        raise ValueError(f"{v.name} already exists in the {self.collection_name} collection!")
-                    else:
-                        self.objects[v.name] = v
+                    self._add_processor(v)
             elif isinstance(obj, Processor):
-                if obj in self.objects:
-                    raise ValueError(f"{obj.name} already exists in the {self.collection_name} collection!")
-                else:
-                    self.objects[obj.name] = obj
+                self._add_processor(obj)
             else:
                 raise ValueError(f"Invalid object type {type(obj)}!")
 
