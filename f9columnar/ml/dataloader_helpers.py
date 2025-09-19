@@ -87,7 +87,10 @@ def get_hdf5_metadata(hdf5_file_path: str | list[str], resolve_path: bool = Fals
         hdf5_file_path = resolve_hdf5_path(hdf5_file_path)
 
     with h5py.File(hdf5_file_path, "r") as f:
-        metadata = json.loads(f["metadata"][()])
+        try:
+            metadata = json.loads(f["metadata"][()])
+        except KeyError:
+            return {}
 
     return metadata
 
@@ -377,7 +380,7 @@ def get_column_selection(hdf5_files: str | list[str], column_names: list[str]) -
     selection = ColumnSelection()
 
     for dataset_name in used_columns_dct.keys():
-        if dataset_name in pad_values:
+        if pad_values is not None and dataset_name in pad_values:
             pad_value = float(pad_values[dataset_name])
         else:
             pad_value = None
