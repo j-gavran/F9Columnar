@@ -457,7 +457,7 @@ def get_root_dataloader(
     root_dataloader = DataLoader(
         root_iterable_dataset,
         batch_size=None,
-        num_workers=num_workers,
+        num_workers=num_workers if split_uniform_factor is None else original_num_workers,
         prefetch_factor=prefetch_factor,
         **dataloader_kwargs,
     )

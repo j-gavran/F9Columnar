@@ -44,7 +44,8 @@ class Hdf5WriterProcessor(Processor):
         postprocessor_name: str = "hdf5WriterProcessor",
         flat_column_names: list[str] | None = None,
         jagged_column_names: dict[str, list[str]] | None = None,
-        chunk_shape: int = 1000,
+        default_chunk_shape: int = 1000,
+        custom_chunk_shape_dct: dict[str, int] | None = None,
         max_lengths: dict[str, int] | int = 10,
         pad_values: dict[str, float] | float | None = 0.0,
         n_piles: int | None = None,
@@ -72,6 +73,9 @@ class Hdf5WriterProcessor(Processor):
             If None, flat_column_names must be provided.
         chunk_shape : int, optional
             Number of events to be saved in each chunk. This is used to split the data into chunks for writing.
+        custom_chunk_shape_dct : dict[str, int] | None, optional
+            Dictionary of custom chunk shapes for each physics process. The keys are the names of the physics
+            processes, and the values are the chunk shapes. If None, default_chunk_shape will be used for all processes.
         max_lengths : dict[str, int] | int, optional
             Maximum length of the jagged arrays. If an int is provided, it will be used for all jagged arrays.
             If a dictionary is provided, the keys must match the keys in jagged_column_names and the values are the
@@ -123,7 +127,8 @@ class Hdf5WriterProcessor(Processor):
             logging.info("Reduced metadata enabled.")
 
         self.file_path = file_path
-        self.chunk_shape = chunk_shape
+        self.chunk_shape = default_chunk_shape
+        self.custom_chunk_shape_dct = custom_chunk_shape_dct
 
         if max_workers == 0 or max_workers is None:
             self.max_workers = 1
@@ -449,7 +454,7 @@ class Hdf5WriterProcessor(Processor):
 
         return save_arrays
 
-    def _get_pile_idx(self) -> int:
+    def _get_deque_pile_idx(self) -> int:
         if self.pile_assignment == "deque":
             if self._pile_deque is None:
                 raise RuntimeError("Pile deque is not initialized!")
@@ -458,7 +463,7 @@ class Hdf5WriterProcessor(Processor):
             self._pile_deque.rotate(-1)
             return idx
         else:
-            return np.random.choice(len(self._piles_lst))
+            raise RuntimeError(f"Pile assignment method {self.pile_assignment} not recognized!")
 
     def set_current_idx(self, value: int) -> None:
         self.object_piles_info_dct[self._current_dataset_name][self.current_pile_idx]["current_idx"] = value
@@ -490,6 +495,7 @@ class Hdf5WriterProcessor(Processor):
         dataset_name: str,
         column_names: list[str],
         pile_idx_lst: list[int],
+        custom_chunk_shape: int | None = None,
         is_flat: bool = True,
     ) -> None:
         self._current_dataset_name = dataset_name
@@ -521,10 +527,15 @@ class Hdf5WriterProcessor(Processor):
 
         save_arrays_idx = np.arange(len(arrays))
 
-        array_chunks = (len(arrays) + self.chunk_shape - 1) // self.chunk_shape
+        _chunk_shape = custom_chunk_shape if custom_chunk_shape is not None else self.chunk_shape
+        array_chunks = (len(arrays) + _chunk_shape - 1) // _chunk_shape
+
         chunk_save_arrays_idx = np.array_split(save_arrays_idx, array_chunks)
 
         for i, chunk_array_idx in enumerate(chunk_save_arrays_idx):
+            if len(chunk_array_idx) == 0:
+                continue
+
             real_idx = pile_idx_lst[i]
             self.set_current_pile_idx(real_idx)
 
@@ -568,8 +579,21 @@ class Hdf5WriterProcessor(Processor):
         worker_id = self.reports["worker_id"]  # type: ignore[index]
         self._setup_piles_lst(worker_id)
 
-        n_add_iters = (len(arrays) + self.chunk_shape - 1) // self.chunk_shape
-        pile_idx_lst = [self._get_pile_idx() for _ in range(n_add_iters)]
+        custom_chunk_shape: int | None = None
+
+        if self.custom_chunk_shape_dct is not None:
+            for k in self.custom_chunk_shape_dct.keys():
+                if k in self.reports["file"]:  # type: ignore[index]
+                    custom_chunk_shape = self.custom_chunk_shape_dct[k]
+                    break
+
+        _chunk_shape = custom_chunk_shape if custom_chunk_shape is not None else self.chunk_shape
+        n_add_iters = (len(arrays) + _chunk_shape - 1) // _chunk_shape
+
+        if self.pile_assignment == "random":
+            pile_idx_lst = np.random.randint(0, len(self._piles_lst), size=n_add_iters).tolist()
+        else:
+            pile_idx_lst = [self._get_deque_pile_idx() for _ in range(n_add_iters)]
 
         for physics_object_name, physics_object_column_names in self.object_column_names_dct.items():
             self._write_object_arrays(
@@ -577,6 +601,7 @@ class Hdf5WriterProcessor(Processor):
                 dataset_name=physics_object_name,
                 column_names=physics_object_column_names,
                 pile_idx_lst=pile_idx_lst,
+                custom_chunk_shape=custom_chunk_shape,
                 is_flat=(physics_object_name == "events"),
             )
 
