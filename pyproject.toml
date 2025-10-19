@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "f9columnar"
-version = "0.3.6"
+version = "0.3.7"
 description = "Columnar analysis utils."
 authors = ["Jan Gavranovic <jan.gavranovic@cern.ch>"]
 readme = "README.md"

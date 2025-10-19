@@ -409,18 +409,22 @@ def get_root_dataloader(
     logging.info("Making ROOT dataloader!")
 
     df_maker = UprootIteratorsDfMaker(name, files, key, step_size, num_workers)
-    worker_iteratorts_df = df_maker.make()
+    worker_iterators_df = df_maker.make()
 
     if split_uniform_factor is not None:
+        if split_uniform_factor % num_workers != 0:
+            raise ValueError("split_uniform_factor must be a multiple of num_workers.")
+
         logging.info(f"Splitting the dataset into {split_uniform_factor} uniform parts.")
 
         uniform_dct: dict[str, list[Any]] = {"worker_id": [], "file": [], "start": [], "stop": [], "step_size": []}
-        for _, row in worker_iteratorts_df.iterrows():
+        for _, row in worker_iterators_df.iterrows():
             start, stop, step_size = row["start"], row["stop"], row["step_size"]
             total_num_entries = stop - start
 
-            splits = [total_num_entries // split_uniform_factor] * split_uniform_factor
-            splits[-1] += total_num_entries % split_uniform_factor
+            base = total_num_entries // split_uniform_factor
+            remainder = total_num_entries % split_uniform_factor
+            splits = [base + 1 if i < remainder else base for i in range(split_uniform_factor)]
 
             current_start = start
             for split_idx in range(split_uniform_factor):
@@ -437,16 +441,24 @@ def get_root_dataloader(
                 uniform_dct["stop"].append(new_stop)
                 uniform_dct["step_size"].append(new_step_size)
 
-        worker_iteratorts_df = pd.DataFrame(uniform_dct)
+        worker_iterators_df = pd.DataFrame(uniform_dct)
 
-        worker_ids = np.random.choice(np.arange(original_num_workers), size=len(worker_iteratorts_df), replace=True)
-        worker_iteratorts_df["worker_id"] = worker_ids
+        worker_ids = [i % original_num_workers for i in range(len(worker_iterators_df))]
+        worker_iterators_df["worker_id"] = worker_ids
+
+        df_empty = worker_iterators_df[worker_iterators_df["step_size"] == 0]
+        if len(df_empty) > 0:
+            logging.warning(
+                f"Dropping {len(df_empty)} empty splits due to split_uniform_factor={split_uniform_factor}."
+            )
+
+        worker_iterators_df = worker_iterators_df[worker_iterators_df["step_size"] > 0].reset_index(drop=True)
 
     total_num_entries = df_maker.total_num_entries
 
     root_iterable_dataset = RootIterableDataset(
         name,
-        worker_iteratorts_df,
+        worker_iterators_df,
         processors=processors,
         filter_name=filter_name,
         root_files_desc_dct=root_files_desc_dct,
