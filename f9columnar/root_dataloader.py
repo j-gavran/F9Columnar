@@ -106,11 +106,17 @@ class UprootIteratorsDfMaker:
         key: str | list[str],
         step_size: int,
         num_workers: int,
+        prepare_num_workers: int | None = None,
     ) -> None:
         self.name = name
         self.files, self.key = files, key
         self.num_workers = num_workers
         self.step_size = step_size
+
+        if prepare_num_workers is None:
+            self.prepare_num_workers = num_workers
+        else:
+            self.prepare_num_workers = prepare_num_workers
 
         self.total_num_entries = 0
         self.all_num_entries_dct: dict[str, int] = {}
@@ -126,7 +132,7 @@ class UprootIteratorsDfMaker:
         logging.info(info_str)
 
     @staticmethod
-    def _run_get_root_files(files_lst: list[str], key: str | list[str], it) -> RootFiles:
+    def _run_get_root_files(files_lst: list[str], key: str | list[str]) -> RootFiles:
         return RootFiles(files_lst, key).load()
 
     def _join_root_files(self, root_files: list[RootFiles]) -> RootFiles:
@@ -155,13 +161,13 @@ class UprootIteratorsDfMaker:
     def _split(self) -> list[dict[str, list[int]]]:
         logging.info("Preparing ROOT files (this may take a while).")
 
-        jobs_idx_split = np.array_split(np.arange(len(self.files)), self.num_workers)
+        jobs_idx_split = np.array_split(np.arange(len(self.files)), self.prepare_num_workers)
 
-        with ProcessPoolExecutor(max_workers=self.num_workers) as executor:
+        with ProcessPoolExecutor(max_workers=self.prepare_num_workers) as executor:
             futures = []
-            for it, job_idx in enumerate(jobs_idx_split):
+            for job_idx in jobs_idx_split:
                 files_lst = [self.files[i] for i in job_idx]
-                futures.append(executor.submit(self._run_get_root_files, files_lst, self.key, it))
+                futures.append(executor.submit(self._run_get_root_files, files_lst, self.key))
 
         root_files_results = []
         for future in futures:
@@ -400,15 +406,17 @@ def get_root_dataloader(
         num_workers = multiprocessing.cpu_count()
 
     if split_uniform_factor is not None:
-        original_num_workers = num_workers
+        original_num_workers, prepare_num_workers = num_workers, num_workers
         num_workers = 1
+    else:
+        prepare_num_workers = None
 
     if dataloader_kwargs is None:
         dataloader_kwargs = {}
 
     logging.info("Making ROOT dataloader!")
 
-    df_maker = UprootIteratorsDfMaker(name, files, key, step_size, num_workers)
+    df_maker = UprootIteratorsDfMaker(name, files, key, step_size, num_workers, prepare_num_workers=prepare_num_workers)
     worker_iterators_df = df_maker.make()
 
     if split_uniform_factor is not None:
