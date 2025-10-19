@@ -420,7 +420,7 @@ def get_root_dataloader(
     worker_iterators_df = df_maker.make()
 
     if split_uniform_factor is not None:
-        if split_uniform_factor % num_workers != 0:
+        if split_uniform_factor % original_num_workers != 0:
             raise ValueError("split_uniform_factor must be a multiple of num_workers.")
 
         logging.info(f"Splitting the dataset into {split_uniform_factor} uniform parts.")
