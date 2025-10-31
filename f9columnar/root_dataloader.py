@@ -396,7 +396,7 @@ def get_root_dataloader(
     processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
     filter_name: Callable[[str], bool] | None = None,
     root_files_desc_dct: dict[str, dict[str, Any]] | None = None,
-    split_uniform_factor: int | None = None,
+    partition_size: int | None = None,
     dataloader_kwargs: dict[str, Any] | None = None,
 ) -> tuple[DataLoader, int]:
     if multiprocessing.get_start_method() == "fork" and num_workers > 0:
@@ -405,7 +405,7 @@ def get_root_dataloader(
     if num_workers == -1:
         num_workers = multiprocessing.cpu_count()
 
-    if split_uniform_factor is not None:
+    if partition_size is not None:
         original_num_workers, prepare_num_workers = num_workers, num_workers
         num_workers = 1
     else:
@@ -419,23 +419,23 @@ def get_root_dataloader(
     df_maker = UprootIteratorsDfMaker(name, files, key, step_size, num_workers, prepare_num_workers=prepare_num_workers)
     worker_iterators_df = df_maker.make()
 
-    if split_uniform_factor is not None:
-        if split_uniform_factor % original_num_workers != 0:
-            raise ValueError("split_uniform_factor must be a multiple of num_workers.")
+    if partition_size is not None:
+        if partition_size % original_num_workers != 0:
+            raise ValueError("partition_size must be a multiple of num_workers.")
 
-        logging.info(f"Splitting the dataset into {split_uniform_factor} uniform parts.")
+        logging.info(f"Splitting the dataset into {partition_size} uniform parts.")
 
         uniform_dct: dict[str, list[Any]] = {"worker_id": [], "file": [], "start": [], "stop": [], "step_size": []}
         for _, row in worker_iterators_df.iterrows():
             start, stop, step_size = row["start"], row["stop"], row["step_size"]
             total_num_entries = stop - start
 
-            base = total_num_entries // split_uniform_factor
-            remainder = total_num_entries % split_uniform_factor
-            splits = [base + 1 if i < remainder else base for i in range(split_uniform_factor)]
+            base = total_num_entries // partition_size
+            remainder = total_num_entries % partition_size
+            splits = [base + 1 if i < remainder else base for i in range(partition_size)]
 
             current_start = start
-            for split_idx in range(split_uniform_factor):
+            for split_idx in range(partition_size):
                 split_size = splits[split_idx]
                 new_start = current_start
                 new_stop = new_start + split_size
@@ -456,9 +456,7 @@ def get_root_dataloader(
 
         df_empty = worker_iterators_df[worker_iterators_df["step_size"] == 0]
         if len(df_empty) > 0:
-            logging.warning(
-                f"Dropping {len(df_empty)} empty splits due to split_uniform_factor={split_uniform_factor}."
-            )
+            logging.warning(f"Dropping {len(df_empty)} empty splits due to partition size={partition_size}.")
 
         worker_iterators_df = worker_iterators_df[worker_iterators_df["step_size"] > 0].reset_index(drop=True)
 
@@ -477,7 +475,7 @@ def get_root_dataloader(
     root_dataloader = DataLoader(
         root_iterable_dataset,
         batch_size=None,
-        num_workers=num_workers if split_uniform_factor is None else original_num_workers,
+        num_workers=num_workers if partition_size is None else original_num_workers,
         prefetch_factor=prefetch_factor,
         **dataloader_kwargs,
     )

@@ -9,17 +9,18 @@ from typing import Any, Iterable
 
 import h5py
 import numpy as np
+from numpy.lib import recfunctions
 
 from f9columnar.utils.helpers import dump_json
 
 
 def column_stack_structured_array(structured_array: np.ndarray, fields: list[str] | None = None) -> np.ndarray:
     if fields is None:
-        fields = structured_array.dtype.names
+        fields = list(structured_array.dtype.names)
 
-    stack_lst = [structured_array[field] for field in fields]
+    selected_columns = structured_array[fields]
 
-    return np.stack(stack_lst, axis=len(structured_array.shape), dtype=np.float32)
+    return recfunctions.structured_to_unstructured(selected_columns, dtype=np.float32)
 
 
 def padding_mask(X: np.ndarray, pad_value: float | None) -> np.ndarray | None:

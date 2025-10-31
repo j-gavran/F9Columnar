@@ -22,7 +22,7 @@ class ProcessorsGraph:
         prune_results: bool = True,
         global_attributes: dict[str, Any] | None = None,
         identifier: str = "",
-    ):
+    ) -> None:
         """Direct Acyclic Graph (DAG) composer for processors. Each node is executed sequentially by the `fit` method
         in the order given by the topological sort of the graph. Processor node recieves the results of its predecessors
         as input arguments.
@@ -353,7 +353,7 @@ class ProcessorsGraph:
         A.layout(prog="dot")
 
         if jupyter:
-            from IPython.core.display import SVG, display
+            from IPython.display import SVG, display  # type: ignore[reportMissingImports]
 
             A.draw(file_path, format="svg")
             display(SVG(file_path))

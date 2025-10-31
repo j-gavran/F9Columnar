@@ -21,17 +21,9 @@ from f9columnar.ml.dataloader_helpers import (
 from f9columnar.ml.imbalanced_sampler import ImbalancedSampler
 from f9columnar.ml.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 
-WeightedBatchType = tuple[
-    torch.Tensor,
-    torch.Tensor,
-    torch.Tensor,
-    torch.Tensor,
-    dict[str, Any],
-]
-FullWeightedBatchType = tuple[
-    dict[str, tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]],
-    dict[str, Any],
-]
+BatchType = tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]
+WeightedBatchType = tuple[*BatchType, dict[str, Any]]
+FullWeightedBatchType = tuple[dict[str, BatchType], dict[str, Any]]
 
 
 @dataclass(frozen=True, slots=True, repr=False, eq=False)
@@ -181,26 +173,26 @@ class WeightedBatch:
 
     @property
     def X(self) -> torch.Tensor:
-        return self._X  # type: ignore
+        return self._X  # type: ignore[return-value]
 
     @property
     def y(self) -> torch.Tensor | None:
-        return self._y  # type: ignore
+        return self._y  # type: ignore[return-value]
 
     @property
     def w(self) -> torch.Tensor | None:
-        return self._w  # type: ignore
+        return self._w  # type: ignore[return-value]
 
     @property
     def y_aux(self) -> torch.Tensor | None:
-        return self._y_aux  # type: ignore
+        return self._y_aux  # type: ignore[return-value]
 
     @property
     def feature_shape(self) -> tuple[int, ...]:
         return tuple(self._X.shape)
 
-    def make_batch(self) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
-        return self._X, self._y, self._w, self._y_aux  # type: ignore
+    def make_batch(self) -> BatchType:
+        return self._X, self._y, self._w, self._y_aux  # type: ignore[return-value]
 
     def mask(self, mask: np.ndarray | torch.Tensor) -> WeightedBatch:
         if isinstance(mask, np.ndarray):
@@ -296,9 +288,7 @@ class WeightedDatasetBatch:
 
         return self.__class__(_masked_datasets)
 
-    def make_batch(
-        self,
-    ) -> dict[str, tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]]:
+    def make_batch(self) -> dict[str, BatchType]:
         batch = {}
         for key, ds_batch in self._datasets.items():
             batch[key] = ds_batch.make_batch()
@@ -643,7 +633,7 @@ def remap_labels_lookup(y: np.ndarray, max_label: int, remap_labels: dict[int, i
     return y[mask_unmapped], mask_unmapped
 
 
-def events_collate_fn(batch: Any) -> WeightedBatchType:
+def events_collate_fn(batch: tuple[WeightedDatasetBatch, dict[str, Any]]) -> WeightedBatchType:
     ds, reports = batch[0]["events"], batch[1]
 
     numer_feature_scaler_dct = reports.pop("numer_feature_scaler_dct")
@@ -655,7 +645,7 @@ def events_collate_fn(batch: Any) -> WeightedBatchType:
     return ds.X, ds.y, ds.w, ds.y_aux, reports
 
 
-def full_collate_fn(batch: Any) -> Any:
+def full_collate_fn(batch: tuple[WeightedDatasetBatch, dict[str, Any]]) -> FullWeightedBatchType:
     datasets_batch, reports = batch[0].make_batch(), batch[1]
     return datasets_batch, reports
 
@@ -705,7 +695,7 @@ def get_ml_hdf5_dataloader(
     stage_split_piles: dict[str, list[int] | int] | None = None,
     stage: str | None = None,
     shuffle: bool = False,
-    collate_fn: Callable[[list[WeightedBatch]], Any] | None = None,
+    collate_fn: Callable[[tuple[WeightedDatasetBatch, dict[str, Any]]], Any] | None = None,
     dataset_kwargs: dict[str, Any] | None = None,
     dataloader_kwargs: dict[str, Any] | None = None,
 ) -> tuple[DataLoader, ColumnSelection, int]:

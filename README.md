@@ -10,13 +10,15 @@
 
 </div>
 
-A lightweight Python package for processing of ROOT and HDF5 event data in high energy physics.
+A lightweight Python library for processing of ROOT and HDF5 event data in high energy physics.
 
 ### Project description
 
-This package is designed for efficient handling of large datasets. Built on PyTorch, Awkward Array, and Uproot, it utilizes PyTorch's DataLoader with an IterableDataset to enable parallel processing. It implements a columnar event loop, returning batches of events in a format compatible with standard PyTorch training loops over multiple epochs.
+This library is designed for efficient handling of large datasets. Built on PyTorch, Awkward Array, and Uproot, it utilizes PyTorch's DataLoader with an IterableDataset to enable parallel processing. It implements a columnar event loop, returning batches of events in a format compatible with standard PyTorch training loops over multiple epochs.
 
-It is optimized for machine learning applications, the package provides `RootDataLoader` and `Hdf5DataLoader` classes for data loading from ROOT and HDF5 files. Additionally, it supports parallel data processing through a modular pipeline of processor classes, allowing users to chain operations for complex computations and histogramming.
+It is optimized for machine learning applications, the library provides `RootDataLoader` and `Hdf5DataLoader` classes for data loading from ROOT and HDF5 files. Additionally, it supports parallel data processing through a modular pipeline of processor classes, allowing users to chain operations for complex computations and histogramming.
+
+See [PyHEP 2025 talk](https://indico.cern.ch/event/1566263/timetable/?view=standard#14-from-root-to-pytorch-seamle) for a general overview of the library and its features.
 
 ##  Setup
 
@@ -41,15 +43,24 @@ pip install f9columnar
 
 ## Examples
 
+- [Aim of the library](#aim-of-the-library)
 - [Getting started](#getting-started)
 - [Using processors and histogramming](#using-processors-and-histogramming)
 - [Converting ROOT to HDF5](#converting-root-to-hdf5)
 - [Feature scaling](#feature-scaling)
 - [HDF5 ML DataLoader](#hdf5-ml-dataloader)
 
+### Aim of the library
+
+The main goal of this library is to provide a simple and efficient way to process large ROOT and HDF5 datasets using PyTorch DataLoaders. The library is designed to be modular and extensible, allowing users to easily add new processors and functionality as needed. A common workflow is illustrated in the diagram below:
+
+<div align="center">
+	<img src=docs/f9columnar_flow.svg />
+</div>
+
 ### Getting started
 
-The most basic usage of the package is to load data from ROOT files using the `get_root_dataloader` function. This function returns a PyTorch DataLoader that yields batches of events as Awkward Arrays.
+The most basic usage of the library is to load data from ROOT files using the `get_root_dataloader` function. This function returns a PyTorch DataLoader that yields batches of events as Awkward Arrays.
 
 ```python
 from f9columnar.root_dataloader import get_root_dataloader
@@ -170,24 +181,24 @@ A higher level of abstraction is also possible using the [`ColumnarEventLoop`](f
 
 ### Converting ROOT to HDF5
 
-The package also includes a utility to convert ROOT files to HDF5 format.
+The library also includes a utility to convert ROOT files to HDF5 format.
 
 Event shuffling is supported to randomize the order of events in the output HDF5 file. This is particularly useful for machine learning applications where data order can impact training. This is done using a 2-pass shuffling algorithm that is memory efficient and works well with large datasets:
 
 ```
-first pass:
-create empty datasets called piles p[0], p[1], ..., p[n-1] on disk as HDF5 files
-for step size of events x from a root file i:
-    for chunk of events y:
-        j = random integer in [0, n-1]
-        append y to p[j]
+-- writing step --
+create empty datasets called piles p[0], p[1], ..., p[n - 1]
+for step size of events x from a root file i do
+    for chunk size c of events x do
+        j ← random integer in [0, n - 1]
+        append c to p[j]
 
-second pass:
-for j in [0, n-1] in random order:
+-- reading step --
+for j in [n1, n2] where 0 ≤ n1 < n2 and n1 < n2 ≤ n do
     read all events from p[j] into memory
     shuffle p[j] in memory
-    for batch of events z in p[j]:
-        yield z to DataLoader
+    for batch size of events x in p[j] do
+        yield x to DataLoader
 ```
 
 Below is an example of how to use the [writing utility](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/blob/main/f9columnar/ml/hdf5_writer.py?ref_type=heads#L134). In the example, the dataloader loop is abstracted away using the `ColumnarEventLoop` class.
@@ -261,7 +272,7 @@ Note that variables ending with `*_type` have a special meaning in the HDF5 writ
 
 ### Feature scaling
 
-The package also includes a utility to scale the entire HDF5 dataset using sklearn scalers. This is particularly useful for machine learning applications where feature scaling can improve model performance.
+The library also includes a utility to scale the entire HDF5 dataset using sklearn scalers. This is particularly useful for machine learning applications where feature scaling can improve model performance.
 
 ```python
 from f9columnar.ml.dataset_scaling import DatasetScaler

@@ -50,8 +50,6 @@ class Hdf5WriterProcessor(Processor):
         pad_values: dict[str, float] | float | None = 0.0,
         n_piles: int | None = None,
         pile_assignment: str = "random",
-        save_node: str = "output",
-        merge_piles: bool = True,
         enforce_dtypes: dict[str, str] | None = None,
         full_metadata: bool = False,
         max_workers: int | None = None,
@@ -90,11 +88,6 @@ class Hdf5WriterProcessor(Processor):
         pile_assignment : str, optional
             Method of assigning data to piles. Can be 'deque' or 'random'. If 'deque', the data will be assigned to
             piles in a double-ended queue fashion. If 'random', the data will be assigned to piles randomly.
-        save_node : str, optional
-            Name of the node in the processor that contains the arrays to be saved. Default is "output".
-        merge_piles : bool, optional
-            If True, the data from all piles will be merged into a single dataset. If False, each pile will be saved
-            in a separate file. Default is True.
         enforce_dtypes : dict[str, str] | None, optional
             Dictionary of dtypes to enforce for each column. The keys are the column names and the values are the dtypes.
             If None, the dtypes will be inferred from the arrays.
@@ -143,17 +136,8 @@ class Hdf5WriterProcessor(Processor):
             self.n_piles = n_piles
 
         self.pile_assignment = pile_assignment
-        self.merge_piles = merge_piles
         self.enforce_dtypes = enforce_dtypes
         self.full_metadata = full_metadata
-
-        self.save_node = save_node
-
-        if n_piles is not None:
-            if merge_piles:
-                logging.info(f"Saving {self.n_piles} merged piles.")
-            else:
-                logging.info(f"Saving {self.n_piles} separate piles.")
 
         self.hdf5_kwargs = hdf5_kwargs
 
@@ -305,28 +289,13 @@ class Hdf5WriterProcessor(Processor):
         writers: list[ProcessorArraysHdf5Writer] = []
         metadata: dict[str, Any] = {}
 
-        dataset_names = [f"events/p{p}" for p in self._piles_lst]
+        for i in self._piles_lst:
+            file_name = os.path.join(os.path.dirname(self.file_path), f"p{i}.hdf5")
+            writers.append(ProcessorArraysHdf5Writer(file_name))
 
-        if self.merge_piles:
-            writers.append(ProcessorArraysHdf5Writer(self.file_path))
-        else:
-            for i in self._piles_lst:
-                file_name = os.path.join(os.path.dirname(self.file_path), f"p{i}.hdf5")
-                writers.append(ProcessorArraysHdf5Writer(file_name))
-
-        if not self.merge_piles:
-            for w in writers:
-                w.create_datasets(
-                    dataset_names=["events"],
-                    mode="w",
-                    shape=(self.chunk_shape,),
-                    maxshape=(None,),
-                    dtype=dtype,
-                    **self.hdf5_kwargs,
-                )
-        else:
-            writers[0].create_datasets(
-                dataset_names=dataset_names,
+        for w in writers:
+            w.create_datasets(
+                dataset_names=["events"],
                 mode="w",
                 shape=(self.chunk_shape,),
                 maxshape=(None,),
@@ -344,9 +313,6 @@ class Hdf5WriterProcessor(Processor):
             }
 
         self.object_column_names_dct["events"] = self.flat_column_names
-
-        if self.merge_piles:
-            metadata["events_piles"] = [f"p{i}" for i in self._piles_lst]
 
         self.writers = writers
 
@@ -367,33 +333,19 @@ class Hdf5WriterProcessor(Processor):
             writers = self.writers
 
         for i, (physics_object_name, physics_object_column_names) in enumerate(self.jagged_column_names.items()):
-            dataset_names = [f"{physics_object_name}/p{p}" for p in self._piles_lst]
             if i == 0 and not has_writers:
-                if self.merge_piles:
-                    writers.append(ProcessorArraysHdf5Writer(self.file_path))
-                else:
-                    for p in self._piles_lst:
-                        file_name = os.path.join(os.path.dirname(self.file_path), f"p{p}.hdf5")
-                        writers.append(ProcessorArraysHdf5Writer(file_name))
+                for p in self._piles_lst:
+                    file_name = os.path.join(os.path.dirname(self.file_path), f"p{p}.hdf5")
+                    writers.append(ProcessorArraysHdf5Writer(file_name))
 
             max_length = self.max_lengths[physics_object_name]
             physics_object_dtype = dtype[physics_object_name]
 
             mode = "a" if has_writers or i != 0 else "w"
 
-            if not self.merge_piles:
-                for w in writers:
-                    w.create_datasets(
-                        dataset_names=[physics_object_name],
-                        mode=mode,
-                        shape=(self.chunk_shape, max_length),
-                        maxshape=(None, max_length),
-                        dtype=physics_object_dtype,
-                        **self.hdf5_kwargs,
-                    )
-            else:
-                writers[0].create_datasets(
-                    dataset_names=dataset_names,
+            for w in writers:
+                w.create_datasets(
+                    dataset_names=[physics_object_name],
                     mode=mode,
                     shape=(self.chunk_shape, max_length),
                     maxshape=(None, max_length),
@@ -412,9 +364,6 @@ class Hdf5WriterProcessor(Processor):
             piles_metadata[physics_object_name] = [f"p{i}" for i in self._piles_lst]
 
             self.object_column_names_dct[physics_object_name] = physics_object_column_names
-
-        if self.merge_piles:
-            metadata["jagged_piles"] = piles_metadata
 
         if not has_writers:
             self.writers = writers
@@ -556,15 +505,9 @@ class Hdf5WriterProcessor(Processor):
 
                 self.set_current_shape(stop_idx)
 
-            if not self.merge_piles:
-                current_dataset_name = self._current_dataset_name
-            else:
-                current_dataset_name = f"{self._current_dataset_name}/p{self.current_pile_idx}"
+            current_dataset_name = self._current_dataset_name
 
-            if not self.merge_piles:
-                writer = self.writers[real_idx]
-            else:
-                writer = self.writers[0]
+            writer = self.writers[real_idx]
 
             chunk_arrays_dct: dict[str, np.ndarray] = {}
             for column_name, save_array in zip(column_names, save_arrays):

@@ -207,8 +207,6 @@ class DatasetScaler:
         progress.start()
         bar = progress.add_task("Processing batches", total=None)
 
-        break_fit = False
-
         for batch in self.hdf5_dataloader:
             ds_batch, _ = batch
 
