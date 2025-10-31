@@ -218,7 +218,7 @@ class NtuplePhysicsDataset(PhysicsDataset):
             processors=processors,
             filter_name=self.dataloader_config.pop("filter_name", None),
             root_files_desc_dct=self.file_desc_dct,
-            partition_size=self.dataloader_config.pop("split_uniform_factor", None),
+            partition_size=self.dataloader_config.pop("partition_size", None),
             **self.dataloader_config,
         )
 
@@ -305,7 +305,7 @@ class NtupleMergedPhysicsDataset:
             processors=processors,
             filter_name=self.dataloader_config.pop("filter_name", None),
             root_files_desc_dct=self.file_desc_dct,
-            partition_size=self.dataloader_config.pop("split_uniform_factor", None),
+            partition_size=self.dataloader_config.pop("partition_size", None),
             **self.dataloader_config,
         )
 
