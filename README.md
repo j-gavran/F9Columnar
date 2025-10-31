@@ -55,7 +55,9 @@ pip install f9columnar
 The main goal of this library is to provide a simple and efficient way to process large ROOT and HDF5 datasets using PyTorch DataLoaders. The library is designed to be modular and extensible, allowing users to easily add new processors and functionality as needed. A common workflow is illustrated in the diagram below:
 
 <div align="center">
-	<img src=docs/f9columnar_flow.svg />
+
+![F9Columnar](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/raw/main/docs/f9columnar_flow.svg)
+
 </div>
 
 ### Getting started
