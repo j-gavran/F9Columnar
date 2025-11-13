@@ -273,7 +273,7 @@ class NumericalFeatureScaler(FeatureScaler):
 
 
 class CategoricalFeatureScaler(FeatureScaler):
-    def __init__(self, scaler_type: str, save_path: str | None = None, **scaler_kwargs: Any) -> None:
+    def __init__(self, scaler_type: str | None, save_path: str | None = None, **scaler_kwargs: Any) -> None:
         """Transforms categorical features into labels. Same as [1], but for multiple columns and partial fit.
 
         Parameters

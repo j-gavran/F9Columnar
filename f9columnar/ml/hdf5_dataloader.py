@@ -363,13 +363,30 @@ class MLHdf5Iterator(Hdf5Iterator):
         self.selection: ColumnSelection = self.dataset_kwargs["selection"]
 
         # feature scaling setup
-        self.scaler_type = self.dataset_kwargs.get("scaler_type", None)
-        self.scaler_path = self.dataset_kwargs.get("scaler_path", None)
+        numer_scaler_type = self.dataset_kwargs.get("numer_scaler_type", None)
+        categ_scaler_type = self.dataset_kwargs.get("categ_scaler_type", None)
+
+        if numer_scaler_type is None:
+            self.disable_numer_scaling = True
+        else:
+            self.disable_numer_scaling = False
+
+        if categ_scaler_type is None:
+            self.disable_categ_scaling = True
+        else:
+            self.disable_categ_scaling = False
+
+        scaler_path = self.dataset_kwargs.get("scaler_path", None)
 
         self.numer_feature_scaler_dct: dict[str, list[NumericalFeatureScaler | None]] = {}
         self.categ_feature_scaler_dct: dict[str, list[CategoricalFeatureScaler | None]] = {}
 
-        self._setup_scalers(self.dataset_kwargs.get("scalers_extra_hash", ""))
+        self._setup_scalers(
+            numer_scaler_type,
+            categ_scaler_type,
+            scaler_path,
+            extra_hash=self.dataset_kwargs.get("scalers_extra_hash", ""),
+        )
 
         # remove unnecessary dataset kwargs for lighter reports
         self._filter_dataset_kwargs()
@@ -380,15 +397,22 @@ class MLHdf5Iterator(Hdf5Iterator):
         # internal data types
         self.weighted_dataset_batch: WeightedDatasetBatch
 
-    def _setup_scalers(self, extra_hash: str = "") -> None:
+    def _setup_scalers(
+        self,
+        numer_scaler_type: str | None,
+        categ_scaler_type: str | None,
+        scaler_path: str | None,
+        extra_hash: str = "",
+    ) -> None:
         for dataset_name in self.selection.keys():
             self.numer_feature_scaler_dct[dataset_name] = []
             self.categ_feature_scaler_dct[dataset_name] = []
 
             for i in range(self.selection[dataset_name].n_objects):
                 numer_feature_scaler, categ_feature_scaler = self._setup_dataset_scaler(
-                    self.scaler_path,
-                    self.scaler_type,
+                    scaler_path,
+                    numer_scaler_type,
+                    categ_scaler_type,
                     dataset_name,
                     postfix=f"{dataset_name}_{i}",
                     extra_hash=extra_hash,
@@ -399,12 +423,13 @@ class MLHdf5Iterator(Hdf5Iterator):
     def _setup_dataset_scaler(
         self,
         scaler_path: str | None,
-        scaler_type: str | None,
+        numer_scaler_type: str | None,
+        categ_scaler_type: str | None,
         dataset_name: str,
         postfix: str | None = None,
         extra_hash: str = "",
     ) -> tuple[NumericalFeatureScaler | None, CategoricalFeatureScaler | None]:
-        if scaler_path is None or scaler_type is None:
+        if scaler_path is None or (numer_scaler_type is None and categ_scaler_type is None):
             return None, None
 
         numer_feature_scaler: NumericalFeatureScaler | None
@@ -413,8 +438,8 @@ class MLHdf5Iterator(Hdf5Iterator):
         numer_column_names = self.selection[dataset_name].numer_columns
         categ_column_names = self.selection[dataset_name].categ_columns
 
-        if len(numer_column_names) != 0:
-            numer_feature_scaler = NumericalFeatureScaler(scaler_type, save_path=scaler_path)
+        if len(numer_column_names) != 0 and not self.disable_numer_scaling:
+            numer_feature_scaler = NumericalFeatureScaler(numer_scaler_type, save_path=scaler_path)
             numer_feature_scaler = numer_feature_scaler.load(numer_column_names, postfix, extra_hash=extra_hash)
 
             if numer_feature_scaler is None:
@@ -422,8 +447,8 @@ class MLHdf5Iterator(Hdf5Iterator):
         else:
             numer_feature_scaler = None
 
-        if len(categ_column_names) != 0:
-            categ_feature_scaler = CategoricalFeatureScaler("categorical", save_path=scaler_path)
+        if len(categ_column_names) != 0 and not self.disable_categ_scaling:
+            categ_feature_scaler = CategoricalFeatureScaler(categ_scaler_type, save_path=scaler_path)
             categ_feature_scaler = categ_feature_scaler.load(categ_column_names, postfix, extra_hash=extra_hash)
 
             if categ_feature_scaler is None:
@@ -481,10 +506,10 @@ class MLHdf5Iterator(Hdf5Iterator):
         X_categ: np.ndarray | None,
         dataset_name: str,
     ) -> tuple[np.ndarray | None, np.ndarray | None]:
-        if X_numer is not None:
+        if X_numer is not None and not self.disable_numer_scaling:
             X_numer = self._scale(X_numer, dataset_name, is_numer=True)
 
-        if X_categ is not None:
+        if X_categ is not None and not self.disable_categ_scaling:
             X_categ = self._scale(X_categ, dataset_name, is_numer=False)
 
         return X_numer, X_categ
@@ -639,7 +664,7 @@ def events_collate_fn(batch: tuple[WeightedDatasetBatch, dict[str, Any]]) -> Wei
     numer_feature_scaler_dct = reports.pop("numer_feature_scaler_dct")
     categ_feature_scaler_dct = reports.pop("categ_feature_scaler_dct")
 
-    reports["scaler"] = numer_feature_scaler_dct["events"][0]
+    reports["numer_scaler"] = numer_feature_scaler_dct["events"][0]
     reports["categ_scaler"] = categ_feature_scaler_dct["events"][0]
 
     return ds.X, ds.y, ds.w, ds.y_aux, reports
