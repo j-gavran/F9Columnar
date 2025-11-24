@@ -1,7 +1,3 @@
-"""
-Part of F9Columnar - will be moved to F9Columnar package in the future.
-"""
-
 import json
 import logging
 import os
