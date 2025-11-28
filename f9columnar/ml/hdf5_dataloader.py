@@ -355,7 +355,7 @@ class MLHdf5Iterator(Hdf5Iterator):
 
         if self.used_imbalanced_sampler is not None:
             imbalanced_sampler_kwargs = self.dataset_kwargs.get("imbalanced_sampler_kwargs", {})
-            self.imbalanced_sampler = ImbalancedSampler(self.used_imbalanced_sampler, **imbalanced_sampler_kwargs)
+            self.imbalanced_sampler = ImbalancedSampler(self.used_imbalanced_sampler, imbalanced_sampler_kwargs)
         else:
             self.imbalanced_sampler = None
 

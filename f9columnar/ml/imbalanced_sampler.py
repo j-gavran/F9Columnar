@@ -7,9 +7,15 @@ from imblearn.under_sampling import RandomUnderSampler
 
 
 class ImbalancedSampler:
-    def __init__(self, sampler_name: str, random_state: int | None = None, **sampler_kwargs: Any) -> None:
+    def __init__(
+        self, sampler_name: str, sampler_kwargs: dict[str, Any] | None = None, random_state: int | None = None
+    ) -> None:
         self.sampler_name = sampler_name
         self.random_state = random_state
+
+        if sampler_kwargs is None:
+            sampler_kwargs = {}
+
         self.sampler_kwargs = sampler_kwargs
 
         self.sampler = self._get_sampler()
@@ -26,3 +32,6 @@ class ImbalancedSampler:
         X_resampled, y_resampled = self.sampler.fit_resample(X, y)
 
         return X_resampled, y_resampled
+
+    def sample_indices(self) -> np.ndarray:
+        return self.sampler.sample_indices_
