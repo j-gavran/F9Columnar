@@ -2,7 +2,7 @@ from typing import Any
 
 import numpy as np
 from imblearn.base import BaseSampler
-from imblearn.over_sampling import RandomOverSampler, SMOTENC
+from imblearn.over_sampling import RandomOverSampler
 from imblearn.under_sampling import RandomUnderSampler
 
 

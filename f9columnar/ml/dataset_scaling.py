@@ -237,6 +237,8 @@ class DatasetScaler:
         else:
             padding_mask = None
 
+        numer_fit_result, categ_fit_result = False, False
+
         if self.selection[dataset_name].has_numer_columns:
             numer_fit_result = self._scale_numer(X, dataset_name, idx, padding_mask)
 
