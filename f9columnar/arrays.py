@@ -10,7 +10,7 @@ import awkward as ak
 import numpy as np
 
 from f9columnar.processors import Processor
-from f9columnar.utils.ak_helpers import check_list_type, check_numpy_type
+from f9columnar.utils.ak_helpers import check_list_type, check_numpy_type, format_ak_array
 
 
 @dataclass
@@ -35,19 +35,15 @@ class BaseArrays:
     def _check_type(self, value: Any) -> bool:
         raise NotImplementedError
 
-    def __getitem__(self, value: str | int | slice | ak.Array | np.ndarray) -> ak.Array:
-        if type(value) is str:
-            return self.array[value]
-        elif type(value) is int:
-            return self.array[value]
-        elif type(value) is slice:
+    def __getitem__(self, value: str | int | slice | ak.Array | np.ndarray) -> ak.Array | Self:
+        if type(value) is str or type(value) is int or type(value) is slice:
             return self.array[value]
         elif type(value) is ak.Array or type(value) is np.ndarray:
             return self.mask(value)
         else:
             raise ValueError("Value must be a field name or an array mask!")
 
-    def __setitem__(self, field: str, new_array: ak.Array | np.ndarray) -> BaseArrays:
+    def __setitem__(self, field: str, new_array: ak.Array | np.ndarray) -> Self:
         if not self._check_type(new_array):
             raise ValueError(f"Field {field} is not of the correct type!")
 
@@ -56,7 +52,7 @@ class BaseArrays:
 
         return self
 
-    def __add__(self, other: BaseArrays) -> BaseArrays:
+    def __add__(self, other: BaseArrays) -> Self:
         try:
             self.array = ak.concatenate([self.array, other.array], axis=1)
         except Exception as e:
@@ -65,7 +61,7 @@ class BaseArrays:
         self.fields += other.fields
         return self
 
-    def __delitem__(self, field: str) -> BaseArrays:
+    def __delitem__(self, field: str) -> Self:
         self.array = ak.without_field(self.array, field)
         self.fields.remove(field)
         return self
@@ -99,7 +95,7 @@ class JaggedArrays(BaseArrays):
 
         for i, field in enumerate(self.fields):
             mask = ak.num(self.array[field]) > 0
-            if i == 0:
+            if i == 0:  # noqa: SIM108
                 non_empty_mask = mask
             else:
                 non_empty_mask = non_empty_mask & mask
@@ -143,8 +139,8 @@ class Arrays:
             Shape of the arrays (number of events, number of flat array, number of jagged arrays).
 
         """
-        self.flat_arrays = flat_arrays
-        self.jagged_arrays = jagged_arrays
+        self.flat_arrays: FlatArrays | None = flat_arrays
+        self.jagged_arrays: JaggedArrays | None = jagged_arrays
 
         self.flat_fields: list[str] = []
         self.jagged_fields: list[str] = []
@@ -184,16 +180,8 @@ class Arrays:
             return self.mask_flat_inplace(non_empty_mask)
 
     def mask_flat(self, mask: ak.Array | np.ndarray) -> tuple[FlatArrays | None, JaggedArrays | None]:
-        if self.flat_arrays is not None:
-            flat_masked = self.flat_arrays.mask(mask, inplace=False)
-        else:
-            flat_masked = None
-
-        if self.jagged_arrays is not None:
-            jagged_masked = self.jagged_arrays.mask(mask, inplace=False)
-        else:
-            jagged_masked = None
-
+        flat_masked = self.flat_arrays.mask(mask, inplace=False) if self.flat_arrays is not None else None
+        jagged_masked = self.jagged_arrays.mask(mask, inplace=False) if self.jagged_arrays is not None else None
         return flat_masked, jagged_masked
 
     def mask_flat_inplace(self, mask: ak.Array | np.ndarray) -> Arrays:
@@ -206,11 +194,7 @@ class Arrays:
         return self
 
     def mask_jagged(self, mask: ak.Array | np.ndarray) -> JaggedArrays | None:
-        if self.jagged_arrays is not None:
-            jagged_masked = self.jagged_arrays.mask(mask, inplace=False)
-        else:
-            jagged_masked = None
-
+        jagged_masked = self.jagged_arrays.mask(mask, inplace=False) if self.jagged_arrays is not None else None
         return jagged_masked
 
     def mask_jagged_inplace(self, mask: ak.Array | np.ndarray) -> Arrays:
@@ -219,7 +203,7 @@ class Arrays:
 
         return self
 
-    def _get_by_field(self, field: str) -> ak.Array | None:
+    def _get_by_field(self, field: str) -> ak.Array:
         if self.flat_arrays is not None and field in self.flat_fields:
             return self.flat_arrays[field]
         elif self.jagged_arrays is not None and field in self.jagged_fields:
@@ -281,13 +265,13 @@ class Arrays:
 
     def __add__(self, other: Arrays) -> Arrays:
         if self.flat_arrays is not None and other.flat_arrays is not None:
-            self.flat_arrays += other.flat_arrays  # type: ignore
+            self.flat_arrays += other.flat_arrays
 
         if self.flat_arrays is None and other.flat_arrays is not None:
             self.flat_arrays = other.flat_arrays
 
         if self.jagged_arrays is not None and other.jagged_arrays is not None:
-            self.jagged_arrays += other.jagged_arrays  # type: ignore
+            self.jagged_arrays += other.jagged_arrays
 
         if self.jagged_arrays is None and other.jagged_arrays is not None:
             self.jagged_arrays = other.jagged_arrays
@@ -334,6 +318,14 @@ class Arrays:
 
     def __str__(self) -> str:
         return self.__repr__()
+
+    @staticmethod
+    def format_array(array: ak.Array, n: int | None = 10, precision: int = 3, print_output: bool = False) -> str:
+        array_formatted = format_ak_array(array, n=n, precision=precision)
+        if print_output:
+            print(array_formatted)
+            return ""
+        return format_ak_array(array, n=n, precision=precision)
 
 
 class GroupArrays:
@@ -442,11 +434,33 @@ class GroupArrays:
 
         return self
 
-    def __setitem__(self, value: str | tuple[str, str], new_array: Arrays | ak.Array | np.ndarray) -> GroupArrays:
+    def copy(self) -> GroupArrays:
+        new_group_arrays = copy.copy(self.group_arrays)
+        return self.__class__(group_arrays=new_group_arrays)
+
+    def deepcopy(self) -> GroupArrays:
+        new_group_arrays = copy.deepcopy(self.group_arrays)
+        return self.__class__(group_arrays=new_group_arrays)
+
+    def __setitem__(
+        self,
+        value: str | tuple[str, str | None],
+        new_array: Arrays | ak.Array | np.ndarray,
+    ) -> GroupArrays:
+        # overwrite in the case of setting entire Arrays object on the existing group
+        if type(value) is str and value in self.groups and type(new_array) is Arrays:
+            self.group_arrays[value] = new_array
+            self.update_fields()
+            return self
+
         if type(value) is tuple:
             group, field = value
         elif type(value) is str:
-            group, field = "other", value
+            if value in self.fields:
+                group = self.field_group_map[value]
+                field = value
+            else:
+                group, field = "other", value
         else:
             raise TypeError(f"Invalid type for {value}!")
 
@@ -458,9 +472,13 @@ class GroupArrays:
                 if field is not None:
                     raise ValueError("Field name must be None when setting Arrays object!")
                 else:
-                    self.group_arrays[group] = self.group_arrays[group] + new_array  # type: ignore
+                    self.group_arrays[group] = self.group_arrays[group] + new_array
             elif type(new_array) is ak.Array or type(new_array) is np.ndarray:
                 arrays = self.group_arrays[group]
+
+                if field is None:
+                    raise ValueError("Field name must be provided when setting array!")
+
                 arrays[field] = new_array
                 self.group_arrays[group] = arrays
             else:
@@ -470,10 +488,11 @@ class GroupArrays:
                 if field is not None:
                     raise ValueError("Field name must be None when setting Arrays object!")
                 else:
-                    self.group_arrays[group] = new_array  # type: ignore
-            elif type(new_array) is np.ndarray:
-                new_array = ak.Array({field: new_array})
-            elif type(new_array) is ak.Array:
+                    self.group_arrays[group] = new_array
+            elif type(new_array) is np.ndarray or type(new_array) is ak.Array:
+                if field is None:
+                    raise ValueError("Field name must be provided when setting array!")
+
                 new_array = ak.Array({field: new_array})
             else:
                 raise TypeError(f"Invalid type for {new_array}!")
@@ -487,7 +506,7 @@ class GroupArrays:
         return self
 
     def __getitem__(
-        self, value: str | tuple[str, str | int | slice | ak.Array | np.ndarray]
+        self, value: str | None | tuple[str | None, str | int | slice | ak.Array | np.ndarray]
     ) -> ak.Array | Arrays | GroupArrays:
         if type(value) is tuple:
             value, other_value = value
@@ -507,14 +526,17 @@ class GroupArrays:
                 raise KeyError(f"Group or field {value} not found!")
 
         elif type(other_value) is str:
+            if value is None:
+                raise ValueError("Field name cannot be set to all groups!")
+
             return self.group_arrays[value][other_value]
 
         elif type(other_value) is not str:
             new_group_arrays = copy.deepcopy(self.group_arrays)
 
             if value is None:
-                for group, arrays in self.group_arrays.items():  # type: ignore
-                    new_group_arrays[group] = arrays[other_value]
+                for group, group_arrays in self.group_arrays.items():
+                    new_group_arrays[group] = group_arrays[other_value]
 
                 return self.__class__(group_arrays=new_group_arrays)
 
@@ -569,6 +591,14 @@ class GroupArrays:
     def __str__(self) -> str:
         return self.__repr__()
 
+    @staticmethod
+    def format_array(array: ak.Array, n: int | None = 10, precision: int = 3, print_output: bool = False) -> str:
+        array_formatted = format_ak_array(array, n=n, precision=precision)
+        if print_output:
+            print(array_formatted)
+            return ""
+        return format_ak_array(array, n=n, precision=precision)
+
 
 class ArraysHandler:
     @staticmethod
@@ -578,7 +608,7 @@ class ArraysHandler:
 
         flat_fields, jagged_fields, other_fields = [], [], []
 
-        for content, array_field in zip(arrays_contents, arrays_fields):
+        for content, array_field in zip(arrays_contents, arrays_fields, strict=False):
             if isinstance(content, ak.types.NumpyType):
                 flat_fields.append(array_field)
             elif isinstance(content, ak.types.ListType):
@@ -601,9 +631,7 @@ class ArraysHandler:
             jagged_arrays = arrays[jagged_fields]
             jagged_arrays = JaggedArrays(jagged_arrays)
 
-        arrays = Arrays(flat_arrays=flat_arrays, jagged_arrays=jagged_arrays)
-
-        return arrays
+        return Arrays(flat_arrays=flat_arrays, jagged_arrays=jagged_arrays)
 
     def make_array_groups(self, arrays: ak.Array, groups: list[str]) -> GroupArrays:
         fields = arrays.fields
@@ -623,9 +651,7 @@ class ArraysHandler:
             non_group_arrays = arrays[non_group_fields]
             group_arrays_dct["other"] = self.make_arrays(non_group_arrays)
 
-        arrays = GroupArrays(group_arrays=group_arrays_dct)
-
-        return arrays
+        return GroupArrays(group_arrays=group_arrays_dct)
 
 
 class ArraysProcessor(Processor):
@@ -648,7 +674,7 @@ class ArraysProcessor(Processor):
         Returned arrays `GroupArrays` if groups are provided, otherwise `Arrays` object.
 
         """
-        super().__init__(name="arraysProcessor")
+        super().__init__(name="arraysProcessor", disable_variations=True)
         self.groups = groups
         self.arrays_handler = ArraysHandler()
 

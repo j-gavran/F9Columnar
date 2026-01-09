@@ -7,12 +7,12 @@ from typing import Any, TypeVar
 import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
+from torch.utils.data import DataLoader
 
 from f9columnar.dataset_builder import PhysicsDataset
 from f9columnar.processors import PostprocessorsGraph, Processor
-from f9columnar.processors_collection import Cut
 from f9columnar.utils.helpers import dump_json, get_ms_datetime, set_default_font_family
-from f9columnar.utils.loggers import get_progress, timeit
+from f9columnar.utils.loggers import Progress, get_progress, timeit
 
 PhysicsDatasetType = TypeVar("PhysicsDatasetType", bound=PhysicsDataset, covariant=True)
 
@@ -30,13 +30,10 @@ class CutFlow:
         processors_cut_dct = {}
 
         for processor_name, processor in cut_processors.items():
-            if isinstance(processor, Cut):
-                start_n, end_n = processor.start_n, processor.end_n
+            if not processor.has_event_count:
+                continue
 
-                if start_n is None or end_n is None:
-                    raise RuntimeError(f"Number of events for {processor_name} is None!")
-
-                processors_cut_dct[processor_name] = (start_n, end_n)
+            processors_cut_dct[processor_name] = (processor.start_n, processor.end_n)
 
         return processors_cut_dct
 
@@ -160,12 +157,12 @@ class TimeFlow(CutFlow):
         hep.atlas.label(loc=0, llabel="Work in Progress", rlabel="", ax=ax, fontname="Latin Modern sans")
 
         sort_idx = np.argsort(y_values)[::-1]
-        y_values = np.array(y_values)[sort_idx]
-        processor_names = np.array(processor_names)[sort_idx]
+        y_values_np = np.array(y_values)[sort_idx]
+        processor_names_np = np.array(processor_names)[sort_idx]
 
-        ax.bar(x_values, 1000 * y_values)
+        ax.bar(x_values, 1000 * y_values_np)
         ax.set_xticks(x_values)
-        ax.set_xticklabels(processor_names, rotation=90)
+        ax.set_xticklabels(processor_names_np, rotation=90)
         ax.set_ylabel(rf"Time flow for {name} [ms $\times$ num. workers]")
         ax.set_yscale("log")
 
@@ -188,7 +185,8 @@ class ColumnarEventLoop:
         fit_postprocessors: bool = True,
         cut_flow: bool = False,
         disable_rich: bool = False,
-    ):
+        save_path: str | None = None,
+    ) -> None:
         """Loop over MC and data datasets using root dataloader and run postprocessors.
 
         Parameters
@@ -205,12 +203,15 @@ class ColumnarEventLoop:
             Cut flow flag. If True will log cut (only for Cut type) and time (all) flow of processors.
         disable_rich : bool
             Disable rich progress bar if True.
+        save_path : str
+            Path to save fitted postprocessors, if None will not save.
 
         """
         self.mc_datasets = mc_datasets
         self.data_datasets = data_datasets
         self.postprocessors_graph = postprocessors_graph
         self.fit_postprocessors = fit_postprocessors
+        self.save_path = save_path
 
         if cut_flow:
             logging.info("[yellow]Cut flow enabled![/yellow]")
@@ -236,50 +237,74 @@ class ColumnarEventLoop:
 
         return self
 
+    def _iterate_processors(
+        self, dataloader: DataLoader, num_entries: int, is_data: bool, dataset_name: str, progress: Progress
+    ) -> int:
+        if not self.disable_rich:
+            dl_bar = progress.add_task(f"Iterating dataloader for {dataset_name}", total=num_entries)
+
+        total = 0
+
+        for fitted_processors in dataloader:
+            if self.fit_postprocessors:
+                self._fit_postprocessors(fitted_processors, is_data)
+
+            if "input" in fitted_processors:
+                n_events = fitted_processors["input"].n_events
+
+                if not self.disable_rich:
+                    progress.update(dl_bar, advance=n_events)
+
+                total += n_events
+
+            if self.use_cut_flow:
+                self.cut_flow.add(fitted_processors, is_data)
+                self.time_flow.add(fitted_processors, is_data)
+
+            if self.fit_postprocessors:
+                for k in fitted_processors.keys():
+                    fitted_processors[k] = None
+
+        if not self.disable_rich:
+            progress.remove_task(dl_bar)
+
+        logging.info("Running finalize for fitted processors...")
+        for proc in fitted_processors.values():
+            proc.finalize()
+
+        if self.save_path is not None:
+            os.makedirs(self.save_path, exist_ok=True)
+
+            if is_data:
+                save_name = f"{dataset_name}_data"
+            else:
+                save_name = f"{dataset_name}_mc"
+
+            logging.info("Running save for fitted processors...")
+            for proc in fitted_processors.values():
+                proc.save(save_path=self.save_path, save_name=save_name)
+
+        return total
+
     def _iterate_dataloaders(self, datasets: list[PhysicsDatasetType], is_data: bool) -> ColumnarEventLoop:
         if not self.disable_rich:
             progress = get_progress()
             progress.start()
             ds_bar = progress.add_task("Iterating datasets", total=len(datasets))
 
+        iter_total = 0
+
         for dataset in datasets:
-            dataloader, num_entries = dataset.dataloader, dataset.num_entries
-
-            if not self.disable_rich:
-                dl_bar = progress.add_task(f"Iterating dataloader for {dataset.name}", total=num_entries)
-
-            total = 0
-            if dataloader is not None:
-                for fitted_processors in dataloader:
-                    if self.fit_postprocessors:
-                        self._fit_postprocessors(fitted_processors, is_data)
-
-                    if "input" in fitted_processors:
-                        n_events = fitted_processors["input"].n_events
-
-                        if not self.disable_rich:
-                            progress.update(dl_bar, advance=n_events)
-
-                        total += n_events
-
-                    if self.use_cut_flow:
-                        self.cut_flow.add(fitted_processors, is_data)
-                        self.time_flow.add(fitted_processors, is_data)
-
-                    if self.fit_postprocessors:
-                        for k in fitted_processors.keys():
-                            fitted_processors[k] = None
-            else:
-                logging.warning(f"[yellow]No dataloader found for {dataset.name}![/yellow]")
+            total = self._iterate_processors(dataset.dataloader, dataset.num_entries, is_data, dataset.name, progress)
+            iter_total += total
 
             if not self.disable_rich:
                 progress.update(ds_bar, advance=1)
-                progress.remove_task(dl_bar)
 
         if not self.disable_rich:
             progress.stop()
 
-        logging.info(f"Total number of events processed: {total}")
+        logging.info(f"Total number of events processed: {iter_total}")
 
         if self.use_cut_flow:
             self.cut_flow.plot(is_data)
@@ -297,7 +322,7 @@ class ColumnarEventLoop:
         if not self.fit_postprocessors:
             logging.info("[yellow]Not fitting postprocessors! Will return fitted processors for MC and data.[/yellow]")
 
-        logging.info("[red][bold]Running event tensor loop![/bold][red]")
+        logging.info("[red][bold]Running columnar event loop![/bold][red]")
 
         results: dict[str, ColumnarEventLoop | None] = {}
 
@@ -320,7 +345,7 @@ class ColumnarEventLoop:
             results["mc"] = self._iterate_dataloaders(self.mc_datasets, is_data=False)
             results["data"] = self._iterate_dataloaders(self.data_datasets, is_data=True)
 
-        logging.info("[red][bold]Done running event tensor loop![/bold][red]")
+        logging.info("[red][bold]Done running columnar event loop![/bold][red]")
 
         if self.fit_postprocessors:
             if self.postprocessors_graph is None:

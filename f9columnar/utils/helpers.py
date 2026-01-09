@@ -8,42 +8,43 @@ import subprocess
 import tarfile
 import time
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
-import requests
+import requests  # type: ignore[import-untyped]
 import uproot
-import yaml
+import yaml  # type: ignore[import-untyped]
 from matplotlib import rc
 from tqdm import tqdm
 from uncertainties import unumpy
 from uproot.exceptions import KeyInFileError
 
 
-def load_pickle(name):
+def load_pickle(name: str) -> Any:
     with open(name, "rb") as f:
         data = pickle.load(f)
     return data
 
 
-def dump_pickle(name, data):
+def dump_pickle(name: str, data: Any) -> bool:
     with open(name, "wb") as f:
         pickle.dump(data, f)
     return True
 
 
-def load_json(path):
+def load_json(path: str) -> dict:
     with open(path, "r") as f:
         dct = json.load(f)
     return dct
 
 
-def dump_json(dct, path, indent=2):
+def dump_json(dct: dict, path: str, indent: int = 2) -> None:
     with open(path, "w") as f:
         json.dump(dct, f, indent=indent)
 
 
-def load_yaml(file_path):
+def load_yaml(file_path: str) -> dict:
     with open(file_path, "r") as f:
         try:
             dct = yaml.safe_load(f)
@@ -54,16 +55,16 @@ def load_yaml(file_path):
     return dct
 
 
-def dump_yaml(dct, file_path, indent=2):
+def dump_yaml(dct: dict, file_path: str, indent: int = 2) -> None:
     with open(file_path, "w") as f:
         yaml.dump(dct, f, default_flow_style=False, indent=indent)
 
 
-def get_ms_time():
+def get_ms_time() -> int:
     return time.time_ns() // 1_000_000
 
 
-def get_ms_datetime():
+def get_ms_datetime() -> datetime.datetime:
     ms_time = get_ms_time()
     return datetime.datetime.fromtimestamp(int(ms_time) // 1000)
 

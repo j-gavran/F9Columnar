@@ -101,7 +101,7 @@ class RootPhysicsDataset(PhysicsDataset):
         return self
 
     def init_dataloader(self, processors: ProcessorsGraph | None = None) -> RootPhysicsDataset:
-        self.dataloader, self.num_entries = get_root_dataloader(
+        self.dataloader, self.num_entries, _ = get_root_dataloader(
             self.name,
             self.root_files,
             key=self.dataloader_config.pop("key"),
@@ -209,7 +209,7 @@ class NtuplePhysicsDataset(PhysicsDataset):
     def init_dataloader(self, processors: ProcessorsGraph | None = None) -> NtuplePhysicsDataset:
         root_files = self.dataset_selection["root_file"].tolist()
 
-        self.dataloader, self.num_entries = get_root_dataloader(
+        self.dataloader, self.num_entries, _ = get_root_dataloader(
             self.name,
             root_files,
             key=self.dataloader_config.pop("key"),
@@ -296,7 +296,7 @@ class NtupleMergedPhysicsDataset:
         dataset_selection = pd.concat(self.dataset_selection)
         root_files = dataset_selection["root_file"].tolist()
 
-        self.dataloader, self.num_entries = get_root_dataloader(
+        self.dataloader, self.num_entries, _ = get_root_dataloader(
             self.name,
             root_files,
             key=self.dataloader_config.pop("key"),

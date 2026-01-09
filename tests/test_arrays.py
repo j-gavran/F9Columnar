@@ -1,78 +1,50 @@
 import copy
+from typing import cast
 
 import awkward as ak
 import numpy as np
 import pytest
-
-from f9columnar.arrays import ArraysProcessor
+from f9columnar.arrays import Arrays, ArraysProcessor, GroupArrays
 from f9columnar.dataset_builder import RootPhysicsDataset
 from f9columnar.processors import CheckpointProcessor, Processor, ProcessorsGraph
-from f9columnar.processors_collection import ProcessorsCollection
+from f9columnar.processors_collection import ProcessorsCollection, decorate_branches
 from f9columnar.run import ColumnarEventLoop
 
-TEST_BRANCH_NAMES = [
-    "el_pt_NOSYS",
-    "el_phi",
-    "el_caloCluster_eta",
-    "el_selected_NOSYS",
-    "el_effSF_Reco_NOSYS",
-    "el_effSF_Isol_Tight_FCLoose_NOSYS",
-    "el_effSF_PID_Tight_NOSYS",
-    "el_effSF_Chflip_Tight_FCLoose_NOSYS",
-    "mu_pt_NOSYS",
-    "mu_phi",
-    "mu_eta",
-    "mu_selected_NOSYS",
-    "met_NOSYS",
-    "met_phi_NOSYS",
-    "jet_selected_NOSYS",
-    "jet_FTag_DL1r_FixedCutBEff_77",
-    "JVTEfficiency_NOSYS",
-    "FTagEfficiency_DL1r_FixedCutBEff_77_NOSYS",
-    "pileupWeight_NOSYS",
-    "generatorWeight_NOSYS",
-]
+from tests.conftest import FileDataset
 
 
+@decorate_branches("el_pt", "el_eta", "el_phi", "mu_pt", "mu_eta", "mu_phi", "jet_pt", "run_number")
 class DummyProcessor(Processor):
-    branch_names = TEST_BRANCH_NAMES
-
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(name="dummyProcessor")
-        pass
 
-    def run(self, arrays):
-        assert len(arrays.fields) == len(TEST_BRANCH_NAMES)
+    def run(self, arrays: Arrays) -> dict[str, Arrays]:
+        assert len(arrays.fields) == len(self.branches)
 
         # test fields
-        assert set(arrays.flat_fields) == {
-            "generatorWeight_NOSYS",
-            "pileupWeight_NOSYS",
-            "JVTEfficiency_NOSYS",
-            "FTagEfficiency_DL1r_FixedCutBEff_77_NOSYS",
-        }
+        assert set(arrays.flat_fields) == {"run_number"}
 
         # test shape
         assert arrays.shape[0] != 0
-        assert arrays.shape[1] == 4
-        assert arrays.shape[2] == 16
+        assert arrays.shape[1] == 1
+        assert arrays.shape[2] == 7
 
-        flat_array = copy.deepcopy(arrays["generatorWeight_NOSYS"])
-        jagged_array = copy.deepcopy(arrays["el_pt_NOSYS"])
+        flat_array = copy.deepcopy(arrays["run_number"])
+        jagged_array = copy.deepcopy(arrays["el_pt"])
 
         # test deletion
-        del arrays["generatorWeight_NOSYS"]
-        del arrays["el_pt_NOSYS"]
+        del arrays["run_number"]
+        del arrays["el_pt"]
 
-        assert arrays.shape[1] == 3
-        assert arrays.shape[2] == 15
+        assert arrays.shape[1] == 0
+        assert arrays.shape[2] == 6
 
         # test set item
         arrays["flat_new"] = flat_array
         arrays["jagged_new"] = jagged_array
 
-        assert arrays.shape[1] == 4
-        assert arrays.shape[2] == 16
+        assert arrays.shape[1] == 1
+        assert arrays.shape[2] == 7
 
         # test get item
         arrays_shape = copy.deepcopy(arrays.shape)
@@ -82,7 +54,7 @@ class DummyProcessor(Processor):
         assert len(slice_range["jagged_new"]) == 10
 
         slice_idx = arrays[0]
-        assert type(slice_idx["flat_new"]) is np.float32
+        assert type(slice_idx["flat_new"]) is np.int64
         assert type(slice_idx["jagged_new"]) is ak.Array
 
         slice_arr = arrays[np.array([1, 2, 3])]
@@ -101,61 +73,53 @@ class DummyProcessor(Processor):
         return {"arrays": arrays}
 
 
+@decorate_branches("el_pt", "el_eta", "el_phi", "mu_pt", "mu_eta", "mu_phi", "jet_pt", "run_number")
 class DummyGroupsProcessor(Processor):
-    branch_names = TEST_BRANCH_NAMES
+    def __init__(self) -> None:
+        super().__init__(name="dummyGroupsProcessor")
 
-    def __init__(self):
-        super().__init__(name="dummyProcessor")
-        pass
-
-    def run(self, arrays):
-        assert len(arrays.fields) == len(TEST_BRANCH_NAMES)
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        assert len(arrays.fields) == len(self.branches)
 
         # test set item
-        met_new = ak.zeros_like(arrays["met_NOSYS"])
-        arrays["met", "new"] = met_new
-        assert ak.all(arrays["met_new"] == met_new)
-        assert "met_new" in arrays["met"].fields
-        assert "met_new" in arrays["met"].jagged_fields
-        assert "met_new" in arrays.fields
+        el_pt_new = ak.zeros_like(arrays["el_pt"])
+        arrays["el", "new"] = el_pt_new
 
-        el_pt_new = ak.ones_like(arrays["el_pt_NOSYS"])
-        arrays["el_new", "el_pt"] = el_pt_new
-        assert arrays["el_new"].fields == ["el_new_el_pt"]
+        assert ak.all(arrays["el_new"] == el_pt_new)
+        assert "el_new" in arrays["el"].fields
+        assert "el_new" in arrays["el"].jagged_fields  # type: ignore[union-attr]
+        assert "el_new" in arrays.fields
 
-        weight_new = np.ones(len(arrays["generatorWeight_NOSYS"]))
+        weight_new = np.ones(len(arrays["run_number"]))
         arrays["weight_new", "weight"] = weight_new
         assert ak.all(arrays["weight_new"]["weight_new_weight"] == 1.0)
         assert ak.all(arrays["weight_new", "weight_new_weight"] == 1.0)
 
         with pytest.raises(ValueError):
-            arrays["el", None] = arrays["met"]
-
-        with pytest.raises(ValueError):
-            arrays["el"] = arrays["met"]
+            arrays["el", None] = arrays["jet"]
 
         # test get item
         arrays_shape = copy.deepcopy(arrays.shape)
 
-        slice_range = arrays["el"][0:10]
-        slice_range_group = arrays["el", 0:10]
-        slice_range_all = arrays[None, 0:10]
+        slice_range = cast(Arrays, arrays["el"][0:10])  # type: ignore[index]
+        slice_range_group = cast(GroupArrays, arrays["el", 0:10])
+        slice_range_all = cast(GroupArrays, arrays[None, 0:10])
 
         assert slice_range.shape[0] == 10
         assert slice_range_group.shape["el"][0] == 10
         assert all([v[0] == 10 for v in slice_range_all.shape.values()])
 
-        slice_idx = arrays["el"][0]
-        slice_idx_group = arrays["el", 0]
-        slice_idx_all = arrays[None, 0]
+        slice_idx = cast(Arrays, arrays["el"][0])  # type: ignore[index]
+        slice_idx_group = cast(GroupArrays, arrays["el", 0])
+        slice_idx_all = cast(GroupArrays, arrays[None, 0])
 
         assert slice_idx.shape[0] == 1
         assert slice_idx_group.shape["el"][0] == 1
         assert all([v[0] == 1 for v in slice_idx_all.shape.values()])
 
-        slice_arr = arrays["el"][np.array([1, 2, 3])]
-        slice_arr_group = arrays["el", np.array([1, 2, 3])]
-        slice_arr_all = arrays[None, np.array([1, 2, 3])]
+        slice_arr = cast(Arrays, arrays["el"][np.array([1, 2, 3])])  # type: ignore[index]
+        slice_arr_group = cast(GroupArrays, arrays["el", np.array([1, 2, 3])])
+        slice_arr_all = cast(GroupArrays, arrays[None, np.array([1, 2, 3])])
 
         assert slice_arr.shape[0] == 3
         assert slice_arr_group.shape["el"][0] == 3
@@ -175,13 +139,13 @@ class DummyGroupsProcessor(Processor):
 
         # test remove empty
         arrays.remove_empty()
-        assert arrays["el"].shape[0] <= arrays_shape["el"][0]
+        assert arrays["el"].shape[0] <= arrays_shape["el"][0]  # type: ignore[index, operator]
         assert len(arrays) != 0
 
         return {"arrays": arrays}
 
 
-def get_dummy_arrays_pipeline(groups=None):
+def _get_dummy_arrays_pipeline(groups: list[str] | None = None) -> tuple[ProcessorsGraph, ProcessorsCollection]:
     analysis_collection = ProcessorsCollection("analysisCollection")
 
     if groups is not None:
@@ -203,20 +167,20 @@ def get_dummy_arrays_pipeline(groups=None):
 
 
 @pytest.mark.parametrize("use_groups", [False, True])
-def test_arrays_processor(use_groups, seesaw_fakes_mc16a_dataset):
+def test_arrays_processor(use_groups: bool, simple_ntuples: FileDataset) -> None:
     if use_groups:
-        groups = ["el", "mu", "jet", "met"]
+        groups = ["el", "mu", "jet"]
     else:
         groups = None
 
-    analysis_graph, analysis_collection = get_dummy_arrays_pipeline(groups)
+    analysis_graph, analysis_collection = _get_dummy_arrays_pipeline(groups)
 
-    mc_files = [f for f in seesaw_fakes_mc16a_dataset.files if "physics_Main" not in f]
-    mc_datasets = [RootPhysicsDataset(name=seesaw_fakes_mc16a_dataset.name, root_files=mc_files, is_data=False)]
+    mc_files = simple_ntuples.files
+    mc_datasets = [RootPhysicsDataset(name=simple_ntuples.name, root_files=mc_files, is_data=False)]
 
     dataloader_config = {
-        "step_size": 2**17,
-        "key": seesaw_fakes_mc16a_dataset.key,
+        "step_size": 2**10,
+        "key": simple_ntuples.key,
         "num_workers": 1,
         "filter_name": analysis_collection.branch_name_filter,
     }

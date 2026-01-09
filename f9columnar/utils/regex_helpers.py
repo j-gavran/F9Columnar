@@ -1,7 +1,7 @@
 import re
 
 
-def extract_dsid_from_file(file_name):
+def extract_dsid_from_file(file_name: str) -> int | None:
     match = re.search(r"user\.[^.]+\.(\d{6})(?!\d)", file_name)
 
     if match:
@@ -12,7 +12,7 @@ def extract_dsid_from_file(file_name):
     return dsid
 
 
-def extract_campaign_from_file(file_name):
+def extract_campaign_from_file(file_name: str) -> str | None:
     match = re.search(r"MC\d{2}[a-zA-Z]", file_name)
 
     if match:
@@ -23,7 +23,7 @@ def extract_campaign_from_file(file_name):
     return campaign
 
 
-def extract_year_from_file(file_name):
+def extract_year_from_file(file_name: str) -> int | None:
     match = re.search(r"Data_\d{2}", file_name)
 
     if match:
@@ -34,7 +34,7 @@ def extract_year_from_file(file_name):
     return year
 
 
-def extract_user_from_file(file_name):
+def extract_user_from_file(file_name: str) -> str | None:
     match = re.search(r"user\.([^.]+)\.", file_name)
 
     if match:

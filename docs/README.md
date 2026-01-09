@@ -1,17 +1,76 @@
-## Development
+# Development
 
-### Install
+### Getting Started
 
-Use [poetry](https://python-poetry.org/) to install the required packages:
+#### Clone the repository:
 
 ```shell
-poetry config cache-dir $PWD
-poetry config virtualenvs.in-project true
-poetry env use 3.12
-poetry install -E torch --with dev
+git clone ssh://git@gitlab.cern.ch:7999/ijs-f9-ljubljana/F9Columnar.git
+cd f9columnar
 ```
 
-Note: this environment should be duplicated for batch processing on dCache.
+#### Install `uv` package manager:
+
+`uv` is a fast Python package installer and resolver. If you don't have it installed:
+
+```shell
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Verify Installation with `uv --version`, you should see output like `uv 0.x.x`.
+
+
+#### Set up development environment
+
+Create a virtual environment and install all dependencies:
+
+```shell
+uv sync --group torch-cpu --group dev
+```
+
+This will:
+
+- Create a `.venv` directory with a virtual environment
+- Install all runtime dependencies
+- Install all development dependencies (`pytest`, `mypy`, `ruff`, etc.)
+- Install `f9columnar` in editable mode
+
+
+#### Activate the virtual environment:
+
+```shell
+source .venv/bin/activate
+```
+
+#### Install pre-commit hooks:
+
+```shell
+pre-commit install
+```
+
+This ensures code quality checks run automatically before each commit.
+
+#### Development workflow
+
+```shell
+# Run tests
+pytest
+
+# Run tests with coverage
+pytest --cov=f9columnar --cov-report=html
+
+# Lint code
+ruff check .
+
+# Format code
+ruff format .
+
+# Type checking
+mypy f9columnar
+
+# Update dependencies
+uv sync --upgrade
+```
 
 ### Making a portable venv with conda
 
@@ -74,41 +133,6 @@ arccp batch_venv.tar davs://dcache.sling.si:2880/atlas/jang/
 ```
 
 where you can make your own directory with `arcmkdir`.
-
-### lxplus venv setup
-
-Log into lxplus:
-```shell
-ssh <name>@lxplus.cern.ch
-```
-
-Since we want custom python packages and installing on `afs` is not recommended, we will use `eos`:
-```shell
-cd /eos/user/j/jgavrano
-```
-
-Source an LCG release to use as base:
-```shell
-setupATLAS
-lsetup "views LCG_105b x86_64-el9-gcc13-opt"
-```
-
-Setup `venv` and install required packages from `requirements`:
-```shell
-PYTHONUSERBASE=/eos/user/j/jgavrano/F9Columnar/ pip3 install --user --no-cache-dir -r requirements.txt
-```
-
-Test with libraries in `eos`:
-```shell
-PYTHONPATH=/eos/user/j/jgavrano/F9Columnar/lib/python3.9/site-packages/:$PYTHONPATH python3 <script_name>.py
-```
-
-Setup python with custom `venv`:
-```shell
-export PYTHONPATH=/eos/user/j/jgavrano/F9Columnar/lib/python3.9/site-packages/:$PYTHONPATH
-```
-
-To make it public go to cernbox website and share it with `atlas-current-physicists`.
 
 ## aCT
 

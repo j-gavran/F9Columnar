@@ -1,0 +1,821 @@
+from dataclasses import dataclass
+
+import awkward as ak
+import numpy as np
+
+
+@dataclass
+class PtRange:
+    lo: float = 0.0
+    hi: float = float("inf")
+
+    def contains(self, pt: np.ndarray) -> np.ndarray:
+        """Vectorized contains check"""
+        return (pt >= self.lo) & (pt < self.hi)
+
+
+@dataclass
+class HierarchyRule:
+    pt_range: PtRange
+    legs: list[str]  # ordered tight -> loose
+
+    def index(self, leg: str) -> int | None:
+        try:
+            return self.legs.index(leg)
+        except ValueError:
+            return None
+
+
+class TriggerHierarchy:
+    def __init__(self) -> None:
+        self.thresholds: dict[str, float] = {}
+
+        self.aliases: dict[str, list[str]] = {}
+        self.rules: list[HierarchyRule] = []
+
+        self.all_legs: set[str] = set()
+
+    def add_threshold(self, leg: str, threshold_mev: float):
+        self.thresholds[leg] = threshold_mev
+
+    def add_alias(self, name: str, expansion: list[str]):
+        self.aliases[name] = expansion
+
+    def add_rule(self, pt_range: PtRange, legs: list[str]):
+        expanded = []
+        for leg in legs:
+            alias_leg = self.aliases.get(leg, [leg])
+            self.all_legs.update(alias_leg)
+            expanded.extend(alias_leg)
+        self.rules.append(HierarchyRule(pt_range, expanded))
+
+    def _np_select_leg(self, pt: np.ndarray, candidate_legs: list[str], select_loosest: bool = True) -> np.ndarray:
+        """Select the loosest (or tightest) trigger leg for each pt value.
+
+        This follows the official ATLAS TrigGlobalEfficiencyCorrectionTool implementation:
+          - For each pair of legs, find the first rule that contains both legs
+          - Compare their positions within that rule
+          - Build a ranking by counting how many legs are tighter than each leg
+
+        """
+        n = len(pt)
+        result = np.empty(n, dtype=object)
+        result[:] = None
+
+        # process each pt value
+        for i in range(n):
+            pt_val = pt[i]
+
+            # find valid legs (those above threshold)
+            valid_legs = []
+            for leg in candidate_legs:
+                if leg in self.thresholds:
+                    if pt_val >= self.thresholds[leg]:
+                        valid_legs.append(leg)
+                else:
+                    valid_legs.append(leg)
+
+            if not valid_legs:
+                continue
+
+            if len(valid_legs) == 1:
+                result[i] = valid_legs[0]
+                continue
+
+            # build ranking using pairwise comparisons (same as official tool)
+            n_legs = len(valid_legs)
+            counts = [0] * n_legs  # counts[j] = number of legs tighter than valid_legs[j]
+
+            for idx_i in range(n_legs):
+                leg_i = valid_legs[idx_i]
+                for idx_j in range(idx_i + 1, n_legs):
+                    leg_j = valid_legs[idx_j]
+
+                    # find first rule that contains both legs and applies to this pt
+                    for rule in self.rules:
+                        if not rule.pt_range.contains(np.array([pt_val]))[0]:
+                            continue
+
+                        pos_i = rule.index(leg_i)
+                        pos_j = rule.index(leg_j)
+
+                        if pos_i is None or pos_j is None:
+                            continue
+
+                        # found a rule containing both legs
+                        # earlier position in rule = tighter leg
+                        if pos_i > pos_j:
+                            # leg_i is looser (later in rule), so leg_j is tighter
+                            counts[idx_i] += 1
+                        else:
+                            # leg_j is looser, so leg_i is tighter
+                            counts[idx_j] += 1
+                        break
+
+            # find the leg with the desired rank
+            if select_loosest:
+                # loosest leg = highest count (most legs are tighter than it)
+                target_count = max(counts)
+            else:
+                # tightest leg = lowest count (fewest legs are tighter than it)
+                target_count = min(counts)
+
+            # find the leg with this count
+            for idx, count in enumerate(counts):
+                if count == target_count:
+                    result[i] = valid_legs[idx]
+                    break
+
+        return result
+
+    def _ak_select_leg(self, pt: ak.Array, candidate_legs: list[str], select_loosest: bool = True) -> ak.Array:
+        flat_pt = ak.flatten(pt, axis=None)
+        flat_pt_np = ak.to_numpy(flat_pt)
+
+        flat_result = self._np_select_leg(flat_pt_np, candidate_legs, select_loosest)
+
+        none_mask = flat_result == None  # noqa: E711
+        flat_result_str = np.where(none_mask, "", flat_result).astype(str)
+
+        result = ak.unflatten(flat_result_str, ak.num(pt, axis=-1))
+        result = ak.mask(result, result != "", valid_when=True)
+
+        return result
+
+    def select_leg(
+        self, pt: np.ndarray | ak.Array, candidate_legs: list[str], is_gev: bool = False, select_loosest: bool = True
+    ) -> np.ndarray | ak.Array:
+        """Find the loosest leg for given pt values."""
+
+        if set(candidate_legs).issubset(self.all_legs) is False:
+            raise RuntimeError("Some candidate legs are not in the trigger hierarchy!")
+
+        if is_gev:
+            pt = pt * 1000.0  # convert to MeV
+
+        if isinstance(pt, np.ndarray):
+            return self._np_select_leg(pt, candidate_legs, select_loosest)
+        elif isinstance(pt, ak.Array):
+            return self._ak_select_leg(pt, candidate_legs, select_loosest)
+        else:
+            raise TypeError("pt must be a numpy ndarray or an awkward Array")
+
+    def __call__(
+        self, pt: np.ndarray | ak.Array, candidate_legs: list[str], is_gev: bool = False, select_loosest: bool = True
+    ) -> np.ndarray | ak.Array:
+        return self.select_leg(pt, candidate_legs, is_gev, select_loosest)
+
+
+def construct_trigger_hierarchies() -> TriggerHierarchy:
+    """Construct the complete TriggerHierarchy with all trigger legs and rules. All pT values are in MeV."""
+    hier = TriggerHierarchy()
+
+    # ===== THRESHOLDS =====
+
+    # muon triggers
+    hier.add_threshold("mu50", 51000)
+    hier.add_threshold("mu50_L1MU14FCH", 51000)
+    hier.add_threshold("mu40", 41000)
+    hier.add_threshold("mu26_imedium", 27000)
+    hier.add_threshold("mu26_imedium_OR_mu40", 27000)
+    hier.add_threshold("mu26_imedium_OR_mu50", 27000)
+    hier.add_threshold("mu26_ivarmedium", 27000)
+    hier.add_threshold("mu26_ivarmedium_L1MU14FCH", 27000)
+    hier.add_threshold("mu26_ivarmedium_OR_mu40", 27000)
+    hier.add_threshold("mu26_ivarmedium_OR_mu50", 27000)
+    hier.add_threshold("mu26_ivarmedium_L1MU14FCH_OR_mu50_L1MU14FCH", 27000)
+    hier.add_threshold("mu24_iloose_L1MU15", 25000)
+    hier.add_threshold("mu24_iloose_L1MU15_OR_mu40", 25000)
+    hier.add_threshold("mu24_iloose_L1MU15_OR_mu50", 25000)
+    hier.add_threshold("mu24_iloose_L1MU15_OR_mu24_iloose", 25000)
+    hier.add_threshold("mu24_iloose_L1MU15_OR_mu24_iloose_OR_mu40", 25000)
+    hier.add_threshold("mu24_iloose_L1MU15_OR_mu24_iloose_OR_mu50", 25000)
+    hier.add_threshold("mu24_imedium", 25000)
+    hier.add_threshold("mu24_imedium_OR_mu40", 25000)
+    hier.add_threshold("mu24_imedium_OR_mu50", 25000)
+    hier.add_threshold("mu24_ivarmedium", 25000)
+    hier.add_threshold("mu24_ivarmedium_L1MU14FCH", 25000)
+    hier.add_threshold("mu24_ivarmedium_OR_mu40", 25000)
+    hier.add_threshold("mu24_ivarmedium_OR_mu50", 25000)
+    hier.add_threshold("mu24_ivarmedium_L1MU14FCH_OR_mu50_L1MU14FCH", 25000)
+    hier.add_threshold("mu26", 27000)
+    hier.add_threshold("mu24", 25000)
+    hier.add_threshold("mu24_L1MU14FCH", 25000)
+    hier.add_threshold("mu22", 23000)
+    hier.add_threshold("mu22_L1MU14FCH", 23000)
+    hier.add_threshold("mu20_ivarmedium_L1MU14FCH", 23000)
+    hier.add_threshold("mu20_iloose_L1MU15_OR_mu50", 21000)
+    hier.add_threshold("mu20_iloose_L1MU15_OR_mu40", 21000)
+    hier.add_threshold("mu20_iloose_L1MU15", 21000)
+    hier.add_threshold("mu20", 21000)
+    hier.add_threshold("mu20_L1MU14FCH", 21000)
+    hier.add_threshold("mu18", 19000)
+    hier.add_threshold("mu18noL1", 18000)
+    hier.add_threshold("mu15", 16000)
+    hier.add_threshold("mu15noL1", 15000)
+    hier.add_threshold("mu14", 15000)
+    hier.add_threshold("mu14_L1MU8F", 15000)
+    hier.add_threshold("mu14_ivarloose", 15000)
+    hier.add_threshold("mu14_ivarloose_L1MU8F", 15000)
+    hier.add_threshold("mu10", 11000)
+    hier.add_threshold("mu10_L1MU8F", 11000)
+    hier.add_threshold("mu10_ivarmedium_L1MU8F", 11000)
+    hier.add_threshold("mu8noL1", 8000)
+    hier.add_threshold("mu8noL1_FSNOSEED", 8000)
+    hier.add_threshold("mu6", 7000)
+    hier.add_threshold("mu6_L1MU5VF", 7000)
+    hier.add_threshold("mu4", 5000)
+    hier.add_threshold("mu4_L1MU3V", 5000)
+    hier.add_threshold("mu4noL1", 4000)
+    hier.add_threshold("mu2noL1", 2000)
+
+    # electron triggers
+    hier.add_threshold("e300_etcut_L1eEM26M", 301000)
+    hier.add_threshold("e140_lhloose_nod0", 141000)
+    hier.add_threshold("e140_lhloose_L1EM22VHI", 141000)
+    hier.add_threshold("e140_dnnloose_nogsf_L1EM22VHI", 141000)
+    hier.add_threshold("e140_lhloose_L1eEM26M", 141000)
+    hier.add_threshold("e120_lhloose", 121000)
+    hier.add_threshold("e60_lhmedium", 61000)
+    hier.add_threshold("e60_lhmedium_nod0", 61000)
+    hier.add_threshold("e60_lhmedium_L1EM22VHI", 61000)
+    hier.add_threshold("e60_dnnmedium_nogsf_L1EM22VHI", 61000)
+    hier.add_threshold("e60_lhmedium_L1eEM26M", 61000)
+    hier.add_threshold("e26_lhtight_ivarloose_L1eEM26M_OR_e60_lhmedium_L1eEM26M_OR_e140_lhloose_L1eEM26M", 27000)
+    hier.add_threshold(
+        "e26_lhtight_ivarloose_L1eEM26M_OR_e60_lhmedium_L1eEM26M_OR_e140_lhloose_L1eEM26M_OR_e300_etcut_L1eEM26M", 27000
+    )
+    hier.add_threshold("e26_dnntight_ivarloose_L1EM22VHI", 27000)
+    hier.add_threshold(
+        "e26_dnntight_ivarloose_L1EM22VHI_OR_e60_dnnmedium_nogsf_L1EM22VHI_OR_e140_dnnloose_nogsf_L1EM22VHI", 27000
+    )
+    hier.add_threshold("e26_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0", 27000)
+    hier.add_threshold("e26_lhtight_ivarloose_L1EM22VHI_OR_e60_lhmedium_L1EM22VHI_OR_e140_lhloose_L1EM22VHI", 27000)
+    hier.add_threshold("e26_lhtight_nod0_ivarloose", 27000)
+    hier.add_threshold("e26_lhtight_ivarloose_L1EM22VHI", 27000)
+    hier.add_threshold("e26_lhmedium_nod0", 27000)
+    hier.add_threshold("e26_lhmedium_nod0_L1EM22VHI", 27000)
+    hier.add_threshold("e26_lhmedium_L1EM22VHI", 27000)
+    hier.add_threshold("e26_lhmedium_L1eEM26M", 27000)
+    hier.add_threshold("e26_lhtight_ivarloose_L1eEM26M", 27000)
+    hier.add_threshold("e24_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0", 25000)
+    hier.add_threshold("e24_lhtight_nod0_ivarloose", 25000)
+    hier.add_threshold("e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose", 25000)
+    hier.add_threshold("e24_lhmedium_L1EM20VH", 25000)
+    hier.add_threshold("e24_lhmedium_nod0_L1EM20VH", 25000)
+    hier.add_threshold("e24_lhmedium_L1EM15VH", 25000)
+    hier.add_threshold("e24_lhmedium_L1EM20VHI", 25000)
+    hier.add_threshold("e24_lhmedium_nod0_L1EM20VHI", 25000)
+    hier.add_threshold("e24_lhmedium_nod0_L1EM15VH", 25000)
+    hier.add_threshold("e24_lhvloose_nod0_L1EM20VH", 25000)
+    hier.add_threshold("e24_lhvloose_L1EM20VH", 25000)
+    hier.add_threshold("e24_lhvloose_L1eEM24L", 25000)
+    hier.add_threshold("e20_lhmedium_nod0", 21000)
+    hier.add_threshold("e20_lhmedium", 21000)
+    hier.add_threshold("e17_lhvloose_L1eEM18M", 19000)
+    hier.add_threshold("e17_lhloose", 18000)
+    hier.add_threshold("e17_lhloose_nod0", 18000)
+    hier.add_threshold("e17_lhloose_L1EM15VH", 18000)
+    hier.add_threshold("e17_lhloose_L1eEM18L", 18000)
+    hier.add_threshold("e17_lhvloose_nod0", 18000)
+    hier.add_threshold("e17_lhvloose_nod0_L1EM15VHI", 18000)
+    hier.add_threshold("e17_lhvloose_L1EM15VHI", 18000)
+    hier.add_threshold("e17_lhloose_nod0_L1EM15VH", 18000)
+    hier.add_threshold("e17_lhmedium_nod0_L1EM15HI", 18000)
+    hier.add_threshold("e17_lhmedium_nod0_AND_e17_lhvloose_nod0_L1EM15VHI", 18000)
+    hier.add_threshold("e15_lhvloose_nod0_L1EM13VH", 16000)
+    hier.add_threshold("e12_lhloose", 13000)
+    hier.add_threshold("e12_lhloose_nod0", 13000)
+    hier.add_threshold("e12_lhloose_L1EM10VH", 13000)
+    hier.add_threshold("e12_lhloose_L12EM10VH", 13000)  # same as e12_lhloose_L1EM10VH
+    hier.add_threshold("e12_lhloose_L1EM8VH", 13000)
+    hier.add_threshold("e12_lhloose_L1eEM10L", 13000)
+    hier.add_threshold("e12_lhvloose_nod0_L1EM10VH", 13000)
+    hier.add_threshold("e12_lhvloose_L1EM10VH", 13000)
+    hier.add_threshold("e12_lhvloose_L1eEM12L", 13000)
+    hier.add_threshold("e10_lhloose_nod0_L1EM8VH", 11000)
+    hier.add_threshold("e9_lhloose", 10000)
+    hier.add_threshold("e9_lhloose_nod0", 10000)
+    hier.add_threshold("e9_lhvloose", 10000)
+    hier.add_threshold("e7_lhmedium_nod0", 8000)
+    hier.add_threshold("e7_lhmedium", 8000)
+    hier.add_threshold("e7_lhmedium_L1eEM5", 8000)
+
+    # photon triggers
+    hier.add_threshold("g300_etcut_L1eEM26M", 300000)
+    hier.add_threshold("g300_etcut_L1EM22VHI", 300000)
+    hier.add_threshold("g300_etcut", 300000)
+    hier.add_threshold("g200_etcut", 200000)
+    hier.add_threshold("g140_loose", 141000)
+    hier.add_threshold("g140_loose_L1EM22VHI", 141000)
+    hier.add_threshold("g140_loose_L1eEM26M", 141000)
+    hier.add_threshold("g120_loose", 121000)
+    hier.add_threshold("g50_loose_L1EM20VH", 51000)
+    hier.add_threshold("g50_loose_L1eEM24L", 51000)
+    hier.add_threshold("g35_tight_icalotight_L1EM24VHI", 36000)
+    hier.add_threshold("g35_medium_L1EM20VH", 36000)
+    hier.add_threshold("g35_medium_L1eEM24L", 36000)
+    hier.add_threshold("g35_loose_L1EM24VHI", 36000)
+    hier.add_threshold("g35_loose_L1EM22VHI", 36000)
+    hier.add_threshold("g35_loose", 36000)
+    hier.add_threshold("g35_loose_L1EM15", 36000)
+    hier.add_threshold("g25_medium_L1EM20VH", 26000)
+    hier.add_threshold("g25_medium_L1eEM24L", 26000)
+    hier.add_threshold("g25_medium", 26000)
+    hier.add_threshold("g25_loose", 26000)
+    hier.add_threshold("g25_loose_L1EM15", 26000)
+    hier.add_threshold("g22_tight_L1EM15VHI", 23000)
+    hier.add_threshold("g22_tight_L1eEM18M", 23000)
+    hier.add_threshold("g22_tight", 23000)
+    hier.add_threshold("g20_tight_icalovloose_L1EM15VHI", 21000)
+    hier.add_threshold("g20_tight_icaloloose_L1eEM18M", 21000)
+    hier.add_threshold("g20_tight", 21000)
+    hier.add_threshold("g20_loose", 21000)
+    hier.add_threshold("g15_loose", 16000)
+    hier.add_threshold("g12_loose", 13000)
+    hier.add_threshold("g10_loose", 11000)
+
+    # ===== HIERARCHY RULES =====
+
+    # muon triggers
+    hier.add_alias(
+        "multi",
+        [
+            "mu24",
+            "mu22",
+            "mu20",
+            "mu18",
+            "mu14",
+            "mu10",
+            "mu6",
+            "mu4",
+            "mu8noL1",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "mu50",
+            "mu40",
+            "multi",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "mu20_iloose_L1MU15",
+            "mu20_iloose_L1MU15_OR_mu50",
+            "mu50",
+            "mu20_iloose_L1MU15_OR_mu40",
+            "mu40",
+            "multi",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "mu26_imedium",
+            "mu26_imedium_OR_mu50",
+            "mu50",
+            "mu26_imedium_OR_mu40",
+            "mu40",
+            "multi",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "mu26_ivarmedium",
+            "mu26_ivarmedium_OR_mu50",
+            "mu50",
+            "mu26_ivarmedium_OR_mu40",
+            "mu40",
+            "multi",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "mu24_iloose_L1MU15",
+            "mu24_iloose_L1MU15_OR_mu50",
+            "mu50",
+            "mu24_iloose_L1MU15_OR_mu40",
+            "mu40",
+            "multi",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "mu24_iloose_L1MU15_OR_mu24_iloose",
+            "mu24_iloose_L1MU15_OR_mu24_iloose_OR_mu50",
+            "mu50",
+            "mu24_iloose_L1MU15_OR_mu24_iloose_OR_mu40",
+            "mu40",
+            "multi",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "mu24_imedium",
+            "mu24_imedium_OR_mu50",
+            "mu50",
+            "mu24_imedium_OR_mu40",
+            "mu40",
+            "multi",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "mu24_ivarmedium",
+            "mu24_ivarmedium_OR_mu50",
+            "mu50",
+            "mu24_ivarmedium_OR_mu40",
+            "mu40",
+            "multi",
+        ],
+    )
+
+    # run 3 muons
+    hier.add_alias(
+        "muonNonIsoRun3",
+        [
+            "mu50_L1MU14FCH",
+            "mu24_L1MU14FCH",
+            "mu22_L1MU14FCH",
+            "mu20_L1MU14FCH",
+            "mu14_L1MU8F",
+            "mu6_L1MU5VF",
+            "mu4_L1MU3V",
+            "mu20",
+            "mu18",
+            "mu8noL1_FSNOSEED",
+            "mu4noL1",
+            "mu2noL1",
+        ],
+    )
+    hier.add_rule(
+        PtRange(0, 52500),
+        [
+            "mu26_ivarmedium_L1MU14FCH",
+            "mu26_ivarmedium_L1MU14FCH_OR_mu50_L1MU14FCH",
+            "mu24_ivarmedium_L1MU14FCH",
+            "mu24_ivarmedium_L1MU14FCH_OR_mu50_L1MU14FCH",
+            "mu20_ivarmedium_L1MU14FCH",
+            "mu10_ivarmedium_L1MU8F",
+            "mu14_ivarloose_L1MU8F",
+            "muonNonIsoRun3",
+        ],
+    )
+    hier.add_rule(
+        PtRange(52500),
+        [
+            "mu26_ivarmedium_L1MU14FCH",
+            "mu24_ivarmedium_L1MU14FCH",
+            "mu20_ivarmedium_L1MU14FCH",
+            "mu20_ivarmedium_L1MU14FCH",
+            "mu10_ivarmedium_L1MU8F",
+            "mu14_ivarloose_L1MU8F",
+            "mu26_ivarmedium_L1MU14FCH_OR_mu50_L1MU14FCH",
+            "mu24_ivarmedium_L1MU14FCH_OR_mu50_L1MU14FCH",
+            "muonNonIsoRun3",
+        ],
+    )
+
+    # 2015 electron triggers
+    hier.add_alias(
+        "loose1",
+        [
+            "e12_lhloose_L1EM10VH",
+            "e12_lhloose_L12EM10VH",
+            "e120_lhloose",
+        ],
+    )
+    hier.add_alias(
+        "loose2",
+        [
+            "e17_lhloose",
+            "e12_lhloose",
+            "e9_lhloose",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "e24_lhmedium_L1EM20VHI",
+            "e24_lhmedium_L1EM20VH",
+            "e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "e24_lhmedium_L1EM20VHI",
+            "e24_lhmedium_L1EM20VH",
+            "e60_lhmedium",
+            "e24_lhmedium_L1EM15VH",
+            "e20_lhmedium",
+            "e7_lhmedium",
+            "loose1",
+            "loose2",
+        ],
+    )
+    hier.add_rule(
+        PtRange(0, 61000),
+        [
+            "e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose",
+            "e60_lhmedium",
+            "e24_lhmedium_L1EM15VH",
+            "e20_lhmedium",
+            "e7_lhmedium",
+            "loose1",
+            "loose2",
+        ],
+    )
+    hier.add_rule(
+        PtRange(61000, 121000),
+        [
+            "e60_lhmedium",
+            "e24_lhmedium_L1EM15VH",
+            "e20_lhmedium",
+            "e7_lhmedium",
+            "e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose",
+            "loose1",
+            "loose2",
+        ],
+    )
+    hier.add_rule(
+        PtRange(121000),
+        [
+            "e60_lhmedium",
+            "e24_lhmedium_L1EM15VH",
+            "e20_lhmedium",
+            "e7_lhmedium",
+            "loose1",
+            "e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose",
+            "loose2",
+        ],
+    )
+
+    # 2016-2018 electron triggers
+    hier.add_alias(
+        "medium",
+        [
+            "e26_lhmedium_nod0_L1EM22VHI",
+            "e24_lhmedium_nod0_L1EM20VHI",
+            "e26_lhmedium_nod0",
+            "e24_lhmedium_nod0_L1EM20VH",
+            "e60_lhmedium_nod0",
+            "e24_lhmedium_nod0_L1EM15VH",
+            "e20_lhmedium_nod0",
+            "e7_lhmedium_nod0",
+        ],
+    )
+    hier.add_alias(
+        "loose1",
+        [
+            "e17_lhloose_nod0_L1EM15VH",
+            "e10_lhloose_nod0_L1EM8VH",
+            "e140_lhloose_nod0",
+        ],
+    )
+    hier.add_alias(
+        "loose2",
+        [
+            "e17_lhloose_nod0",
+            "e12_lhloose_nod0",
+            "e9_lhloose_nod0",
+            "e17_lhvloose_nod0_L1EM15VHI",
+            "e24_lhvloose_nod0_L1EM20VH",
+            "e15_lhvloose_nod0_L1EM13VH",
+            "e12_lhvloose_nod0_L1EM10VH",
+            "e17_lhvloose_nod0",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "e26_lhtight_nod0_ivarloose",
+            "e24_lhtight_nod0_ivarloose",
+            "medium",
+            "loose1",
+            "loose2",
+        ],
+    )
+    hier.add_rule(
+        PtRange(0, 61000),
+        [
+            "e26_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            "e24_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            "medium",
+            "loose1",
+            "loose2",
+        ],
+    )
+    hier.add_rule(
+        PtRange(61000, 141000),
+        [
+            "medium",
+            "e26_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            "e24_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            "loose1",
+            "loose2",
+        ],
+    )
+    hier.add_rule(
+        PtRange(141000),
+        [
+            "medium",
+            "loose1",
+            "e26_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            "e24_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            "loose2",
+        ],
+    )
+
+    # electron triggers 2022
+    hier.add_alias(
+        "looseRun3",
+        [
+            "e17_lhloose_L1EM15VH",
+            "e12_lhloose_L1EM8VH",
+            "e12_lhloose",
+            "e24_lhvloose_L1EM20VH",
+            "e12_lhvloose_L1EM10VH",
+            "e9_lhvloose",
+        ],
+    )
+    hier.add_alias(
+        "looseRun3VHI",
+        [
+            "e17_lhvloose_L1EM15VHI",
+            "e24_lhvloose_L1EM20VH",
+            "e12_lhvloose_L1EM10VH",
+            "e9_lhvloose",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "e26_lhtight_ivarloose_L1EM22VHI",
+            "e60_lhmedium_L1EM22VHI",
+            "e26_lhmedium_L1EM22VHI",
+            "e7_lhmedium",
+            "e140_lhloose_L1EM22VHI",
+            "looseRun3",
+        ],
+    )
+    hier.add_rule(
+        PtRange(0, 141000),
+        [
+            "e26_lhtight_ivarloose_L1EM22VHI_OR_e60_lhmedium_L1EM22VHI_OR_e140_lhloose_L1EM22VHI",
+            "e26_lhmedium_L1EM22VHI",
+            "e7_lhmedium",
+            "looseRun3",
+        ],
+    )
+    hier.add_rule(
+        PtRange(141000),
+        [
+            "e26_lhmedium_L1EM22VHI",
+            "e7_lhmedium",
+            "e26_lhtight_ivarloose_L1EM22VHI_OR_e60_lhmedium_L1EM22VHI_OR_e140_lhloose_L1EM22VHI",
+            "looseRun3",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "e26_dnntight_ivarloose_L1EM22VHI",
+            "e26_dnntight_ivarloose_L1EM22VHI_OR_e60_dnnmedium_nogsf_L1EM22VHI_OR_e140_dnnloose_nogsf_L1EM22VHI",
+            "looseRun3",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "e26_lhtight_ivarloose_L1EM22VHI",
+            "e60_lhmedium_L1EM22VHI",
+            "e26_lhmedium_L1EM22VHI",
+            "e7_lhmedium",
+            "e140_lhloose_L1EM22VHI",
+            "looseRun3VHI",
+        ],
+    )
+    hier.add_rule(
+        PtRange(0, 141000),
+        [
+            "e26_lhtight_ivarloose_L1EM22VHI_OR_e60_lhmedium_L1EM22VHI_OR_e140_lhloose_L1EM22VHI",
+            "e26_lhmedium_L1EM22VHI",
+            "e7_lhmedium",
+            "looseRun3VHI",
+        ],
+    )
+    hier.add_rule(
+        PtRange(141000),
+        [
+            "e26_lhmedium_L1EM22VHI",
+            "e7_lhmedium",
+            "e26_lhtight_ivarloose_L1EM22VHI_OR_e60_lhmedium_L1EM22VHI_OR_e140_lhloose_L1EM22VHI",
+            "looseRun3VHI",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "e26_dnntight_ivarloose_L1EM22VHI",
+            "e26_dnntight_ivarloose_L1EM22VHI_OR_e60_dnnmedium_nogsf_L1EM22VHI_OR_e140_dnnloose_nogsf_L1EM22VHI",
+            "looseRun3VHI",
+        ],
+    )
+
+    # electron triggers 2023
+    hier.add_rule(
+        PtRange(0, 141000),
+        [
+            "e26_lhtight_ivarloose_L1eEM26M_OR_e60_lhmedium_L1eEM26M_OR_e140_lhloose_L1eEM26M_OR_e300_etcut_L1eEM26M",
+            "e26_lhtight_ivarloose_L1eEM26M_OR_e60_lhmedium_L1eEM26M_OR_e140_lhloose_L1eEM26M",
+            "e60_lhmedium_L1eEM26M",
+            "e7_lhmedium",
+            "e17_lhvloose_L1eEM18M",
+            "e24_lhvloose_L1eEM24L",
+            "e12_lhvloose_L1eEM12L",
+        ],
+    )
+    hier.add_rule(
+        PtRange(141000, 301000),
+        [
+            "e60_lhmedium_L1eEM26M",
+            "e7_lhmedium",
+            "e26_lhtight_ivarloose_L1eEM26M_OR_e60_lhmedium_L1eEM26M_OR_e140_lhloose_L1eEM26M_OR_e300_etcut_L1eEM26M",
+            "e26_lhtight_ivarloose_L1eEM26M_OR_e60_lhmedium_L1eEM26M_OR_e140_lhloose_L1eEM26M",
+            "e17_lhvloose_L1eEM18M",
+            "e24_lhvloose_L1eEM24L",
+            "e12_lhvloose_L1eEM12L",
+        ],
+    )
+    hier.add_rule(
+        PtRange(301000),
+        [
+            "e60_lhmedium_L1eEM26M",
+            "e7_lhmedium",
+            "e26_lhtight_ivarloose_L1eEM26M_OR_e60_lhmedium_L1eEM26M_OR_e140_lhloose_L1eEM26M",
+            "e17_lhvloose_L1eEM18M",
+            "e24_lhvloose_L1eEM24L",
+            "e12_lhvloose_L1eEM12L",
+            "e26_lhtight_ivarloose_L1eEM26M_OR_e60_lhmedium_L1eEM26M_OR_e140_lhloose_L1eEM26M_OR_e300_etcut_L1eEM26M",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "e26_lhtight_ivarloose_L1eEM26M",
+            "e60_lhmedium_L1eEM26M",
+            "e7_lhmedium",
+            "e140_lhloose_L1eEM26M",
+            "e300_etcut_L1eEM26M",
+        ],
+    )
+
+    # photon triggers
+    hier.add_rule(
+        PtRange(),
+        [
+            "g35_tight_icalotight_L1EM24VHI",
+            "g20_tight_icalovloose_L1EM15VHI",
+            "g22_tight_L1EM15VHI",
+            "g22_tight",
+            "g20_tight",
+            "g35_medium_L1EM20VH",
+            "g25_medium_L1EM20VH",
+            "g25_medium",
+            "g35_loose_L1EM24VHI",
+            "g35_loose_L1EM22VHI",
+            "g50_loose_L1EM20VH",
+            "g140_loose",
+            "g120_loose",
+            "g35_loose",
+            "g25_loose",
+            "g20_loose",
+            "g15_loose",
+            "g12_loose",
+            "g10_loose",
+            "g35_loose_L1EM15",
+            "g25_loose_L1EM15",
+        ],
+    )
+    hier.add_rule(
+        PtRange(),
+        [
+            "g20_tight_icaloloose_L1eEM18M",
+            "g22_tight_L1eEM18M",
+            "g35_medium_L1eEM24L",
+            "g25_medium_L1eEM24L",
+            "g140_loose_L1eEM26M",
+            "g50_loose_L1eEM24L",
+        ],
+    )
+
+    return hier

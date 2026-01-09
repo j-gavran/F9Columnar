@@ -1,13 +1,18 @@
 workflow:
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: 'never'
-    - when: 'always'
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - when: always
 
 stages:
-  - 'lint'
-  - 'publish'
+  - build
+  - lint
+  - test
+  - coverage
+  - publish
 
 include:
-  - '.gitlab/.ci-pre-commit.yaml'
-  - '.gitlab/.ci-pypi-publish.yaml'
+  - .gitlab/.ci-build.yaml
+  - .gitlab/.ci-test.yaml
+  - .gitlab/.ci-pre-commit.yaml
+  - .gitlab/.ci-pypi-publish.yaml

@@ -99,7 +99,7 @@ class Hdf5WriterProcessor(Processor):
         **hdf5_kwargs : Any
             Additional keyword arguments to be passed to the h5py.File.create_dataset method.
         """
-        super().__init__(name=postprocessor_name, allow_copy=False)
+        super().__init__(name=postprocessor_name)
         if flat_column_names is not None and len(flat_column_names) == 0:
             logging.warning("flat_column_names is an empty list, no flat arrays will be saved.")
             flat_column_names = None

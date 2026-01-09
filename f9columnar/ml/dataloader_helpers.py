@@ -16,7 +16,7 @@ from f9columnar.utils.helpers import dump_json
 
 def column_stack_structured_array(structured_array: np.ndarray, fields: list[str] | None = None) -> np.ndarray:
     if fields is None:
-        fields = list(structured_array.dtype.names)
+        fields = list(structured_array.dtype.names)  # type: ignore[arg-type]
 
     selected_columns = structured_array[fields]
 

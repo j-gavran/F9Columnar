@@ -1,20 +1,162 @@
 from __future__ import annotations
 
-import copy
-import time
-from abc import abstractmethod
-from typing import Any
+from functools import wraps
+from typing import Any, Callable, Type
 
-import awkward as ak
-import numpy as np
-
-from f9columnar.histograms import HistogramProcessor
 from f9columnar.processors import Processor
+from f9columnar.variations import VALID_VARIATIONS
+
+
+def decorate_branches(*branch_mappings: tuple[str, str] | str, varied: bool | str = "auto") -> Callable:
+    """Decorator to attach branches to Processor classes.
+
+    This decorator automatically attaches specified branches to a Processor instance
+    during initialization. It can handle both simple branch names and branch-alias
+    mappings, with automatic or explicit control over systematic variation handling.
+
+    Parameters
+    ----------
+    *branch_mappings : tuple[str, str] | str
+        Variable-length list of branch specifications. Each can be either:
+          - A string: the branch name (e.g., "lepton_pt")
+          - A tuple: (branch_name, branch_alias) for renaming (e.g., ("mu_pt", "lepton_pt"))
+    varied : bool | str, optional
+        Controls whether branches are treated as varied systematics:
+          - "auto" (default): Infers from branch name. Branches ending with "_NOSYS"
+            are marked as varied (True), others as non-varied (False).
+          - True: All branches are marked as varied systematics.
+          - False: All branches are marked as non-varied (nominal).
+
+    Returns
+    -------
+    Callable
+        Decorator function that modifies the Processor class.
+
+    Examples
+    --------
+    Attach simple branches with automatic variation detection:
+
+    >>> @decorate_branches("el_eta", "el_pt_NOSYS")
+    ... class MyProcessor(Processor):
+    ...     pass
+
+    Attach branches with aliases:
+
+    >>> @decorate_branches(
+    ...     "el_eta",
+    ...     "el_phi",
+    ...     ("el_pt_NOSYS", "lepton_pt"),
+    ...     ("el_eta", "lepton_eta")
+    ... )
+    ... class MyProcessor(Processor):
+    ...     pass
+
+    Force all branches to not be varied:
+
+    >>> @decorate_branches("el_pt_NOSYS", "mu_pt_NOSYS", varied=False)
+    ... class MyProcessor(Processor):
+    ...     pass
+
+    Notes
+    -----
+      - The decorator wraps the class's __init__ method to call attach_branch()
+        for each specified branch before calling post_init().
+      - Branch naming convention; "_NOSYS" suffix indicates systematic variations
+        when using varied="auto".
+      - Internally, branches are managed by the BranchCollection class within the Processor.
+      - Systematics are handled by the vary() decorator.
+
+    """
+
+    def decorator(processor_class: Type) -> Type:
+        original_init = processor_class.__init__
+
+        @wraps(original_init)
+        def new_init(obj: Processor, *args: Any, **kwargs: Any) -> None:
+            original_init(obj, *args, **kwargs)
+            for branch in branch_mappings:
+                if varied == "auto":
+                    if type(branch) is tuple:
+                        is_varied = True if "_NOSYS" in branch[0] else False
+                    elif type(branch) is str:
+                        is_varied = True if "_NOSYS" in branch else False
+                    else:
+                        raise TypeError(f"Unsupported type {type(branch)} for branch!")
+                elif type(varied) is bool:
+                    is_varied = varied
+                else:
+                    raise TypeError(f"Unsupported type {type(varied)} for is_varied!")
+
+                obj.attach_branch(branch, is_varied=is_varied)
+
+            obj.post_init()
+
+        processor_class.__init__ = new_init
+        return processor_class
+
+    return decorator
+
+
+class BranchFilter:
+    def __init__(self, nominal_only: bool = True, filter_out: list[str] | None = None) -> None:
+        self.nominal_only = nominal_only
+
+        if filter_out is not None:
+            invalid_vars = [v for v in filter_out if v not in VALID_VARIATIONS]
+            if len(invalid_vars) > 0:
+                raise ValueError(f"Invalid variations in filter_out: {invalid_vars}!")
+
+        self.filter_out_set = set(filter_out) if filter_out else None
+
+        self.branches_set: set[str] = set()
+        self.varied_branches: list[tuple[str, int]] = []  # store (prefix, length)
+
+    def add_branch(self, branch: str, is_varied: bool = False) -> BranchFilter:
+        if is_varied:
+            if not branch.endswith("_NOSYS"):
+                raise ValueError(f"Varied branch {branch} must end with _NOSYS!")
+
+            self.branches_set.add(branch)
+
+            prefix = branch.replace("_NOSYS", "_")
+            self.varied_branches.append((prefix, len(prefix)))
+        else:
+            self.branches_set.add(branch)
+
+        return self
+
+    def __call__(self, branch: str) -> bool:
+        if branch in self.branches_set:
+            return True
+
+        if self.nominal_only:
+            return False
+
+        branch_len = len(branch)
+
+        for prefix, prefix_len in self.varied_branches:
+            if branch_len > prefix_len and branch[prefix_len].isupper() and branch.startswith(prefix):
+                if self.filter_out_set is not None:
+                    suffix = branch[prefix_len:]
+                    if any(v in suffix for v in self.filter_out_set):
+                        return False
+
+                return True
+
+        return False
 
 
 class ProcessorsCollection:
-    def __init__(self, collection_name: str, *objects: Processor) -> None:
+    def __init__(
+        self,
+        collection_name: str,
+        *objects: Processor,
+        nominal_only: bool = True,
+        filter_out_variations: list[str] | None = None,
+    ) -> None:
         self.collection_name = collection_name
+        self.nominal_only = nominal_only
+
         self.objects: dict[str, Processor] = {}
 
         for obj in objects:
@@ -23,17 +165,18 @@ class ProcessorsCollection:
             else:
                 self.objects[obj.name] = obj
 
-        self.branch_names = self._get_branch_names()
+        self.branch_filter = BranchFilter(nominal_only, filter_out_variations)
+        self._get_branch_names()
 
     def __getitem__(self, name: str) -> Processor:
         return self.objects[name]
 
     def _add_processor(self, processor: Processor) -> None:
-        # Check if processor being added is unique
+        # check if processor being added is unique
         if processor in self.objects.values():
             raise ValueError(f"{processor.name} already exists in the {self.collection_name} collection!")
 
-        # Check if name of unique processor being added is unique
+        # check if name of unique processor being added is unique
         if processor.name in self.objects:
             raise ValueError(
                 f'Processor with name "{processor.name}" already exists in the {self.collection_name} collection! Choose a unique name.'
@@ -46,12 +189,12 @@ class ProcessorsCollection:
             if isinstance(obj, ProcessorsCollection):
                 for v in obj.objects.values():
                     self._add_processor(v)
+                    self._get_branch_names(v)
             elif isinstance(obj, Processor):
                 self._add_processor(obj)
+                self._get_branch_names(obj)
             else:
                 raise ValueError(f"Invalid object type {type(obj)}!")
-
-        self.branch_names = self._get_branch_names()
 
         return self
 
@@ -63,10 +206,14 @@ class ProcessorsCollection:
         else:
             raise ValueError(f"Invalid object type {type(other)}!")
 
-    def _get_branch_names(self) -> list[str]:
-        all_branch_names = []
+    def _get_branch_names(self, object_proc: Processor | None = None) -> ProcessorsCollection:
+        if object_proc is None:
+            object_values = list(self.objects.values())
+        else:
+            object_values = [object_proc]
 
-        for v in self.objects.values():
+        # legacy support for branch_name and branch_names attributes
+        for v in object_values:
             if not hasattr(v, "branch_name") and not hasattr(v, "branch_names"):
                 continue
 
@@ -75,35 +222,42 @@ class ProcessorsCollection:
 
             if attr_branch_name is not None and attr_branch_names is not None:
                 raise ValueError(f"Both branch_name and branch_names are defined for {v.name}!")
-            elif attr_branch_name is not None and attr_branch_names is None:
-                branch_name = attr_branch_name
-            elif attr_branch_names is not None and attr_branch_name is None:
-                branch_name = attr_branch_names
-            else:
+
+            if attr_branch_name is not None:
+                v.attach_branch(attr_branch_name)
+                self.branch_filter.add_branch(attr_branch_name, is_varied=False)
+
+            if attr_branch_names is not None:
+                for br in attr_branch_names:
+                    v.attach_branch(br)
+                    self.branch_filter.add_branch(br, is_varied=False)
+
+            v.post_init()  # decorator also runs post_init
+
+        # decorator support for branches
+        for v in object_values:
+            branch_names = v.branches
+
+            if len(branch_names) == 0:
                 continue
 
-            if type(branch_name) is list:
-                list_branch_names = [br for br in branch_name if br is not None]
+            for br in branch_names:
+                self.branch_filter.add_branch(br, is_varied=False)
 
-                if len(list_branch_names) == 0:
-                    continue
-                else:
-                    all_branch_names += list_branch_names
+        # decorator support for varied branches
+        for v in object_values:
+            var_branch_names = v.varied_branches
 
-            elif type(branch_name) is str:
-                all_branch_names.append(branch_name)
-            else:
-                raise ValueError(f"Invalid type of branch name for {v.name}!")
+            if len(var_branch_names) == 0:
+                continue
 
-        all_branch_names = sorted(list(set(all_branch_names)))
+            for br in var_branch_names:
+                self.branch_filter.add_branch(br, is_varied=True if not self.nominal_only else False)
 
-        return all_branch_names
+        return self
 
     def branch_name_filter(self, branch: str) -> bool:
-        if branch in self.branch_names:
-            return True
-        else:
-            return False
+        return self.branch_filter(branch)
 
     def as_list(self) -> list[Processor]:
         return list(self.objects.values())
@@ -115,81 +269,3 @@ class ProcessorsCollection:
             str_output += f"{name}: {str(obj)}\n"
 
         return str_output[:-1]
-
-
-class Variable(Processor):
-    name: str = "variableProcessor"
-    branch_names: str | list | None = None
-
-    def __init__(self) -> None:
-        super().__init__(self.name)
-
-    @abstractmethod
-    def run(self, *args: Any, **kwargs: Any):
-        pass
-
-
-class VariablesCollection(ProcessorsCollection):
-    def __init__(self, *variables: Variable) -> None:
-        super().__init__("Variables", *variables)
-
-
-class Cut(Processor):
-    name: str = "cutProcessor"
-    branch_names: str | list | None = None
-
-    def __init__(self) -> None:
-        super().__init__(self.name)
-        self.start_n: int | None = None
-        self.end_n: int | None = None
-
-    @abstractmethod
-    def run(self, *args: Any, **kwargs: Any):
-        pass
-
-    def _run(self, arrays: ak.Array | np.ndarray, **kwargs: Any) -> Cut:
-        self.start_n, start_time = len(arrays), time.time()
-
-        arrays, kwargs = copy.deepcopy(arrays), copy.deepcopy(kwargs)
-        self._results = self.run(arrays, **kwargs)
-
-        if self._results is not None:
-            self.end_n = len(self._results["arrays"])
-
-        self.delta_time = time.time() - start_time
-
-        return self
-
-
-class CutsCollection(ProcessorsCollection):
-    def __init__(self, *cuts: Cut) -> None:
-        super().__init__("Cuts", *cuts)
-
-
-class Weight(Processor):
-    name: str = "weightProcessor"
-    branch_names: str | list | None = None
-
-    def __init__(self) -> None:
-        """MC weights processor.
-
-        References
-        ----------
-        [1] - https://ipnp.cz/scheirich/?page_id=292
-
-        """
-        super().__init__(self.name)
-
-    @abstractmethod
-    def run(self, *args: Any, **kwargs: Any):
-        pass
-
-
-class WeightsCollection(ProcessorsCollection):
-    def __init__(self, *weights: Weight) -> None:
-        super().__init__("Weights", *weights)
-
-
-class HistogramsCollection(ProcessorsCollection):
-    def __init__(self, *histograms: HistogramProcessor) -> None:
-        super().__init__("Histograms", *histograms)

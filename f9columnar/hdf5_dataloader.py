@@ -494,9 +494,6 @@ class Hdf5IterableDataset(IterableDataset):
                 raise TypeError("stage_split_piles must be a dictionary with lists or integers as values!")
 
         self.processors = processors
-        if isinstance(self.processors, ProcessorsGraph):
-            self.processors.copy_processors = True
-
         self.metadata: dict[str, dict[str, Any]] = {}
 
         if self.use_piles:

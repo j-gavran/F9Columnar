@@ -1,0 +1,62 @@
+# Test job using the custom image
+test:
+  stage: test
+  image: $CI_REGISTRY_IMAGE:latest
+  before_script:
+    # Use the existing virtual environment from the Docker image
+    - source /app/.venv/bin/activate
+    # Install the project using uv
+    - uv pip install -e . --no-deps
+  script:
+    # Run pytest with coverage in parallel mode
+    - COVERAGE_FILE=.coverage.${CI_NODE_INDEX} pytest ${TEST_FILE} -v --cov=f9columnar --cov-report=term-missing --junitxml=report-${CI_NODE_INDEX}.xml
+  parallel:
+    matrix:
+      - TEST_FILE:
+        - tests/test_arrays.py
+        - tests/test_histograms.py
+        - tests/test_processors.py
+        - tests/test_root_dataloader.py
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_BRANCH'
+  artifacts:
+    when: always
+    reports:
+      junit: report-${CI_NODE_INDEX}.xml
+    paths:
+      - .coverage.${CI_NODE_INDEX}
+    expire_in: 1 week
+
+# Combine coverage from all test jobs
+coverage:
+  stage: coverage
+  image: $CI_REGISTRY_IMAGE:latest
+  needs: [test]
+  before_script:
+    - source /app/.venv/bin/activate
+  script:
+    # Combine all coverage files
+    - coverage combine
+    # Generate XML report
+    - coverage xml
+    # Generate HTML report
+    - coverage html
+    # Show coverage summary
+    - coverage report
+  artifacts:
+    when: always
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+    paths:
+      - htmlcov/
+      - coverage.xml
+    expire_in: 1 week
+  coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_BRANCH'

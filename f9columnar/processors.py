@@ -5,7 +5,8 @@ import logging
 import os
 import time
 from abc import ABC, abstractmethod
-from functools import reduce
+from dataclasses import dataclass
+from functools import cached_property, reduce
 from typing import Any
 
 import awkward as ak
@@ -18,85 +19,69 @@ from f9columnar.utils.helpers import handle_plot_exception
 class ProcessorsGraph:
     def __init__(
         self,
-        copy_processors: bool = True,
         prune_results: bool = True,
         global_attributes: dict[str, Any] | None = None,
-        identifier: str = "",
+        identifier: str | dict[str, str] = "",
     ) -> None:
-        """Direct Acyclic Graph (DAG) composer for processors. Each node is executed sequentially by the `fit` method
-        in the order given by the topological sort of the graph. Processor node recieves the results of its predecessors
-        as input arguments.
+        """Directed Acyclic Graph (DAG) composer for data processing pipelines.
+
+        ProcessorsGraph orchestrates the execution of processor nodes in a dependency-aware
+        manner. Each processor receives the results of its predecessors as inputs, enabling
+        complex data transformation pipelines with automatic dependency resolution and
+        optional memory management through result pruning.
+
+        The graph ensures processors execute in topologically sorted order, guaranteeing
+        that all dependencies are satisfied before a processor runs. This enables both
+        linear chains and complex branching/merging patterns in data processing workflows.
 
         Parameters
         ----------
-        copy_processors : bool
-            Flag to copy processors on each fit. Should generally be set to True to avoid side effects.
-        prune_results : bool
-            Flag to prune results of the processors after each fit. Prune removes _results from the processor if all its
-            dependencies (all the connected nodes that are not needed anymore) are met.
-        global_attributes : dict
-            Dictionary of global attributes to be used in the processors.
-        identifier : str
-            Identifier string to add to all node names, by default "".
+        prune_results : bool, optional
+            If True, automatically removes processor results from memory once all dependent
+            nodes have been executed, by default True. This reduces memory footprint for large
+            pipelines at the cost of not being able to access pruned results later.
+        global_attributes : dict[str, Any], optional
+            Dictionary of attributes to inject into all processors during execution, by default None.
+            Useful for passing shared configuration or state across the entire pipeline.
+        identifier : str or dict[str, str], optional
+            Suffix to append to processor names, by default "". Can be:
+              - str: Same suffix applied to all processor names
+              - dict: Processor-specific suffixes mapping processor names to their identifiers
+            Enables running multiple instances of the same processor graph with unique names.
 
-        Other parameters
-        ----------------
-        processors : dict
-            Dictionary of processors objects.
-        processors_edges : list of size 2 tuples of str
-            List of edges connecting processors nodes.
-        graph : nx.DiGraph
-            NetworkX directed graph object.
-        topo_sorted : list of str
-            List of topologically sorted nodes.
+        Attributes
+        ----------
+        processors : dict[str, Processor]
+            Registry of all processor instances in the graph, keyed by processor name.
+        processors_edges : list[tuple[str, str]]
+            List of directed edges connecting processors, where each tuple is (parent, child).
+        graph : networkx.DiGraph
+            Underlying NetworkX directed graph structure storing nodes and edges.
+        topo_sorted : list[str]
+            Topologically sorted list of processor names defining execution order.
 
         Methods
         -------
         add(*processors)
-            Add processors nodes to the graph.
+            Register processor nodes in the graph.
         connect(processor_edges=None)
-            Connect processors nodes given edges. If no edges are given, the previously connected edges are used.
+            Define dependencies between processors via edges.
         chain()
-            Connect processors nodes in a chain (linear order).
+            Connect all processors in linear sequence based on addition order.
         extend(other_graph, extend_node)
-            Extend the graph with another graph starting from a node.
+            Append another graph after a specified node.
         insert(other_graph, insert_node)
-            Insert another graph into the graph starting from a node and then reconnecting.
+            Inject another graph between a node and its successors.
+        split_graph_at_node(split_node)
+            Partition the graph into predecessor and successor subgraphs at a node.
         fit(arrays, reports, event_iterator_worker, **kwargs)
-            Fit the processors in the graph.
+            Execute all processors in topological order and return results.
         style_graph(fillcolor)
-            Style the graph. Should be called before draw. Needs pygraphviz installed.
+            Apply visual styling to graph nodes for visualization.
         draw(file_path, fontsize=10, jupyter=False, **kwargs)
-            Draw the graph and save it to a file.
-
-        Example
-        -------
-
-               | --- p2 --- |
-        p1 --- |            | --- p4
-               | --- p3 --- |
-
-        graph = ProcessorsGraph()
-
-        p1 = Proc1(name="p1", arg1="foo")
-        p2 = Proc2(name="p2", arg2="bar")
-        p3 = Proc3(name="p3")
-        p4 = Proc4(name="p4")
-
-        graph.add(p1, p2, p3, p4)
-        graph.connect([("p1", "p2"), ("p1", "p3"), ("p2", "p4"), ("p3", "p4")])
-        graph.fit()
-
-        References
-        ----------
-        [1] - https://networkx.org/documentation/stable/reference/algorithms/dag.html
-        [2] - https://networkx.org/nx-guides/content/algorithms/dag/index.html
-        [3] - https://graphviz.org/doc/info/attrs.html
-        [4] - https://graphviz.org/docs/layouts/
-        [5] - https://github.com/bermanmaxim/Pytorch-DAG
+            Render and save graph visualization to file.
 
         """
-        self.copy_processors = copy_processors
         self.prune_results = prune_results
         self.global_attributes = global_attributes
         self.identifier = identifier
@@ -124,7 +109,12 @@ class ProcessorsGraph:
     def add(self, *processors: Processor) -> ProcessorsGraph:
         for processor in processors:
             if processor.name not in self.processors:
-                name = f"{processor.name}{self.identifier}"
+                if type(self.identifier) is dict:
+                    identifier = self.identifier.get(processor.name, "")
+                else:
+                    identifier = self.identifier  # type: ignore[assignment]
+
+                name = f"{processor.name}{identifier}"
                 self.processors[name] = processor
                 processor.name = name
             else:
@@ -135,6 +125,18 @@ class ProcessorsGraph:
 
         return self
 
+    def change_identifier(self, new_identifier: str | dict[str, str]) -> ProcessorsGraph:
+        new_graph = ProcessorsGraph(
+            prune_results=self.prune_results,
+            global_attributes=self.global_attributes,
+            identifier=new_identifier,
+        )
+
+        new_graph.add(*self.processors.values())
+        new_graph.connect(self.processors_edges)
+
+        return new_graph
+
     def __add__(self, other: Any) -> ProcessorsGraph:
         if type(other) is list:
             return self.add(*other)
@@ -144,7 +146,12 @@ class ProcessorsGraph:
     def connect(self, processor_edges: list[tuple[str, str]] | None = None):
         if self.identifier != "" and processor_edges is not None:
             for i, edge in enumerate(processor_edges):
-                processor_edges[i] = (f"{edge[0]}{self.identifier}", f"{edge[1]}{self.identifier}")
+                if type(self.identifier) is dict:
+                    parent_id = self.identifier.get(edge[0], "")
+                    child_id = self.identifier.get(edge[1], "")
+                    processor_edges[i] = (f"{edge[0]}{parent_id}", f"{edge[1]}{child_id}")
+                else:
+                    processor_edges[i] = (f"{edge[0]}{self.identifier}", f"{edge[1]}{self.identifier}")
 
         if processor_edges is None:
             if self.processors_edges is None:
@@ -226,7 +233,7 @@ class ProcessorsGraph:
 
     def extend(self, other_graph, extend_node) -> ProcessorsGraph:
         new_edges = self._extend_edges(other_graph, extend_node)
-        new_graph = self.__class__(copy_processors=self.copy_processors)
+        new_graph = self.__class__()
 
         new_graph.add(*self.processors.values(), *other_graph.processors.values())
         new_graph.connect(new_edges)
@@ -247,7 +254,7 @@ class ProcessorsGraph:
         else:
             raise TypeError(f"Unsupported type {type(last_node)} for last_node.")
 
-        if insert_node in last_node + [self_edges[0][0]]:
+        if insert_node in last_node:
             raise ValueError(f"Cannot insert at node {insert_node}!")
 
         insert_idx = []
@@ -275,29 +282,82 @@ class ProcessorsGraph:
 
     def insert(self, other_graph: ProcessorsGraph, insert_node: str) -> ProcessorsGraph:
         new_edges = self._insert_edges(other_graph, insert_node)
-        new_graph = self.__class__(copy_processors=self.copy_processors)
+        new_graph = self.__class__()
 
         new_graph.add(*self.processors.values(), *other_graph.processors.values())
         new_graph.connect(new_edges)
 
         return new_graph
 
+    def split_graph_at_node(
+        self,
+        split_node: str,
+        first_id: str = "",
+        second_id: str = "",
+        add_split_node_to_first: bool = False,
+        add_split_node_to_second: bool = True,
+    ) -> tuple[ProcessorsGraph, ProcessorsGraph]:
+        if split_node not in self.graph.nodes:
+            raise ValueError(f"Node {split_node} not found in graph!")
+
+        first_graph = ProcessorsGraph(
+            prune_results=self.prune_results,
+            global_attributes=self.global_attributes,
+            identifier=first_id,
+        )
+        second_graph = ProcessorsGraph(
+            prune_results=self.prune_results,
+            global_attributes=self.global_attributes,
+            identifier=second_id,
+        )
+
+        first_nodes, second_nodes = set(), set()
+
+        for node in nx.algorithms.dag.ancestors(self.graph, split_node):
+            first_nodes.add(node)
+
+        if add_split_node_to_first:
+            first_nodes.add(split_node)
+
+        for node in nx.algorithms.dag.descendants(self.graph, split_node):
+            second_nodes.add(node)
+
+        if add_split_node_to_second:
+            second_nodes.add(split_node)
+
+        for node in first_nodes:
+            first_graph.add(self.processors[node])
+
+        for node in second_nodes:
+            second_graph.add(self.processors[node])
+
+        first_edges, second_edges = [], []
+
+        for edge in self.graph.edges:
+            if edge[0] in first_nodes and edge[1] in first_nodes:
+                first_edges.append(edge)
+            if edge[0] in second_nodes and edge[1] in second_nodes:
+                second_edges.append(edge)
+
+        first_graph.connect(first_edges)
+        second_graph.connect(second_edges)
+
+        return first_graph, second_graph
+
+    def _allow_copy_inputs(self, node: str, previous_nodes: set[str]) -> bool:
+        for pred in self._node_predecessors[node]:
+            for sibling in self._node_successors[pred]:
+                if sibling != node and sibling not in previous_nodes:
+                    return True
+        return False
+
     def fit(self, *args: Any, **kwargs: Any) -> dict[str, Processor]:
-        if self.copy_processors:
-            processors = {}
-            for name, processor in self.processors.items():
-                if processor.allow_copy:
-                    processors[name] = copy.deepcopy(processor)
-                else:
-                    processors[name] = processor
-        else:
-            processors = self.processors
-
         previous_nodes: set[str] = set()
-        for i, node in enumerate(self.topo_sorted):
-            processor = processors[node]
 
-            processor.previous_processors = {name: processors[name] for name in previous_nodes}
+        for i, node in enumerate(self.topo_sorted):
+            processor = self.processors[node]
+
+            processor.previous_processors = {name: self.processors[name] for name in previous_nodes}
             previous_nodes.add(processor.name)
 
             logging.debug(f"Running node {node} at step {i}.")
@@ -314,29 +374,31 @@ class ProcessorsGraph:
                 global_processor_keys = set()
 
             if i == 0:
-                processor._run(*args, **kwargs)
+                processor._run(*args, copy_inputs=False, **kwargs)
             else:
-                inputs = [processors[name]._results for name in self._node_predecessors[node]]
+                inputs = [self.processors[name]._results for name in self._node_predecessors[node]]
                 input_args: list[Any] = list(filter(None, inputs))
 
+                copy_inputs = self._allow_copy_inputs(node, previous_nodes)
+
                 if len(input_args) == 0:
-                    processor._run(*inputs)
+                    processor._run(*inputs, copy_inputs=copy_inputs)
                 else:
                     input_kwargs = reduce(lambda a, b: {**a, **b}, input_args)
-                    processor._run(**input_kwargs)
+                    processor._run(copy_inputs=copy_inputs, **input_kwargs)
 
                 if self.prune_results:
                     for prune_node, prune_node_dependencies in self._dependencies.items():
-                        if len(prune_node_dependencies) == 0 or processors[prune_node]._results is None:
+                        if len(prune_node_dependencies) == 0 or self.processors[prune_node]._results is None:
                             continue
                         if prune_node_dependencies.issubset(previous_nodes):
-                            processors[prune_node]._results = None
+                            self.processors[prune_node]._results = None
                             logging.debug(f"Pruning node {prune_node} from node {node} at step {i}.")
 
             for key in global_processor_keys:
                 setattr(processor, key, None)
 
-        return processors
+        return self.processors
 
     def style_graph(self, fillcolor: str, identifier: str | None = None) -> ProcessorsGraph:
         for node in self.graph.nodes:
@@ -358,96 +420,396 @@ class ProcessorsGraph:
             A.draw(file_path, format="svg")
             display(SVG(file_path))
         else:
-            A.draw(file_path, format="pdf")
+            A.draw(file_path)
 
         logging.info(f"Saved graph to {file_path}")
 
         return A.to_string()
 
+    def __str__(self) -> str:
+        str_output = "Processors Graph:\n"
+
+        for edge in self.graph.edges():
+            str_output += f"{edge[0]} -> {edge[1]}\n"
+
+        return str_output[:-1]
+
+    def __repr__(self) -> str:
+        return self.__str__()
+
+
+@dataclass
+class BranchInfo:
+    name: str
+    alias: str
+    is_varied: bool
+    variation: str | None = None
+
+
+class BranchCollection:
+    def __init__(self) -> None:
+        self._branches: dict[str, BranchInfo] = {}
+        self._alias_to_branch: dict[str, str] = {}
+
+    def _invalidate_cache(self) -> None:
+        for attr in ["branches", "aliases", "varied_branches", "varied_aliases"]:
+            if attr in self.__dict__:
+                self.__dict__.pop(attr)
+
+    def add(
+        self,
+        branch: str | tuple[str, str],
+        processor: Processor | None = None,
+        is_varied: bool = False,
+        overwrite: bool = False,
+    ) -> BranchCollection:
+        if type(branch) is str:
+            branch_name, alias = branch, branch
+        elif type(branch) is tuple:
+            branch_name, alias = branch
+        else:
+            raise TypeError(f"Unsupported type {type(branch)} for branch!")
+
+        if is_varied:
+            if not branch_name.endswith("_NOSYS"):
+                branch_name += "_NOSYS"
+        else:
+            if branch_name.endswith("_NOSYS"):
+                raise ValueError(f"Nominal branch {branch_name} cannot end with _NOSYS!")
+
+        if branch_name in self._branches and not overwrite:
+            raise ValueError(f"Branch {branch_name} already exists in branches collection!")
+
+        if alias in self._alias_to_branch and not overwrite:
+            raise ValueError(f"Alias {alias} already exists in branches collection!")
+
+        self._branches[branch_name] = BranchInfo(name=branch_name, alias=alias, is_varied=is_varied)
+        self._alias_to_branch[alias] = branch_name
+
+        if processor is not None:
+            setattr(processor, alias, branch_name)
+
+        self._invalidate_cache()
+
+        return self
+
+    def remove(self, branch: str, processor: Processor | None = None) -> BranchCollection:
+        if branch in self._branches:
+            alias = self._branches[branch].alias
+            del self._branches[branch]
+            del self._alias_to_branch[alias]
+
+            if processor is not None and hasattr(processor, alias):
+                delattr(processor, alias)
+        elif branch in self._alias_to_branch:
+            branch_name = self._alias_to_branch[branch]
+            del self._branches[branch_name]
+            del self._alias_to_branch[branch]
+
+            if processor is not None and hasattr(processor, branch):
+                delattr(processor, branch)
+        else:
+            raise ValueError(f"Branch {branch} not found in branches collection!")
+
+        self._invalidate_cache()
+
+        return self
+
+    def get(self, branch: str) -> BranchInfo:
+        if branch in self._branches:
+            return self._branches[branch]
+        elif branch in self._alias_to_branch:
+            branch_name = self._alias_to_branch[branch]
+            return self._branches[branch_name]
+        else:
+            raise ValueError(f"Branch {branch} not found in branches collection!")
+
+    def set_variation(self, branch: str, variation: str, processor: Processor | None = None) -> BranchCollection:
+        branch_info = self.get(branch)
+
+        branch_info.variation = variation
+
+        if processor is not None:
+            varied_branch_name = branch_info.name.replace("_NOSYS", f"_{variation}")
+            setattr(processor, branch_info.alias, varied_branch_name)
+
+        return self
+
+    @cached_property
+    def branches(self) -> list[str]:
+        return [br_info.name for br_info in self._branches.values() if not br_info.is_varied]
+
+    @cached_property
+    def aliases(self) -> list[str]:
+        return [br_info.alias for br_info in self._branches.values() if not br_info.is_varied]
+
+    @cached_property
+    def varied_branches(self) -> list[str]:
+        return [br_info.name for br_info in self._branches.values() if br_info.is_varied]
+
+    @cached_property
+    def varied_aliases(self) -> list[str]:
+        return [br_info.alias for br_info in self._branches.values() if br_info.is_varied]
+
 
 class Processor(ABC):
-    def __init__(self, name: str, allow_copy: bool = True) -> None:
-        """Base class for processors. All processors should inherit from this class. Run method gets called in the `fit`
-        method of the ProcessorsGraph.
+    def __init__(self, name: str, disable_variations: bool = False) -> None:
+        """Abstract base class for processing nodes in a ProcessorsGraph pipeline.
+
+        Processor defines the interface and common functionality for all data processing
+        nodes that can be composed into a directed acyclic graph (DAG). Each processor
+        receives inputs from its predecessors, transforms the data via its `run` method,
+        and passes results to successor nodes.
+
+        All custom processors must inherit from this class and implement the abstract `run` method.
 
         Parameters
         ----------
         name : str
-            Name of the processor.
+            Unique identifier for this processor instance. Must be unique within a
+            ProcessorsGraph. The name is used for dependency resolution and result
+            tracking throughout the pipeline.
+        disable_variations : bool
+            If True, this processor will not participate in systematic variation
+            propagation, by default False. Useful for processors that should only run
+            on nominal data or whose operations are variation-agnostic (e.g., metadata extraction).
 
-        Other parameters
-        ----------------
-        worker_id : int
-            Initialized by Dataloader.
-        previous_processors : dict
-            Predecessors of this processor in the DAG.
+        Attributes
+        ----------
+        worker_id : int or None
+            Worker process identifier assigned by the data loader in multiprocessing contexts.
+        previous_processors : dict[str, Processor]
+            Dictionary mapping names to processor instances that are direct predecessors
+            in the DAG. Populated automatically by ProcessorsGraph during execution.
+            Enables accessing upstream results and metadata.
         delta_time : float
-            Time taken to run the processor.
-        _results : dict
-            Results of the processor.
-        _reports : dict
-            Reports returned by the iterator.
-        _is_data : bool
-            Flag to check if the data is MC.
+            Execution time in seconds measured for the last `run` invocation. Updated
+            automatically by the `_run` wrapper method.
+        branch_collection : BranchCollection
+            Manager for data branches that this processor operates on or produces.
+            Supports both nominal branches and systematic variations with
+            _NOSYS suffix conventions.
+        current_variation : str or None
+            Name of the systematic variation currently being applied. None when processing
+            nominal data.
 
-        Note
-        ----
-        Run is executed inside the ROOTLoaderGenerator after batch arrays have been collected by the uproot iterartor.
+        Methods
+        -------
+        run(*args, **kwargs)
+            Abstract method defining the processor's transformation logic. Must be
+            implemented by subclasses. Should return a dictionary mapping argument
+            names to output values for downstream processors.
+        post_init()
+            Optional initialization hook called after the processor's constructor.
+            Useful for setting up derived attributes or complex state.
+        attach_branch(branch, is_varied=False, overwrite=False)
+            Register a data branch that this processor handles. Branches can be
+            nominal or systematic variations.
+        attach_branches(branches, is_varied=False)
+            Convenience method to register multiple branches at once.
+        set_current_variation(variation)
+            Set the active systematic variation name for this processor.
+        vary_branch(branch, variation)
+            Apply a specific variation to a registered branch, transforming its
+            name from the _NOSYS format to the variation-specific form.
+        remove_branch(branch)
+            Unregister a branch from this processor's collection.
+        is_branch_varied(branch)
+            Check whether a branch is registered as a systematic variation.
+        set_event_count(start_n=None, end_n=None)
+            Record the number of events before and after this processor's execution.
+        save(*args, **kwargs)
+            Optional hook for persisting processor results. Called after the full
+            graph execution completes. Override to implement custom save logic.
+
+        Properties
+        ----------
+        branches : list[str]
+            Names of all nominal (non-varied) branches managed by this processor.
+        aliases : list[str]
+            Aliases of all nominal branches for convenient attribute access.
+        varied_branches : list[str]
+            Names of all systematic variation branches (ending in _NOSYS or specific
+            variation suffixes).
+        varied_aliases : list[str]
+            Aliases of all systematic variation branches.
+        has_event_count : bool
+            True if both start_n and end_n have been set for this processor.
+        start_n : int
+            Starting number of events for this processor.
+        end_n : int
+            Ending number of events for this processor.
+        reports : dict[str, Any] or None
+            Metadata reports from upstream "input" processor.
+        is_data : bool
+            True if processing data (as opposed to MC). Retrieved from upstream "input" processor.
+        sample_info : dict[str, Any] or None
+            Sample metadata from upstream "sampleInfo" processor.
+        variation_map : Any or None
+            Mapping of systematic variations from upstream "variations" processor.
+        nominal_only : bool
+            True if only nominal (non-varied) processing should occur. Retrieved
+            from upstream "variations" processor, defaults to True if unavailable.
+
+        Notes
+        -----
+        - The `run` method receives outputs from predecessor nodes as keyword arguments
+        - Input arguments are automatically deep-copied if necessary to prevent side effects
+        - Processors are executed sequentially in topological order by ProcessorsGraph
+        - The _results attribute is managed internally and may be pruned to save memory
+        - Branch names ending in _NOSYS are templates for systematic variations
 
         """
         self.name = name
-        self.allow_copy = allow_copy
+        self.disable_variations = disable_variations
 
         self.worker_id: int | None = None
-        self.previous_processors: dict[str, Processor] | None = None
+        self.previous_processors: dict[str, Processor] = {}
         self.delta_time: float = 0.0
+
+        self._start_n: int | None = None
+        self._end_n: int | None = None
 
         self._results: dict[str, Any] | None = None
 
-        self._reports: dict[str, Any] | None = None
-        self._is_data: bool | None = None
+        self.branch_collection = BranchCollection()
+        self.current_variation: str | None = None
 
-    @abstractmethod
-    def run(self, *args: Any, **kwargs: Any):
-        """Needs to be implemented by every processor object. Must return a dictionary with keys for argument names!"""
-        pass
-
-    def _run(self, *args: Any, **kwargs: Any) -> Processor:
-        """Internal run method."""
+    def _run(self, *args: Any, copy_inputs: bool = True, **kwargs: Any) -> Processor:
         start_time = time.time()
 
-        args, kwargs = copy.deepcopy(args), copy.deepcopy(kwargs)
-        self._results = self.run(*args, **kwargs)
+        if copy_inputs:
+            args, kwargs = copy.deepcopy(args), copy.deepcopy(kwargs)
 
+        self._results = self.run(*args, **kwargs)
         self.delta_time = time.time() - start_time
 
         return self
+
+    @abstractmethod
+    def run(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """Needs to be implemented by every processor object. Must return a dictionary with keys for argument names!"""
+        pass
+
+    def post_init(self) -> None:
+        pass
+
+    def attach_branch(self, branch: tuple[str, str] | str, is_varied: bool = False, overwrite: bool = False) -> None:
+        self.branch_collection.add(branch, processor=self, is_varied=is_varied, overwrite=overwrite)
+
+    def attach_branches(self, branches: list[tuple[str, str] | str], is_varied: bool = False) -> None:
+        for branch in branches:
+            self.attach_branch(branch, is_varied=is_varied)
+
+    def set_current_variation(self, variation: str) -> None:
+        self.current_variation = variation
+
+    def vary_branch(self, branch: str, variation: str) -> None:
+        self.branch_collection.set_variation(branch, variation, processor=self)
+
+    def remove_branch(self, branch: str) -> None:
+        self.branch_collection.remove(branch, processor=self)
+
+    def is_branch_varied(self, branch: str) -> bool:
+        branch_info = self.branch_collection.get(branch)
+        return branch_info.is_varied
+
+    def set_event_count(self, start_n: int | None = None, end_n: int | None = None) -> None:
+        if start_n is not None and end_n is not None:
+            self._start_n, self._end_n = start_n, end_n
+        elif start_n is not None:
+            self._start_n = start_n
+        elif end_n is not None:
+            self._end_n = end_n
+        else:
+            raise RuntimeError("Either start_n or end_n must be set!")
+
+    def finalize(self) -> None:
+        """Finalize the processor, executed after fitting the ProcessorsGraph."""
+        pass
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        """Save results of the processor, executed after fitting the ProcessorsGraph."""
+        pass
+
+    @property
+    def branches(self) -> list[str]:
+        return self.branch_collection.branches
+
+    @property
+    def aliases(self) -> list[str]:
+        return self.branch_collection.aliases
+
+    @property
+    def varied_branches(self) -> list[str]:
+        return self.branch_collection.varied_branches
+
+    @property
+    def varied_aliases(self) -> list[str]:
+        return self.branch_collection.varied_aliases
+
+    @property
+    def has_event_count(self) -> bool:
+        return self._start_n is not None and self._end_n is not None
+
+    @property
+    def start_n(self) -> int:
+        if self._start_n is not None:
+            return self._start_n
+        else:
+            raise RuntimeError("start_n is not set!")
+
+    @property
+    def end_n(self) -> int:
+        if self._end_n is not None:
+            return self._end_n
+        else:
+            raise RuntimeError("end_n is not set!")
 
     @property
     def reports(self) -> dict[str, Any] | None:
         prev_proc = self.previous_processors
 
-        if prev_proc is not None and "input" in prev_proc:
-            self._reports = prev_proc["input"].reports
+        if "input" in prev_proc:
+            return prev_proc["input"]._reports  # type: ignore[attr-defined]
         else:
-            self._reports = None
-
-        return self._reports
+            return None
 
     @property
-    def is_data(self) -> bool | None:
+    def is_data(self) -> bool:
         prev_proc = self.previous_processors
 
-        if prev_proc is not None and "input" in prev_proc:
-            self._is_data = prev_proc["input"].is_data
+        if "input" in prev_proc:
+            return prev_proc["input"]._is_data  # type: ignore[attr-defined]
         else:
-            self._is_data = None
+            return False
 
-        return self._is_data
+    @property
+    def sample_info(self) -> dict[str, Any] | None:
+        prev_proc = self.previous_processors
 
-    def save(self) -> Any:
-        """Save results of the processor. Should be implemented by the postprocessor."""
-        pass
+        if "sampleInfo" in prev_proc:
+            return prev_proc["sampleInfo"]._sample_info  # type: ignore[attr-defined]
+        else:
+            return None
+
+    @property
+    def variation_map(self) -> Any | None:
+        prev_proc = self.previous_processors
+
+        if "variations" in prev_proc:
+            return prev_proc["variations"]._variation_map  # type: ignore[attr-defined]
+        else:
+            return None
+
+    @property
+    def nominal_only(self) -> bool:
+        prev_proc = self.previous_processors
+
+        if "variations" in prev_proc:
+            return prev_proc["variations"]._nominal_only  # type: ignore[attr-defined]
+        else:
+            return True
 
 
 class CheckpointProcessor(Processor):
@@ -471,12 +833,12 @@ class CheckpointProcessor(Processor):
             Arrays at this node.
 
         """
-        super().__init__(name)
+        super().__init__(name, disable_variations=True)
         self.save_arrays = save_arrays
 
         self.arrays: ak.Array | np.ndarray | None = None
         self._reports: dict[str, Any] | None = None
-        self._is_data: bool | None = None
+        self._is_data: bool = False
         self.n_events: int | None = None
 
     def run(
@@ -485,7 +847,7 @@ class CheckpointProcessor(Processor):
         self._reports = reports
 
         if self._reports is not None:
-            self._is_data = self._reports.get("is_data", None)
+            self._is_data = self._reports.get("is_data", False)
 
         self.n_events = len(arrays)
 
@@ -499,7 +861,7 @@ class CheckpointProcessor(Processor):
         return self._reports
 
     @property
-    def is_data(self) -> bool | None:
+    def is_data(self) -> bool:
         return self._is_data
 
 
@@ -516,14 +878,13 @@ class PostprocessorsGraph(ProcessorsGraph):
 
         """
         super().__init__()
-        self.copy_processors = False
 
     def fit(self, input_processors: dict[str, Processor], *args: Any, **kwargs: Any) -> dict[str, Processor]:
         return super().fit(input_processors, *args, **kwargs)
 
 
 class Postprocessor(Processor):
-    def __init__(self, name: str, save_path: str | None = None, allow_copy: bool = False) -> None:
+    def __init__(self, name: str, save_path: str | None = None) -> None:
         """Postprocessor base class. All postprocessors should inherit from this class.
 
         Parameters
@@ -533,10 +894,10 @@ class Postprocessor(Processor):
         save_path : str, optional
             Path with file name to save the postprocessor results in the save method, by default None.
         """
-        super().__init__(name, allow_copy)
+        super().__init__(name, disable_variations=True)
 
         if save_path is not None:
-            os.makedirs("/".join(save_path.split("/")[:-1]), exist_ok=True)
+            os.makedirs(os.path.dirname(save_path), exist_ok=True)
 
         self.save_path = save_path
 
@@ -548,9 +909,9 @@ class CheckpointPostprocessor(Postprocessor):
         self.save_input_processors = save_input_processors
 
         self.input_processors: list[dict[str, Processor]] = []
-        self._is_data: bool | None = None
+        self._is_data: bool = False
 
-    def run(self, processors: dict[str, Processor], is_data: bool | None = None) -> dict[str, dict[str, Processor]]:
+    def run(self, processors: dict[str, Processor], is_data: bool = False) -> dict[str, dict[str, Processor]]:
         if self.save_input_processors:
             self.input_processors.append(processors)
 
@@ -559,5 +920,5 @@ class CheckpointPostprocessor(Postprocessor):
         return {"processors": processors}
 
     @property
-    def is_data(self) -> bool | None:
+    def is_data(self) -> bool:
         return self._is_data

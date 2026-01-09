@@ -397,11 +397,9 @@ def get_root_dataloader(
     filter_name: Callable[[str], bool] | None = None,
     root_files_desc_dct: dict[str, dict[str, Any]] | None = None,
     partition_size: int | None = None,
+    cached_worker_iterators_df: pd.DataFrame | None = None,
     dataloader_kwargs: dict[str, Any] | None = None,
-) -> tuple[DataLoader, int]:
-    if multiprocessing.get_start_method() == "fork" and num_workers > 0:
-        logging.debug("Using 'fork' start method. Consider using 'spawn' or 'forkserver'.")
-
+) -> tuple[DataLoader, int, pd.DataFrame]:
     if num_workers == -1:
         num_workers = multiprocessing.cpu_count()
 
@@ -414,12 +412,16 @@ def get_root_dataloader(
     if dataloader_kwargs is None:
         dataloader_kwargs = {}
 
-    logging.info("Making ROOT dataloader!")
+    if cached_worker_iterators_df is None:
+        df_maker = UprootIteratorsDfMaker(
+            name, files, key, step_size, num_workers, prepare_num_workers=prepare_num_workers
+        )
+        worker_iterators_df = df_maker.make()
+    else:
+        df_maker = None
+        worker_iterators_df = cached_worker_iterators_df
 
-    df_maker = UprootIteratorsDfMaker(name, files, key, step_size, num_workers, prepare_num_workers=prepare_num_workers)
-    worker_iterators_df = df_maker.make()
-
-    if partition_size is not None:
+    if partition_size is not None and cached_worker_iterators_df is None:
         if partition_size % original_num_workers != 0:
             raise ValueError("partition_size must be a multiple of num_workers.")
 
@@ -460,7 +462,10 @@ def get_root_dataloader(
 
         worker_iterators_df = worker_iterators_df[worker_iterators_df["step_size"] > 0].reset_index(drop=True)
 
-    total_num_entries = df_maker.total_num_entries
+    if df_maker is not None:
+        total_num_entries = df_maker.total_num_entries
+    else:
+        total_num_entries = -1
 
     root_iterable_dataset = RootIterableDataset(
         name,
@@ -480,4 +485,4 @@ def get_root_dataloader(
         **dataloader_kwargs,
     )
 
-    return root_dataloader, total_num_entries
+    return root_dataloader, total_num_entries, worker_iterators_df

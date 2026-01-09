@@ -23,7 +23,7 @@ from rich.style import Style
 from rich.text import Text
 
 FILE_NAME_FORMAT = "{year:04d}{month:02d}{day:02d}-" + "{hour:02d}{minute:02d}{second:02d}.log"
-LOGGER_PATH = "logs"
+LOGGER_PATH = os.environ.get("F9COLUMNAR_LOGGER_DIR", None)
 DATE_FORMAT = "%d %b %Y | %H:%M:%S"
 LOGGER_FORMAT = "%(asctime)s | %(message)s"
 
@@ -53,11 +53,7 @@ SIZE_ENUM = {
 }
 
 
-CUSTOM_LOGGERS = [
-    logging.getLogger("lightning.pytorch"),
-    logging.getLogger("lightning.fabric"),
-    logging.getLogger("lightning.pytorch.core"),
-]
+CUSTOM_LOGGERS: list[logging.Logger] = []
 
 
 class LoggerConfig:
@@ -76,14 +72,15 @@ def get_logger_config(min_level, override, **kwargs):
         year=t.year, month=t.month, day=t.day, hour=t.hour, minute=t.minute, second=t.second
     )
 
-    Path(LOGGER_PATH).mkdir(parents=True, exist_ok=True)
+    if LOGGER_PATH is not None:
+        Path(LOGGER_PATH).mkdir(parents=True, exist_ok=True)
 
-    file_name = os.path.join(LOGGER_PATH, file_name)
+        file_name = os.path.join(LOGGER_PATH, file_name)
 
-    output_file_handler = logging.handlers.RotatingFileHandler(file_name, maxBytes=1024**2, backupCount=100)
+        output_file_handler = logging.handlers.RotatingFileHandler(file_name, maxBytes=1024**2, backupCount=100)
 
-    handler_format = logging.Formatter(LOGGER_FORMAT, datefmt=DATE_FORMAT)
-    output_file_handler.setFormatter(handler_format)
+        handler_format = logging.Formatter(LOGGER_FORMAT, datefmt=DATE_FORMAT)
+        output_file_handler.setFormatter(handler_format)
 
     rich_handler = RichHandler(
         rich_tracebacks=True,
@@ -96,14 +93,12 @@ def get_logger_config(min_level, override, **kwargs):
     if override:
         for log in CUSTOM_LOGGERS:
             log.handlers.clear()
-            log.addHandler(output_file_handler)
+            if LOGGER_PATH is not None:
+                log.addHandler(output_file_handler)
             log.addHandler(rich_handler)
 
     return LoggerConfig(
-        handlers=[
-            rich_handler,
-            output_file_handler,
-        ],
+        handlers=[rich_handler, output_file_handler] if LOGGER_PATH is not None else [rich_handler],
         log_format=LOGGER_FORMAT,
         date_format=DATE_FORMAT,
         level=min_level,
@@ -177,7 +172,7 @@ def timeit(unit="s", repeat=1):
     return decorator
 
 
-def get_progress():
+def get_progress() -> Progress:
     progress_columns = (
         SpinnerColumn(style="green"),
         TextColumn("[progress.description]{task.description}"),

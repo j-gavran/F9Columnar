@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-import logging
-from abc import abstractmethod
+import copy
 from dataclasses import dataclass
 from typing import Any
 
@@ -11,7 +10,7 @@ from hist import Hist
 from hist.axis import Regular, Variable
 from hist.storage import Double, Weight
 
-from f9columnar.processors import Postprocessor, Processor
+from f9columnar.processors import Processor
 from f9columnar.utils.helpers import dump_pickle
 
 
@@ -171,26 +170,113 @@ class HistNd:
         self.hist = self._get_hist()
 
 
-class HistogramProcessor(Processor):
-    def __init__(
+class HistsCollection:
+    def __init__(self) -> None:
+        """Histogram collection for managing multiple histograms with variations.
+
+        Attributes
+        ----------
+        _hists_collection : dict[str, dict[str, Hist]]
+            Dictionary to store histograms with variations.
+        _hists_metadata : dict[str, Any]
+            Dictionary to store metadata for histograms with variations.
+
+        """
+        self._hists_collection: dict[str, dict[str, Hist]] = {}
+        self._hists_metadata: dict[str, Any] | None = None
+
+    def add_hist(self, quantity: str, hist_obj: Hist, variation: str = "nominal") -> HistsCollection:
+        if variation not in self._hists_collection:
+            self._hists_collection[variation] = {}
+
+        self._hists_collection[variation][quantity] = hist_obj
+
+        return self
+
+    def add_metadata(self, metadata: dict[str, Any], update: bool = True) -> HistsCollection:
+        if not isinstance(metadata, dict):
+            raise TypeError("Metadata must be a dictionary!")
+
+        if self._hists_metadata is None:
+            self._hists_metadata = metadata
+            return self
+
+        if update:
+            self._hists_metadata.update(metadata)
+
+        return self
+
+    def _fill_variation_check(self, quantity: str, variation: str) -> None:
+        if variation not in self._hists_collection:
+            self._hists_collection[variation] = {}
+
+            if quantity not in self._hists_collection["nominal"]:
+                raise KeyError(f"Histogram nominal {quantity} not found in collection for variation {variation}!")
+
+            base_hist = copy.deepcopy(self._hists_collection[variation][quantity]).reset()
+            self._hists_collection[variation][quantity] = base_hist
+
+    def fill_1d(
         self,
-        name: str,
-        as_data: bool | None = None,
-        weights_field: str | None = None,
-        auto_fill: bool = True,
-    ):
+        quantity: str,
+        data: ak.Array | np.ndarray,
+        weight: ak.Array | np.ndarray | None = None,
+        variation: str = "nominal",
+    ) -> HistsCollection:
+        self._fill_variation_check(quantity, variation)
+
+        self._hists_collection[variation][quantity].fill(data, weight=weight)
+
+        return self
+
+    def fill_Nd(
+        self,
+        quantity: str,
+        data_lst: list[ak.Array | np.ndarray],
+        weight: ak.Array | np.ndarray | None = None,
+        variation: str = "nominal",
+    ) -> HistsCollection:
+        self._fill_variation_check(quantity, variation)
+
+        self._hists_collection[variation][quantity].fill(*data_lst, weight=weight)
+
+        return self
+
+    def get_hist(self, hist_name: str, variation: str = "nominal") -> Hist:
+        return self._hists_collection[variation][hist_name]
+
+    def get_hist_quantities(self, variation: str = "nominal") -> list[str]:
+        return list(self._hists_collection[variation].keys())
+
+    def get_hist_info(self, quantity: str, variation: str = "nominal") -> dict[str, np.ndarray]:
+        return {
+            "egdes": self._hists_collection[variation][quantity].axes[quantity].edges,
+            "centers": self._hists_collection[variation][quantity].axes[quantity].centers,
+            "widths": self._hists_collection[variation][quantity].axes[quantity].widths,
+        }
+
+    def get_hist_values(self, quantity: str, variation: str = "nominal") -> dict[str, np.ndarray | None]:
+        return {
+            "values": self._hists_collection[variation][quantity].values(),
+            "variances": self._hists_collection[variation][quantity].variances(),
+        }
+
+    def get_metadata(self) -> dict[str, Any] | None:
+        return self._hists_metadata
+
+    def save_hists(self, file_path: str) -> None:
+        save_dct = {"hists": self._hists_collection, "metadata": self._hists_metadata}
+        dump_pickle(file_path, save_dct)
+
+
+class HistogramProcessor(Processor):
+    def __init__(self, prefix: str = "") -> None:
         """Histogram processor for making and filling histograms.
 
         Parameters
         ----------
-        name : str
-            Name of the processor.
-        as_data : bool, optional
-            Data flag.
-        weights_field : str, optional
-            Weights array field name (e.g. "weight_mc_total").
-        auto_fill : bool, optional
-            Auto fill histograms assuming array field names match histogram names, by default True.
+        prefix : str, optional
+            Prefix for the processor name.
 
         References
         ----------
@@ -199,25 +285,12 @@ class HistogramProcessor(Processor):
         [3] - https://hsf-training.github.io/analysis-essentials/advanced-python/40Histograms.html
 
         """
-        super().__init__(name)
-        self.as_data = as_data
-        self.weights_field = weights_field
-        self.auto_fill = auto_fill
-
-        self.hists: dict[str, Hist] = {}
-        self.hists_metadata: dict[str, Any] = {}
-
-    def _get_storage_type(self) -> str:
-        if self.as_data is not None:
-            storage_type = "weight"  # need to add unity weights for data histograms
-        else:
-            storage_type = "double"
-
-        return storage_type
+        super().__init__(name=f"{prefix}histogramProcessor")
+        self.hists_collection = HistsCollection()
 
     def make_hist1d(
         self,
-        hist_name: str,
+        quantity: str,
         nbins: int | None = None,
         lower: float | None = None,
         upper: float | None = None,
@@ -226,69 +299,57 @@ class HistogramProcessor(Processor):
         overflow: bool = False,
         log: bool = False,
         hist_kwargs_dct: dict | None = None,
-        storage_type: str | None = None,
+        storage_type: str = "weight",
         return_hist1d: bool = False,
     ) -> Hist1d | HistogramProcessor:
         """Make a 1D histogram object and store it in the hists dictionary.
 
         Parameters
         ----------
-        hist_name : str
+        quantity : str
             Name of the 1D histogram.
         hist_kwargs_dct : dict, optional
             Dictionary for building the 1D histogram.
         storage_type : str, optional
-            Storage type. Options: "double", "weight" or None.
+            Storage type, by default "weight".
         return_hist1d : bool, optional
             Return the Hist1d dataclass object.
-
-        Note
-        ----
-        If hist_kwargs_dct is provided, the other histogram parameters are ignored. If storage_type is None, it is
-        determined by the as_data flag. If as_data is True or False, the storage type is "weight". If as_data is None,
-        the storage type is "double".
 
         Warning
         -------
         Unity weights are automatically added for data histograms.
 
         """
-        if storage_type is None:
-            storage_type = self._get_storage_type()
-
         if hist_kwargs_dct is not None:
-            hist1d = Hist1d(hist_name, storage=storage_type, **hist_kwargs_dct)
+            hist1d = Hist1d(quantity, storage=storage_type, **hist_kwargs_dct)
         else:
-            hist1d = Hist1d(hist_name, nbins, lower, upper, bins, storage_type, underflow, overflow, log)
+            hist1d = Hist1d(quantity, nbins, lower, upper, bins, storage_type, underflow, overflow, log)
 
         if return_hist1d:
             return hist1d
 
-        self.hists[hist_name] = hist1d.hist
+        self.hists_collection.add_hist(quantity, hist1d.hist, variation="nominal")
 
         return self
 
     def make_histNd(
         self,
-        hist_name: str,
+        quantity: str,
         hist1d_kwargs_dcts: dict,
-        storage_type: str | None = None,
+        storage_type: str = "weight",
     ) -> HistogramProcessor:
         """Make an N-dimensional histogram object and store it in the hists dictionary.
 
         Parameters
         ----------
-        hist_name : str
+        quantity : str
             Name of the N-dimensional histogram.
         hist1d_kwargs_dcts : dict
             Dictionary of 1D histogram kwargs for building the N-dimensional histogram.
         storage_type : str, optional
-            Storage type. Options: "double", "weight" or None.
+            Storage type, by default "weight".
 
         """
-        if storage_type is None:
-            storage_type = self._get_storage_type()
-
         hists1d = []
         for hist1d_name, hist_kwargs_dct in hist1d_kwargs_dcts.items():
             hist1d = self.make_hist1d(
@@ -303,260 +364,59 @@ class HistogramProcessor(Processor):
 
             hists1d.append(hist1d)
 
-        histNd = HistNd(hist_name, hists1d)
-        self.hists[hist_name] = histNd.hist
+        histNd = HistNd(quantity, hists1d)
+        self.hists_collection.add_hist(quantity, histNd.hist, variation="nominal")
 
         return self
 
     def fill_hist1d(
         self,
-        hist_name: str,
+        quantity: str,
         data: ak.Array | np.ndarray,
         weight: ak.Array | np.ndarray | None = None,
-        metadata: Any | None = None,
+        variation: str = "nominal",
     ) -> HistogramProcessor:
         """Fill a 1D histogram with data and weight. Optionally store metadata."""
-        self.hists[hist_name].fill(data, weight=weight)
-        self.hists_metadata[hist_name] = metadata
+        self.hists_collection.fill_1d(quantity, data, weight=weight, variation=variation)
         return self
 
     def fill_histNd(
         self,
-        hist_name: str,
+        quantity: str,
         data_lst: list[ak.Array | np.ndarray],
         weight: ak.Array | np.ndarray = None,
-        metadata: Any = None,
+        variation: str = "nominal",
     ) -> HistogramProcessor:
         """Fill an N-dimensional histogram with data and weight. Optionally store metadata."""
-        self.hists[hist_name].fill(*data_lst, weight=weight)
-        self.hists_metadata[hist_name] = metadata
+        self.hists_collection.fill_Nd(quantity, data_lst, weight=weight, variation=variation)
         return self
 
-    def get_hist(self, hist_name: str) -> Hist:
-        return self.hists[hist_name]
+    def add_metadata(self, metadata: dict[str, Any] | None, update: bool = False) -> HistogramProcessor:
+        """Add metadata to the histogram collection."""
+        if metadata is None:
+            return self
 
-    def get_hist_names(self) -> list[str]:
-        return list(self.hists.keys())
+        self.hists_collection.add_metadata(metadata, update=update)
+        return self
 
-    def get_hist_info(self, hist_name: str) -> dict[str, np.ndarray]:
-        return {
-            "egdes": self.hists[hist_name].axes[hist_name].edges,
-            "centers": self.hists[hist_name].axes[hist_name].centers,
-            "widths": self.hists[hist_name].axes[hist_name].widths,
-        }
+    def get_hist(self, quantity: str, variation: str = "nominal") -> Hist:
+        return self.hists_collection.get_hist(quantity, variation=variation)
 
-    def get_hist_values(self, hist_name: str) -> dict[str, np.ndarray | None]:
-        return {
-            "values": self.hists[hist_name].values(),
-            "variances": self.hists[hist_name].variances(),
-        }
+    def get_hist_names(self, variation: str = "nominal") -> list[str]:
+        return self.hists_collection.get_hist_quantities(variation=variation)
+
+    def get_hist_info(self, quantity: str, variation: str = "nominal") -> dict[str, np.ndarray]:
+        return self.hists_collection.get_hist_info(quantity, variation=variation)
+
+    def get_hist_values(self, quantity: str, variation: str = "nominal") -> dict[str, np.ndarray | None]:
+        return self.hists_collection.get_hist_values(quantity, variation=variation)
+
+    def get_metadata(self) -> dict[str, Any] | None:
+        return self.hists_collection.get_metadata()
 
     def __getitem__(self, hist_name: str) -> Hist:
         return self.get_hist(hist_name)
 
-    def auto_fill_hist(self, arrays: ak.Array, weight: ak.Array | np.ndarray | None = None) -> HistogramProcessor:
-        for hist_name in self.hists.keys():
-            if hist_name in arrays.fields:
-                self.fill_hist1d(hist_name, arrays[hist_name], weight=weight, metadata=self.reports)
-
-        return self
-
-    def init_run(self, arrays: ak.Array) -> tuple[bool, ak.Array | None]:
-        """Initializes the run method by checking if the processor should run. If not, returns True and None.
-
-        Note
-        ----
-        If the as_data flag is different from the is_data flag, the processor will not run. This is useful for
-        separating MC and data histograms.
-
-        Warning
-        -------
-        This method should be called at the beginning of the run method in the derived class to correctly check if the
-        processor should run and assign the weight array.
-
-        """
-        if self.as_data != self.is_data:
-            pass_run = True
-        else:
-            pass_run = False
-
-        if pass_run:
-            return pass_run, None
-
-        if not self.is_data:
-            if self.weights_field is not None:
-                weight = arrays[self.weights_field]
-            else:
-                weight = None
-        else:
-            weight = ak.Array(np.ones(len(arrays), dtype=np.float32))
-
-        return pass_run, weight
-
-    @abstractmethod
-    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        pass_run, weight = self.init_run(arrays)
-
-        if pass_run:
-            return {"arrays": arrays}
-
-        if self.auto_fill:
-            self.auto_fill_hist(arrays, weight)
-
-        return {"arrays": arrays}
-
-
-class HistogramMerger(Postprocessor):
-    def __init__(
-        self,
-        name: str = "histogramMerger",
-        save_path: str | None = None,
-        mc_hist_name: str | None = None,
-        data_hist_name: str | None = None,
-    ) -> None:
-        super().__init__(name, save_path)
-        self.mc_hist_name = mc_hist_name
-        self.data_hist_name = data_hist_name
-
-        self.merged_hists: dict[str, dict[str, Hist]] = {}
-
-    def _merge_hists(self, hists_processor: HistogramProcessor) -> HistogramMerger:
-        hists = hists_processor.hists
-
-        if self.is_data and "data" not in self.merged_hists:
-            self.merged_hists["data"] = hists
-            return self
-
-        if not self.is_data and "mc" not in self.merged_hists:
-            self.merged_hists["mc"] = hists
-            return self
-
-        for hist_name, hist_obj in hists.items():
-            if self.is_data:
-                self.merged_hists["data"][hist_name] += hist_obj
-            else:
-                self.merged_hists["mc"][hist_name] += hist_obj
-
-        return self
-
-    def run(self, processors: dict[str, Processor]) -> dict[str, dict[str, Processor]]:
-        hists_processor = None
-
-        if self.is_data:
-            if self.data_hist_name:
-                hists_processor = processors[self.data_hist_name]
-        else:
-            if self.mc_hist_name:
-                hists_processor = processors[self.mc_hist_name]
-
-        if hists_processor is None:
-            raise RuntimeError("Invalid configuration!")
-
-        if not isinstance(hists_processor, HistogramProcessor):
-            raise TypeError("Processor must be a HistogramProcessor!")
-
-        self._merge_hists(hists_processor)
-
-        return {"processors": processors}
-
-    def save(self) -> HistogramMerger:
-        if self.save_path is None:
-            raise RuntimeError("Provide a save path for the merged histograms.")
-
-        split_path = self.save_path.split(".")
-        if split_path[-1] != "p":
-            logging.warning("Changing/setting file extension to pickle.")
-            self.save_path = ".".join(split_path[:-1]) + ".p"
-
-        dump_pickle(self.save_path, self.merged_hists)
-
-        logging.info(f"[green]Saved merged histograms to {self.save_path}![/green]")
-        return self
-
-
-class NtupleHistogramMerger(Postprocessor):
-    def __init__(
-        self,
-        name: str = "ntupleHistogramMerger",
-        save_path: str | None = None,
-        mc_hist_name: str | None = None,
-        data_hist_name: str | None = None,
-        merge_years: bool = True,
-        merge_campaigns: bool = True,
-    ) -> None:
-        super().__init__(name, save_path)
-        self.mc_hist_name, self.data_hist_name = mc_hist_name, data_hist_name
-        self.merge_years, self.merge_campaigns = merge_years, merge_campaigns
-
-        self.merged_hists: dict[str, dict[str, Hist]] = {}
-
-    def _get_name_hists_dct(
-        self,
-        hists: dict[str, Hist],
-        hists_metadata: dict[str, dict[str, Any]],
-    ) -> dict[str, dict[str, Hist]]:
-        name_hists_dct: dict[str, dict[str, Hist]] = {}
-
-        for hist_name, hist_obj in hists.items():
-            dataset_name = hists_metadata[hist_name]["name"]
-
-            if self.is_data and self.merge_years:
-                dataset_name = "_".join(dataset_name.split("_")[:-1])
-
-            if not self.is_data and self.merge_campaigns:
-                dataset_name = "_".join(dataset_name.split("_")[:-1])
-
-            if dataset_name not in name_hists_dct:
-                name_hists_dct[dataset_name] = {}
-
-            name_hists_dct[dataset_name][hist_name] = hist_obj
-
-        return name_hists_dct
-
-    def _merge(self, name_hists_dct: dict[str, dict[str, Hist]]) -> dict[str, dict[str, Hist]]:
-        for name, hists_dct in name_hists_dct.items():
-            if name not in self.merged_hists:
-                self.merged_hists[name] = hists_dct
-            else:
-                for hist_name, hist_obj in hists_dct.items():
-                    self.merged_hists[name][hist_name] += hist_obj
-
-        return self.merged_hists
-
-    def run(self, processors: dict[str, Processor]) -> dict[str, dict[str, Processor]]:
-        hists_processor = None
-
-        if self.is_data:
-            if self.data_hist_name:
-                hists_processor = processors[self.data_hist_name]
-        else:
-            if self.mc_hist_name:
-                hists_processor = processors[self.mc_hist_name]
-
-        if hists_processor is None:
-            raise RuntimeError("Invalid configuration!")
-
-        if not isinstance(hists_processor, HistogramProcessor):
-            raise TypeError("Processor must be a HistogramProcessor!")
-
-        hists = hists_processor.hists
-        hists_metadata = hists_processor.hists_metadata
-
-        name_hists_dct = self._get_name_hists_dct(hists, hists_metadata)
-        self._merge(name_hists_dct)
-
-        return {"processors": processors}
-
-    def save(self) -> NtupleHistogramMerger:
-        if self.save_path is None:
-            raise RuntimeError("Provide a save path for the merged histograms.")
-
-        split_path = self.save_path.split(".")
-        if split_path[-1] != "p":
-            logging.warning("Changing/setting file extension to pickle.")
-            self.save_path = ".".join(split_path[:-1]) + ".p"
-
-        dump_pickle(self.save_path, self.merged_hists)
-
-        logging.info(f"[green]Saved merged histograms to {self.save_path}![/green]")
-        return self
+    def save(self, save_path: str, save_name: str) -> None:
+        file_path = f"{save_path}/{save_name}_hists.p"
+        self.hists_collection.save_hists(file_path)

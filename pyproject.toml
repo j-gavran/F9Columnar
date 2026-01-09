@@ -1,72 +1,142 @@
-[tool.poetry]
+[project]
 name = "f9columnar"
-version = "0.3.14"
-description = "Columnar analysis utils."
-authors = ["Jan Gavranovic <jan.gavranovic@cern.ch>"]
+version = "0.4.0"
+description = "Columnar analysis utils for high-energy physics data analysis."
+authors = [{ name = "Jan Gavranovic", email = "jan.gavranovic@cern.ch" }]
 readme = "README.md"
-repository = "https://gitlab.cern.ch/ijs-f9-ljubljana/f9columnar"
-license = "MIT"
+license = { text = "MIT" }
+requires-python = ">=3.11,<3.13"
+keywords = ["physics", "hep", "analysis", "columnar", "data-analysis"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+dependencies = [
+    "numpy>=2.0.2,<3",
+    "pandas>=2.2.2,<3",
+    "scipy>=1.14.1,<2",
+    "sympy>=1.13.1,<2",
+    "tables>=3.10.1,<4",
+    "uncertainties>=3.2.2,<4",
+    "numba>=0.60.0,<1",
+    "matplotlib>=3.9.2,<4",
+    "seaborn>=0.13.2,<1",
+    "corner>=2.2.2,<3",
+    "pydot>=3.0.1,<4",
+    "plothist>=1.2.6,<2",
+    "h5py>=3.11.0,<4",
+    "requests>=2.28.1,<3",
+    "tqdm>=4.65.0,<5",
+    "networkx>=3.3,<4",
+    "rich>=13.7.0,<14",
+    "psutil>=6.1.0,<7",
+    "mplhep>=0.3.50,<1",
+    "uproot>=5.3.10,<6",
+    "awkward>=2.6.7,<3",
+    "vector>=1.4.1,<2",
+    "scikit-learn>=1.6.1,<2",
+    "imbalanced-learn>=0.13.0,<1",
+    "hist[plot]>=2.7.3,<3",
+    "act-client",
+]
 
-[tool.poetry.dependencies]
-python = ">=3.10,<3.13"
-torch = { version = "2.8.0", optional = true }
-numpy = "^2.0.2"
-pandas = "^2.2.2"
-scipy = "^1.14.1"
-sympy = "^1.13.1"
-tables = "^3.10.1"
-uncertainties = "^3.2.2"
-numba = "^0.60.0"
-matplotlib = "^3.9.2"
-seaborn = "^0.13.2"
-corner = "^2.2.2"
-pydot = "^3.0.1"
-plothist = "^1.2.6"
-h5py = "^3.11.0"
-requests = "^2.28.1"
-tqdm = "^4.65.0"
-networkx = "^3.3"
-rich = "^13.7.0"
-psutil = "^6.1.0"
-mplhep = "^0.3.50"
-uproot = "^5.3.10"
-awkward = "^2.6.7"
-vector = "^1.4.1"
-scikit-learn = "^1.6.1"
-imbalanced-learn = "^0.13.0"
-hist = { extras = ["plot"], version = "^2.7.3" }
+[project.urls]
+Repository = "https://gitlab.cern.ch/ijs-f9-ljubljana/f9columnar"
 
-[tool.poetry.extras]
-torch = ["torch"]
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
-[tool.poetry.group.dev.dependencies]
-pre-commit = "^3.8.0"
-mypy = "^1.13.0"
-pytest = "^8.3.3"
+[[tool.uv.index]]
+name = "torch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+
+[[tool.uv.index]]
+name = "torch-cuda"
+url = "https://download.pytorch.org/whl/cu128"
+
+[project.optional-dependencies]
+torch-cpu = ["torch>=2.9.0,<2.10"]
+torch-cuda = ["torch>=2.9.0,<2.10"]
+
+[dependency-groups]
+dev = [
+    "pre-commit>=3.8.0,<4",
+    "mypy>=1.13.0,<2",
+    "pytest>=8.3.3,<9",
+    "pytest-cov>=5.0.0,<6",
+    "ruff>=0.8.0,<1",
+]
+pygraphviz = ["pygraphviz>=1.14,<2"]
+
+[tool.uv.sources]
+torch = [
+    { index = "torch-cpu", marker = "extra == 'torch-cpu'" },
+    { index = "torch-cuda", marker = "extra != 'torch-cpu' and extra == 'torch-cuda'" },
+]
+act-client = { git = "https://github.com/ARCControlTower/aCT.git", subdirectory = "src/act/client/aCT-client", rev = "test" }
 
 [tool.ruff]
 src = ["f9columnar"]
-target-version = "py312"
+target-version = "py311"
 line-length = 120
-indent-width = 4
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "auto"
 
 [tool.ruff.lint]
 ignore = [
-    "D203",   # one-blank-line-before-class (conflicting with no-blank-line-before-class)
-    "D213",   # multi-line-summary-second-line (conflicting with multi-line-summary-first-line)
-    "FBT001", # boolean-positional-arg-in-function-definition (not wanted)
-    "FBT002", # boolean-default-value-in-function-definition (not wanted)
-    "N812",   # lowercase-imported-as-non-lowercase (not wanted)
-    "S301",   # suspicious-pickle-usage (not wanted)
-    "S603",   # subprocess-without-shell-equals-true (not wanted)
+    "D203",   # one-blank-line-before-class
+    "D213",   # multi-line-summary-second-line
+    "FBT001", # boolean-positional-arg-in-function-definition
+    "FBT002", # boolean-default-value-in-function-definition
+    "N812",   # lowercase-imported-as-non-lowercase
+    "S301",   # suspicious-pickle-usage
+    "S603",   # subprocess-without-shell-equals-true
     "E731",   # lambda assignment
     "E203",   # whitespace before ':'
     "E402",   # module level import not at top of file
     "E712",   # comparison to True
     "F401",   # module imported but unused
-    "E501",   # line too long
+    "E501",   # line too long (handled by formatter)
     "E741",   # ambiguous variable name
-    "F841",   # local variable name is assigned to but never used
+    "F841",   # local variable assigned but never used
+]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]
+"tests/**/*.py" = ["S101"] # allow assert in tests
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+addopts = [
+    "-ra",
+    "--strict-markers",
+    "--strict-config",
+    "--cov=f9columnar",
+    "--cov-report=term-missing",
+]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.coverage.run]
+source = ["f9columnar"]
+omit = ["*/tests/*", "*/test_*.py"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "def __repr__",
+    "raise AssertionError",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
 ]
 
 [tool.mypy]
@@ -80,18 +150,3 @@ show_error_codes = true
 show_error_context = true
 warn_unreachable = true
 ignore_missing_imports = true
-
-[tool.yamlfix]
-allow_duplicate_keys = true
-line_length = 120
-none_representation = "null"
-explicit_start = false
-section_whitelines = 1
-comments_whitelines = 1
-sequence_style = "block_style"
-quote_basic_values = true
-quote_representation = "'"
-
-[build-system]
-requires = ["poetry-core"]
-build-backend = "poetry.core.masonry.api"
