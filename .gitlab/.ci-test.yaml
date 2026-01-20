@@ -17,6 +17,7 @@ test:
         - tests/test_histograms.py
         - tests/test_processors.py
         - tests/test_root_dataloader.py
+        - tests/test_lepton_multiplicity.py
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request"'
     - if: '$CI_COMMIT_BRANCH == "main"'

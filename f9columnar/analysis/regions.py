@@ -2,16 +2,20 @@ import awkward as ak
 
 from f9columnar.arrays import GroupArrays
 from f9columnar.processors import Processor
+from f9columnar.variations import vary
 
 
 class ElectronType(Processor):
+    lh_wp: str
+    iso_wp: str
+
     def __init__(self, lh_wp: str, iso_wp: str, prefix: str = "") -> None:
         """Classify electrons into loose and tight types.
 
         Parameters
         ----------
         lh_wp : str
-            Likelihood working point. Options are "medium" and "tight".
+            Likelihood working point. Options are "Medium" and "Tight".
         iso_wp : str
             Isolation working point. Options are "Loose_VarRad" and "Tight_VarRad".
         prefix : str, optional
@@ -27,19 +31,22 @@ class ElectronType(Processor):
         """
         super().__init__(name=f"{prefix}electronType")
         lh_wps = {
-            "medium": "el_likelihood_Medium",
-            "tight": "el_likelihood_Tight",
+            "Medium": "el_likelihood_Medium",
+            "Tight": "el_likelihood_Tight",
         }
         iso_wps = {
             "Loose_VarRad": "el_isIsolated_Loose_VarRad_NOSYS",
             "Tight_VarRad": "el_isIsolated_Tight_VarRad_NOSYS",
         }
 
-        self.lh_wp, self.iso_wp = lh_wps[lh_wp], iso_wps[iso_wp]
+        lh_wp, iso_wp = lh_wps[lh_wp], iso_wps[iso_wp]
 
-        self.attach_branch(self.lh_wp, is_varied=False)
-        self.attach_branch(self.iso_wp, is_varied=True)
+        self.attach_branch((lh_wp, "lh_wp"), is_varied=False)
+        self.attach_branch((iso_wp, "iso_wp"), is_varied=True)
 
+        self.attach_branch(("el_type_NOSYS", "el_type"), is_varied=True, is_created=True)
+
+    @vary("arrays")
     def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
         lh_wp_mask = ak.values_astype(arrays[self.lh_wp], bool)
         iso_wp_mask = ak.values_astype(arrays[self.iso_wp], bool)
@@ -49,12 +56,20 @@ class ElectronType(Processor):
         el_type = ak.zeros_like(type_mask)  # 0 for tight
         el_type = ak.where(~type_mask, 2, el_type)  # 2 for strictly loose
 
-        arrays["el", "el_type"] = el_type
+        arrays.add_varied_array(
+            el_type,
+            "el_type",
+            variation="nominal" if self.current_variation is None else self.current_variation,
+            variation_map=self.variation_map,
+        )
 
         return {"arrays": arrays}
 
 
 class MuonType(Processor):
+    quality_wp: str
+    iso_wp: str
+
     def __init__(self, quality_wp: str, iso_wp: str, prefix: str = "") -> None:
         """Classify muons into loose and tight types.
 
@@ -88,12 +103,15 @@ class MuonType(Processor):
             "PflowTight_VarRad": "mu_isIsolated_PflowTight_VarRad_NOSYS",
         }
 
-        self.quality_wp = quality_wps[quality_wp]
-        self.iso_wp = iso_wps[iso_wp]
+        quality_wp = quality_wps[quality_wp]
+        iso_wp = iso_wps[iso_wp]
 
-        self.attach_branch(self.quality_wp, is_varied=True)
-        self.attach_branch(self.iso_wp, is_varied=True)
+        self.attach_branch((quality_wp, "quality_wp"), is_varied=True)
+        self.attach_branch((iso_wp, "iso_wp"), is_varied=True)
 
+        self.attach_branch(("mu_type_NOSYS", "mu_type"), is_varied=True, is_created=True)
+
+    @vary("arrays")
     def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
         iso_wp_mask = ak.values_astype(arrays[self.iso_wp], bool)
         quality_wp_mask = ~ak.values_astype(arrays[self.quality_wp], bool)
@@ -103,6 +121,34 @@ class MuonType(Processor):
         mu_type = ak.zeros_like(type_mask)  # 0 for tight
         mu_type = ak.where(~type_mask, 2, mu_type)  # 2 for strictly loose
 
-        arrays["mu", "mu_type"] = mu_type
+        arrays.add_varied_array(
+            mu_type,
+            "mu_type",
+            variation="nominal" if self.current_variation is None else self.current_variation,
+            variation_map=self.variation_map,
+        )
 
+        return {"arrays": arrays}
+
+
+class SelectRegion(Processor):
+    type_branch: str
+
+    def __init__(self, group_name: str, select_region: str, prefix: str = "") -> None:
+        super().__init__(name=f"{prefix}selectRegion")
+        self.group_name = group_name
+
+        if select_region == "tight":
+            self.region_idx = 0
+        elif select_region == "loose" or select_region == "strictly_loose":
+            self.region_idx = 2
+        else:
+            raise ValueError(f"Unknown region: {select_region}")
+
+        self.attach_branch((f"{group_name}_type_NOSYS", "type_branch"), is_varied=True)
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        mask = arrays[self.type_branch] == self.region_idx
+        arrays = arrays[self.group_name, mask]
         return {"arrays": arrays}

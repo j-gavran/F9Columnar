@@ -16,7 +16,7 @@ import torch
 from torch import multiprocessing
 from torch.utils.data import DataLoader, IterableDataset
 
-from f9columnar.processors import Processor, ProcessorsGraph
+from f9columnar.processors import ProcessorsGraph
 from f9columnar.utils.helpers import get_file_size
 
 
@@ -321,7 +321,7 @@ class Hdf5LoaderIterator:
         self.iterator = self._make_hdf5_iterator(df)
         self.current_df_idx += 1
 
-    def _run_processors(self, arrays_obj: Any, reports: dict[str, Any]) -> tuple[Any, dict] | dict[str, Processor]:
+    def _run_processors(self, arrays_obj: Any, reports: dict[str, Any]) -> tuple[Any, dict] | ProcessorsGraph:
         if self.processors is None:
             return arrays_obj, reports
         elif type(self.processors) is list:
@@ -330,8 +330,7 @@ class Hdf5LoaderIterator:
                 arrays, reports = proc(arrays, reports)
             return arrays, reports
         elif type(self.processors) is ProcessorsGraph:
-            processors = self.processors.fit(arrays_obj, reports)
-            return processors
+            return self.processors.fit(arrays_obj, reports)
         else:
             raise ValueError(f"Processors {self.processors} is not a valid type.")
 
@@ -347,7 +346,7 @@ class Hdf5LoaderIterator:
     def __iter__(self) -> Hdf5LoaderIterator:
         return self
 
-    def __next__(self) -> tuple[Any, dict] | dict[str, Processor]:
+    def __next__(self) -> tuple[Any, dict] | ProcessorsGraph:
         try:
             if self.current_df_idx == self.current_iterator_idx:
                 self._iterate_df()

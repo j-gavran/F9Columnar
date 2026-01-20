@@ -153,6 +153,20 @@ def make_simple_ntuple_dataset(
                 "params": {},
             },
         },
+        "tau": {
+            "pt": {
+                "dist_type": "pt",
+                "params": {"pt_min": 20000.0, "pt_max": 400000.0, "n": 5.0},
+            },
+            "eta": {
+                "dist_type": "eta",
+                "params": {},
+            },
+            "phi": {
+                "dist_type": "phi",
+                "params": {},
+            },
+        },
         "jet": {
             "pt": {
                 "dist_type": "pt",

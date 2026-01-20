@@ -241,7 +241,7 @@ class DiLeptonTrigger(TriggerProcessor):
         Trigger(
             "HLT_2mu10",
             year=15,
-            leg1_eff="HLT_mu18",
+            leg1_eff="HLT_mu10",
         ),
         Trigger(
             "HLT_e17_lhloose_mu14",

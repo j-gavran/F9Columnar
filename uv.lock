@@ -412,7 +412,7 @@ wheels = [
 
 [[package]]
 name = "f9columnar"
-version = "0.3.14"
+version = "0.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "act-client" },
@@ -648,7 +648,7 @@ name = "importlib-metadata"
 version = "7.1.0"
 source = { registry = "https://download.pytorch.org/whl/cpu" }
 dependencies = [
-    { name = "zipp" },
+    { name = "zipp", marker = "python_full_version < '3.12'" },
 ]
 wheels = [
     { url = "https://download.pytorch.org/whl/importlib_metadata-7.1.0-py3-none-any.whl" },

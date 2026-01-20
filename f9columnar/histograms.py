@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import copy
+import glob
+import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -11,7 +13,7 @@ from hist.axis import Regular, Variable
 from hist.storage import Double, Weight
 
 from f9columnar.processors import Processor
-from f9columnar.utils.helpers import dump_pickle
+from f9columnar.utils.helpers import dump_pickle, load_pickle
 
 
 @dataclass
@@ -213,7 +215,7 @@ class HistsCollection:
             if quantity not in self._hists_collection["nominal"]:
                 raise KeyError(f"Histogram nominal {quantity} not found in collection for variation {variation}!")
 
-            base_hist = copy.deepcopy(self._hists_collection[variation][quantity]).reset()
+            base_hist = copy.deepcopy(self._hists_collection["nominal"][quantity]).reset()
             self._hists_collection[variation][quantity] = base_hist
 
     def fill_1d(
@@ -287,6 +289,35 @@ class HistogramProcessor(Processor):
         """
         super().__init__(name=f"{prefix}histogramProcessor")
         self.hists_collection = HistsCollection()
+
+        self._attached_hist_branches = False
+
+    def _run(self, *args: Any, copy_inputs: bool = True, **kwargs: Any) -> Processor:
+        self._attach_hist_branches()
+        return super()._run(*args, copy_inputs=copy_inputs, **kwargs)
+
+    def _attach_hist_branches(self) -> None:
+        """Important: hist name must be the same as the alias used in previous processors."""
+
+        if self._attached_hist_branches:
+            return None
+
+        hist_branches = self.get_hist_names()
+
+        to_attach, to_attach_varied = set(), set()
+        for proc in self.previous_processors.values():
+            for br in proc.aliases:
+                if br in hist_branches:
+                    to_attach.add(br)
+
+            for br in proc.varied_aliases:
+                if br in hist_branches:
+                    to_attach_varied.add(br)
+
+        self.attach_branches(list(to_attach), is_varied=False)
+        self.attach_branches(list(to_attach_varied), is_varied=True)
+
+        self._attached_hist_branches = True
 
     def make_hist1d(
         self,
@@ -374,9 +405,13 @@ class HistogramProcessor(Processor):
         quantity: str,
         data: ak.Array | np.ndarray,
         weight: ak.Array | np.ndarray | None = None,
-        variation: str = "nominal",
+        variation: str | None = "nominal",
     ) -> HistogramProcessor:
         """Fill a 1D histogram with data and weight. Optionally store metadata."""
+
+        if variation is None:
+            variation = "nominal"
+
         self.hists_collection.fill_1d(quantity, data, weight=weight, variation=variation)
         return self
 
@@ -385,9 +420,13 @@ class HistogramProcessor(Processor):
         quantity: str,
         data_lst: list[ak.Array | np.ndarray],
         weight: ak.Array | np.ndarray = None,
-        variation: str = "nominal",
+        variation: str | None = "nominal",
     ) -> HistogramProcessor:
         """Fill an N-dimensional histogram with data and weight. Optionally store metadata."""
+
+        if variation is None:
+            variation = "nominal"
+
         self.hists_collection.fill_Nd(quantity, data_lst, weight=weight, variation=variation)
         return self
 
@@ -420,3 +459,26 @@ class HistogramProcessor(Processor):
     def save(self, save_path: str, save_name: str) -> None:
         file_path = f"{save_path}/{save_name}_hists.p"
         self.hists_collection.save_hists(file_path)
+
+
+def combine_saved_hists(save_dir: str, process_name: str, is_data: bool = False) -> dict[str, dict[str, Hist]]:
+    hists_prefix = f"{process_name}_data" if is_data else f"{process_name}_mc"
+
+    files = glob.glob(os.path.join(save_dir, f"{hists_prefix}_*_hists.p"))
+
+    merged_hists: dict[str, dict[str, Hist]] = {}
+
+    for hist_path in files:
+        pickled_hists = load_pickle(hist_path)["hists"]
+
+        for variation, variable_hists_dct in pickled_hists.items():
+            if variation not in merged_hists:
+                merged_hists[variation] = {}
+
+            for variable, hist in variable_hists_dct.items():
+                if variable not in merged_hists[variation]:
+                    merged_hists[variation][variable] = hist
+                else:
+                    merged_hists[variation][variable] += hist
+
+    return merged_hists

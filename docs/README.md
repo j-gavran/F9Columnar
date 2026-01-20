@@ -1,15 +1,15 @@
 # Development
 
-### Getting Started
+## Getting Started
 
-#### Clone the repository:
+#### Clone the repository
 
 ```shell
 git clone ssh://git@gitlab.cern.ch:7999/ijs-f9-ljubljana/F9Columnar.git
 cd f9columnar
 ```
 
-#### Install `uv` package manager:
+#### Install `uv` package manager
 
 `uv` is a fast Python package installer and resolver. If you don't have it installed:
 
@@ -25,24 +25,22 @@ Verify Installation with `uv --version`, you should see output like `uv 0.x.x`.
 Create a virtual environment and install all dependencies:
 
 ```shell
-uv sync --group torch-cpu --group dev
+uv sync --extra torch-cpu --group dev # or torch-cuda
 ```
 
 This will:
 
 - Create a `.venv` directory with a virtual environment
-- Install all runtime dependencies
+- Install all runtime dependencies including `torch`
 - Install all development dependencies (`pytest`, `mypy`, `ruff`, etc.)
-- Install `f9columnar` in editable mode
 
-
-#### Activate the virtual environment:
+#### Activate the virtual environment
 
 ```shell
 source .venv/bin/activate
 ```
 
-#### Install pre-commit hooks:
+#### Install pre-commit hooks
 
 ```shell
 pre-commit install
@@ -72,7 +70,31 @@ mypy f9columnar
 uv sync --upgrade
 ```
 
-### Making a portable venv with conda
+## Docker container
+
+A Docker container with the virtual environment that has all the required dependencies is built automatically by the GitLab CI. You can pull and run it with:
+
+```shell
+singularity exec docker://gitlab-registry.cern.ch/ijs-f9-ljubljana/f9columnar:latest bash
+```
+
+If you want to make a `SIF` file for offline use:
+
+```shell
+singularity pull f9columnar.sif docker://gitlab-registry.cern.ch/ijs-f9-ljubljana/f9columnar:latest
+```
+
+By default, `singularity` will store the cache in your home directory, which will cause space issues. This can be changed by setting the environment variables:
+
+```shell
+export SINGULARITY_CACHEDIR=/path/to/some/large/directory
+export SINGULARITY_TMPDIR=/tmp/user/singularity
+mkdir -p "${SINGULARITY_TMPDIR}"
+```
+
+## Making a portable venv with conda
+
+This is an alternative way of making a portable virtual environment using `conda`. Docker method is preferred.
 
 Make sure you have [Miniconda](https://docs.anaconda.com/miniconda/) installed:
 
@@ -122,31 +144,26 @@ source batch_venv/bin/activate
 conda-unpack
 ```
 
+## aCT
+
+Basic job submitting to Slovenian grid is also possible using aCT. It supports Ntuple analysis data format from rucio (e.g. [R21](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/MultiLeptonAnalysis) and [R25](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/EnhancedCPToolkit)).
+
+### Installation
+
+[ARC](https://doc.vega.izum.si/arc) Control Tower (aCT) is a system for submitting and managing payloads on ARC (and other) Computing Elements. It is used to submit jobs on sites in Slovenia.
+The command `act` is available in `PATH` as the virtual environment is activated. See the scripts in the [`submit`](f9columnar/submit/) directory for further details.
+
 ### dCache
 
 Basic instructions can be found [here](https://doc.sling.si/en/navodila/podatki/).
 
-To upload the above described venv to dCache use:
+To upload the above described venv (or anything else) to dCache use:
 
 ```shell
 arccp batch_venv.tar davs://dcache.sling.si:2880/atlas/jang/
 ```
 
 where you can make your own directory with `arcmkdir`.
-
-## aCT
-
-Basic job submitting to Slovenian grid is also possible using aCT. Currently it only supports Ntuple analysis data format from rucio (for [R21](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/MultiLeptonAnalysis) and [R25](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/EnhancedCPToolkit)).
-
-### Installation
-
-[ARC](https://doc.vega.izum.si/arc) Control Tower (aCT) is a system for submitting and managing payloads on ARC (and other) Computing Elements. It is used to submit jobs on sites in Slovenia. Install aCT client from the repository with the following command to the virtual environment (or with poetry):
-
-```shell
-pip install "git+https://github.com/ARCControlTower/aCT.git@test#subdirectory=src/act/client/aCT-client"
-```
-
-The command `act` is available in `PATH` as the virtual environment is activated. See the scripts in the [`submit`](f9columnar/submit/) directory for further details.
 
 ### Voms proxy setup
 

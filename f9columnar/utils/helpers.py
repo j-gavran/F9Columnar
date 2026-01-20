@@ -12,9 +12,9 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-import requests  # type: ignore[import-untyped]
+import requests
 import uproot
-import yaml  # type: ignore[import-untyped]
+import yaml
 from matplotlib import rc
 from tqdm import tqdm
 from uncertainties import unumpy

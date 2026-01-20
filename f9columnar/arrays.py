@@ -4,13 +4,17 @@ import copy
 import logging
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self, overload
 
 import awkward as ak
 import numpy as np
 
+from f9columnar.analysis.utils import find_variation_in_branch
 from f9columnar.processors import Processor
 from f9columnar.utils.ak_helpers import check_list_type, check_numpy_type, format_ak_array
+
+if TYPE_CHECKING:
+    from f9columnar.variations import VariationMap
 
 
 @dataclass
@@ -89,24 +93,6 @@ class JaggedArrays(BaseArrays):
     def _check_type(self, array: ak.Array | Any) -> bool:
         return check_list_type(array)
 
-    def _get_non_empty_mask(self, all_fields: bool = True) -> ak.Array:
-        if not all_fields:
-            return ak.num(self.array[self.fields[0]]) > 0
-
-        for i, field in enumerate(self.fields):
-            mask = ak.num(self.array[field]) > 0
-            if i == 0:  # noqa: SIM108
-                non_empty_mask = mask
-            else:
-                non_empty_mask = non_empty_mask & mask
-
-        return non_empty_mask
-
-    def remove_empty(self, all_fields: bool = True) -> JaggedArrays:
-        mask = self._get_non_empty_mask(all_fields)
-        self.mask(mask, inplace=True)
-        return self
-
     def __str__(self) -> str:
         return f"{self.__class__.__name__}(shape={self.shape})"
 
@@ -165,20 +151,6 @@ class Arrays:
     def shape(self) -> tuple[int, int, int]:
         return (len(self), len(self.flat_fields), len(self.jagged_fields))
 
-    def remove_empty(self, return_mask: bool = False, all_fields: bool = True) -> Arrays | ak.Array | None:
-        if self.jagged_arrays is None:
-            if return_mask:
-                return None
-            else:
-                return self
-
-        non_empty_mask = self.jagged_arrays._get_non_empty_mask(all_fields)
-
-        if return_mask:
-            return non_empty_mask
-        else:
-            return self.mask_flat_inplace(non_empty_mask)
-
     def mask_flat(self, mask: ak.Array | np.ndarray) -> tuple[FlatArrays | None, JaggedArrays | None]:
         flat_masked = self.flat_arrays.mask(mask, inplace=False) if self.flat_arrays is not None else None
         jagged_masked = self.jagged_arrays.mask(mask, inplace=False) if self.jagged_arrays is not None else None
@@ -234,6 +206,15 @@ class Arrays:
             raise ValueError("Invalid mask type!")
 
         return self.__class__(flat_arrays=flat_masked, jagged_arrays=jagged_masked)
+
+    @overload
+    def __getitem__(self, value: str) -> ak.Array: ...
+
+    @overload
+    def __getitem__(self, value: int | slice) -> Arrays: ...
+
+    @overload
+    def __getitem__(self, value: ak.Array | np.ndarray) -> Arrays: ...
 
     def __getitem__(self, value: str | int | slice | ak.Array | np.ndarray) -> ak.Array | Arrays:
         if type(value) is str:
@@ -347,14 +328,12 @@ class GroupArrays:
             List of group names.
         fields : list
             List of all fields.
-        working_group : str or Noneq
-            Name of the working group. If set, the length of the `GroupArrays` object will be the length this group.
 
         Note
         ----
-        This class is used for seperating different groups (each represented by an `Arrays` object). For example, groups
-        can be used to seperate different particle types in an ntuple. Groups can be "electron", "muon", "jet", etc. Each
-        group has its own `Arrays` object with flat and jagged fields.
+        This class is used for seperating different groups (each represented by an `Arrays` object). For example,
+        groups can be used to seperate different particle types in an ntuple. Groups can be
+        "electron", "muon", "jet", etc. Each group has its own `Arrays` object with flat and jagged fields.
 
         """
         self.group_arrays = group_arrays
@@ -364,8 +343,6 @@ class GroupArrays:
 
         self.groups: list[str] = []
         self.fields: list[str] = []
-
-        self.working_group: str | None = None
 
         self.update_fields()
 
@@ -382,64 +359,86 @@ class GroupArrays:
         self.groups = list(self.group_arrays.keys())
         self.fields = list(self.field_group_map.keys())
 
-    def set_working_group(self, group: str) -> GroupArrays:
-        if group not in self.groups:
-            raise ValueError(f"Group {group} not found!")
-
-        self.working_group = group
-        return self
-
     @property
     def shape(self) -> dict[str, tuple[int, int, int]]:
         return {group: arrays.shape for group, arrays in self.group_arrays.items()}
-
-    def remove_empty(
-        self, group: str | None = None, return_mask: bool = False, remove_other: bool = True
-    ) -> GroupArrays | ak.Array:
-        non_empty_masks = []
-
-        if group is None:
-            for group_name, group_array in self.group_arrays.items():
-                if not remove_other and group_name == "other":
-                    continue
-
-                mask = group_array.remove_empty(return_mask=True, all_fields=False)
-                if mask is not None:
-                    non_empty_masks.append(mask)
-
-            non_empty_mask = non_empty_masks.pop(0)
-            for mask in non_empty_masks:
-                non_empty_mask = non_empty_mask & mask  # type: ignore
-        else:
-            if group == "other":
-                raise ValueError("Cannot remove empty from 'other' group!")
-
-            mask = self.group_arrays[group].remove_empty(return_mask=True, all_fields=False)
-            non_empty_mask = mask
-
-        if return_mask:
-            return non_empty_mask
-
-        if non_empty_mask is None:
-            logging.warning("No non-empty mask found!")
-            return self
-
-        if group is None:
-            for group_array in self.group_arrays.values():
-                group_array.mask_flat_inplace(non_empty_mask)
-        else:
-            self.group_arrays[group].mask_flat_inplace(non_empty_mask)
-            if remove_other:
-                self.group_arrays["other"].mask_flat_inplace(non_empty_mask)
-
-        return self
 
     def copy(self) -> GroupArrays:
         new_group_arrays = copy.copy(self.group_arrays)
         return self.__class__(group_arrays=new_group_arrays)
 
-    def deepcopy(self) -> GroupArrays:
-        new_group_arrays = copy.deepcopy(self.group_arrays)
+    def deepcopy(self, variation: str | None = None) -> GroupArrays:
+        """Create a deep copy of the GroupArrays, optionally filtering by variation.
+
+        Parameters
+        ----------
+        variation : str or None, optional
+            If provided, only copy branches relevant to this variation:
+            - "nominal": only copy branches without variation suffixes
+            - Any other string: copy nominal branches and branches matching this variation
+            - None: copy all branches (default behavior)
+
+        Returns
+        -------
+        GroupArrays
+            A deep copy of the GroupArrays with filtered branches if variation is specified.
+
+        Examples
+        --------
+        >>> # copy only nominal branches (no _EG_*, _JET_*, etc.)
+        >>> nominal_arrays = arrays.deepcopy(variation="nominal")
+        >>>
+        >>> # copy nominal + EG_RESOLUTION_ALL branches
+        >>> eg_arrays = arrays.deepcopy(variation="EG_RESOLUTION_ALL")
+        >>>
+        >>> # copy everything
+        >>> full_copy = arrays.deepcopy()
+
+        """
+        if variation is None:
+            # deep copy everything
+            new_group_arrays = copy.deepcopy(self.group_arrays)
+            return self.__class__(group_arrays=new_group_arrays)
+
+        # filter branches based on variation
+        new_group_arrays = {}
+
+        for group_name, group_array in self.group_arrays.items():
+            fields_to_keep = []
+
+            for field in group_array.fields:
+                field_variation = find_variation_in_branch(field)
+
+                if variation == "nominal":
+                    # keep only branches without variation suffixes
+                    if field_variation is None:
+                        fields_to_keep.append(field)
+                else:
+                    # keep nominal branches and branches matching this variation
+                    if field_variation is None or field_variation == variation:
+                        fields_to_keep.append(field)
+
+            if len(fields_to_keep) == 0:
+                continue
+
+            # create filtered Arrays object for this group
+            filtered_flat = None
+            filtered_jagged = None
+
+            if group_array.flat_arrays is not None:
+                flat_fields = [f for f in fields_to_keep if f in group_array.flat_fields]
+                if flat_fields:
+                    flat_ak_array = group_array.flat_arrays.array[flat_fields]
+                    filtered_flat = FlatArrays(copy.deepcopy(flat_ak_array))
+
+            if group_array.jagged_arrays is not None:
+                jagged_fields = [f for f in fields_to_keep if f in group_array.jagged_fields]
+                if jagged_fields:
+                    jagged_ak_array = group_array.jagged_arrays.array[jagged_fields]
+                    filtered_jagged = JaggedArrays(copy.deepcopy(jagged_ak_array))
+
+            new_group_arrays[group_name] = Arrays(flat_arrays=filtered_flat, jagged_arrays=filtered_jagged)
+
         return self.__class__(group_arrays=new_group_arrays)
 
     def __setitem__(
@@ -505,6 +504,18 @@ class GroupArrays:
 
         return self
 
+    @overload
+    def __getitem__(self, value: str) -> ak.Array | Arrays: ...
+
+    @overload
+    def __getitem__(self, value: tuple[str, str]) -> ak.Array: ...
+
+    @overload
+    def __getitem__(self, value: tuple[str, int | slice | ak.Array | np.ndarray]) -> GroupArrays: ...
+
+    @overload
+    def __getitem__(self, value: tuple[None, int | slice | ak.Array | np.ndarray]) -> GroupArrays: ...
+
     def __getitem__(
         self, value: str | None | tuple[str | None, str | int | slice | ak.Array | np.ndarray]
     ) -> ak.Array | Arrays | GroupArrays:
@@ -514,7 +525,7 @@ class GroupArrays:
             value, other_value = value, None
 
         if type(value) is not str and value is not None:
-            raise TypeError(f"Invalid type for {value}. Shoule be group name, field name or None for all groups!")
+            raise TypeError(f"Invalid type for {value}. Should be group name, field name or None for all groups!")
 
         elif other_value is None:
             if value in self.groups:
@@ -532,9 +543,9 @@ class GroupArrays:
             return self.group_arrays[value][other_value]
 
         elif type(other_value) is not str:
-            new_group_arrays = copy.deepcopy(self.group_arrays)
+            new_group_arrays = copy.copy(self.group_arrays)
 
-            if value is None:
+            if value is None:  # event-level change for all groups
                 for group, group_arrays in self.group_arrays.items():
                     new_group_arrays[group] = group_arrays[other_value]
 
@@ -557,6 +568,49 @@ class GroupArrays:
         else:
             raise TypeError(f"Invalid type for {other_value}!")
 
+    def count_group_particles(self) -> dict[str, int]:
+        groups_n: dict[str, int] = {}
+
+        for group in self.groups:
+            arrays = self.group_arrays[group]
+            jagged_fields = arrays.jagged_fields
+
+            if len(jagged_fields) == 0:
+                continue
+
+            jagged_field = jagged_fields[0]
+            n_group = ak.count(arrays[jagged_field], axis=None)
+            groups_n[group] = n_group
+
+        return groups_n
+
+    def add_varied_array(
+        self,
+        array: ak.Array | np.ndarray,
+        branch: str,
+        variation: str | None = None,
+        variation_map: VariationMap | None = None,
+    ) -> GroupArrays:
+        if branch.endswith("_NOSYS"):
+            postfix = ""
+        elif variation == "nominal":
+            postfix = "_NOSYS"
+        elif variation is not None:
+            postfix = f"_{variation}"
+        else:
+            postfix = ""
+
+        group = branch.split("_")[0]
+
+        if variation_map is not None and variation is not None and postfix != "_NOSYS":
+            if variation.split("__")[0] not in variation_map.variation_groups[group]:
+                postfix = "_NOSYS"
+
+        self.group_arrays[group][f"{branch}{postfix}"] = array
+        self.update_fields()
+
+        return self
+
     def __delitem__(self, value: str) -> GroupArrays:
         if value not in self.groups and value not in self.fields:
             raise KeyError(f"Group or field {value} not found!")
@@ -574,14 +628,10 @@ class GroupArrays:
 
     def __len__(self) -> int:
         len_dct = {group: len(arrays) for group, arrays in self.group_arrays.items()}
-
-        if self.working_group is not None:
-            return len_dct[self.working_group]
-
         len_lst = list(len_dct.values())
 
         if len(set(len_lst)) != 1:
-            raise RuntimeError("Groups have different lengths. Set a working group!")
+            raise RuntimeError("Groups have different lengths!")
 
         return len_lst[0]
 
@@ -591,13 +641,43 @@ class GroupArrays:
     def __str__(self) -> str:
         return self.__repr__()
 
-    @staticmethod
-    def format_array(array: ak.Array, n: int | None = 10, precision: int = 3, print_output: bool = False) -> str:
-        array_formatted = format_ak_array(array, n=n, precision=precision)
+    def format_array(
+        self,
+        *arrays_names: str,
+        n: int | None = 10,
+        precision: int = 3,
+        print_output: bool = False,
+        sep: str = "    ",
+    ) -> str:
+        arrays: list[ak.Array] = [self.__getitem__(name) for name in arrays_names]
+
+        if len(arrays) == 1 and isinstance(arrays[0], (list, tuple)):
+            arrays = tuple(arrays[0])  # type: ignore[assignment]
+
+        if len(arrays) == 0:
+            raise ValueError("At least one ak.Array must be provided!")
+
+        blocks: list[list[str]] = [
+            format_ak_array(arr, n=n, precision=precision, name=name).splitlines()
+            for arr, name in zip(arrays, arrays_names)
+        ]
+        widths: list[int] = [max((len(line) for line in block), default=0) for block in blocks]
+        height: int = max((len(block) for block in blocks), default=0)
+
+        out_lines: list[str] = []
+        for i in range(height):
+            parts: list[str] = []
+            for block, w in zip(blocks, widths, strict=False):
+                line = block[i] if i < len(block) else ""
+                parts.append(line.ljust(w))
+            out_lines.append(sep.join(parts).rstrip())
+
+        out = "\n".join(out_lines)
         if print_output:
-            print(array_formatted)
+            print(out)
             return ""
-        return format_ak_array(array, n=n, precision=precision)
+
+        return out
 
 
 class ArraysHandler:

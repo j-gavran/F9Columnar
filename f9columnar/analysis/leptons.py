@@ -1,0 +1,309 @@
+from typing import Any
+
+import awkward as ak
+
+from f9columnar.analysis.utils import ELECTRON_PDGID, MUON_PDGID, TAU_PDGID
+from f9columnar.arrays import GroupArrays
+from f9columnar.processors import Processor
+from f9columnar.variations import vary
+
+
+class SelectionProcessor(Processor):
+    def __init__(self, name: str, disable_variations: bool = False) -> None:
+        super().__init__(name=name, disable_variations=disable_variations)
+        self.sel_el: bool
+        self.sel_mu: bool
+        self.sel_tau: bool
+
+        self.el_selected: str
+        self.mu_selected: str
+        self.tau_selected: str
+
+    def setup_selected_branches(
+        self,
+        sel_el: bool | None = None,
+        sel_mu: bool | None = None,
+        sel_tau: bool | None = None,
+        add_tau_sel_branch: bool = False,
+    ) -> None:
+        if sel_el is not None:
+            self.sel_el = sel_el
+
+        if sel_mu is not None:
+            self.sel_mu = sel_mu
+
+        if sel_tau is not None:
+            self.sel_tau = sel_tau
+
+        if self.sel_el:
+            el_branch = "el_selected_taus_NOSYS" if self.sel_tau else "el_selected_NOSYS"
+            self.attach_branch((el_branch, "el_selected"), is_varied=True, overwrite=True)
+
+        if self.sel_mu:
+            mu_branch = "mu_selected_taus_NOSYS" if self.sel_tau else "mu_selected_NOSYS"
+            self.attach_branch((mu_branch, "mu_selected"), is_varied=True, overwrite=True)
+
+        if self.sel_tau or add_tau_sel_branch:
+            self.attach_branch(("tau_selected_NOSYS", "tau_selected"), is_varied=True, overwrite=True)
+
+    def run(self, arrays: Any) -> dict[str, Any]:
+        return {"arrays": arrays}
+
+
+class LeptonSelectionProcessor(SelectionProcessor):
+    el_pt: str
+    mu_pt: str
+    tau_pt: str
+
+    def __init__(
+        self,
+        sel_el: bool = False,
+        sel_mu: bool = False,
+        sel_tau: bool = False,
+        el_pt_cut: float | None = None,
+        mu_pt_cut: float | None = None,
+        tau_pt_cut: float | None = None,
+        prefix: str = "",
+    ) -> None:
+        super().__init__(name=f"{prefix}leptonSelection")
+
+        self.sel_el, self.sel_mu, self.sel_tau = sel_el, sel_mu, sel_tau
+        self.el_pt_cut, self.mu_pt_cut, self.tau_pt_cut = el_pt_cut, mu_pt_cut, tau_pt_cut
+
+        if self.sel_el and el_pt_cut is not None:
+            self.attach_branch(("el_pt_NOSYS", "el_pt"), is_varied=True)
+
+        if self.sel_mu and mu_pt_cut is not None:
+            self.attach_branch(("mu_pt_NOSYS", "mu_pt"), is_varied=True)
+
+        if self.sel_tau and tau_pt_cut is not None:
+            self.attach_branch(("tau_pt_NOSYS", "tau_pt"), is_varied=True)
+
+        self.setup_selected_branches()
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        if self.sel_el:
+            el = arrays["el"]
+            mask = el[self.el_selected] == 1
+            if self.el_pt_cut is not None:
+                mask = mask & (el[self.el_pt] >= self.el_pt_cut)
+            arrays["el"] = el[mask]
+
+        if self.sel_mu:
+            mu = arrays["mu"]
+            mask = mu[self.mu_selected] == 1
+            if self.mu_pt_cut is not None:
+                mask = mask & (mu[self.mu_pt] >= self.mu_pt_cut)
+            arrays["mu"] = mu[mask]
+
+        if self.sel_tau:
+            tau = arrays["tau"]
+            mask = tau[self.tau_selected] == 1
+            if self.tau_pt_cut is not None:
+                mask = mask & (tau[self.tau_pt] >= self.tau_pt_cut)
+            arrays["tau"] = tau[mask]
+
+        return {"arrays": arrays}
+
+
+class LeptonMultiplicityProcessor(SelectionProcessor):
+    def __init__(
+        self,
+        n_el: int | tuple[int, int | str] | None = None,
+        n_mu: int | tuple[int, int | str] | None = None,
+        n_tau: int | tuple[int, int | str] | None = None,
+        n_total: int | tuple[int, int | str] | None = None,
+        sel_tau: bool = False,
+        prefix: str = "",
+    ) -> None:
+        super().__init__(name=f"{prefix}leptonMultiplicity")
+        self.n_total = self._normalize_multiplicity(n_total) if n_total is not None else None
+
+        if n_tau is not None:
+            sel_tau = True
+
+        _n_el = self._normalize_multiplicity(n_el)
+        _n_mu = self._normalize_multiplicity(n_mu)
+        _n_tau = self._normalize_multiplicity(n_tau, default=0 if not sel_tau else None)
+
+        self._validate_requirements(_n_el, _n_mu, _n_tau, self.n_total)
+
+        self.requirement: dict[int, tuple[int, int | float]] = {
+            ELECTRON_PDGID: _n_el,
+            MUON_PDGID: _n_mu,
+            TAU_PDGID: _n_tau,
+        }
+
+        self.skip_lepton_counts = self._should_skip_lepton_counts(_n_el, _n_mu, _n_tau, self.n_total)
+
+        self.setup_selected_branches(sel_el=True, sel_mu=True, sel_tau=sel_tau, add_tau_sel_branch=True)
+
+    @staticmethod
+    def _normalize_multiplicity(
+        n: int | tuple[int, int | str] | None, default: int | None = None
+    ) -> tuple[int, int | float]:
+        """Convert multiplicity requirement to (min, max) tuple.
+
+        Handles:
+          - None -> (0, inf) or (default, default)
+          - int -> (int, int)
+          - tuple[int, int | str] -> (int, float) where str can be "inf"
+
+        """
+        if n is None:
+            if default is None:
+                return (0, float("inf"))
+            else:
+                return (default, default)
+
+        if isinstance(n, int):
+            return (n, n)
+
+        min_val = n[0]
+        if isinstance(n[1], str):
+            if n[1].lower() == "inf":
+                max_val = float("inf")
+            else:
+                raise ValueError(f"Invalid upper bound string: '{n[1]}'. Only 'inf' is allowed!")
+        elif isinstance(n[1], int):
+            max_val = n[1]
+        else:
+            raise TypeError(f"Upper bound must be int or 'inf' string, got {type(n[1])}!")
+
+        if not isinstance(min_val, int):
+            raise TypeError(f"Lower bound must be int, got {type(min_val)}!")
+
+        return (min_val, max_val)
+
+    def _validate_requirements(
+        self,
+        n_el: tuple[int, int | float],
+        n_mu: tuple[int, int | float],
+        n_tau: tuple[int, int | float],
+        n_total: tuple[int, int | float] | None,
+    ) -> None:
+        """Validate that requirements are consistent."""
+        all_unbounded = n_el[1] == float("inf") and n_mu[1] == float("inf") and n_tau[1] == float("inf")
+
+        if all_unbounded and n_total is None:
+            raise ValueError("At least one lepton multiplicity upper bound or total lepton count must be specified!")
+
+        min_leptons = n_el[0] + n_mu[0] + n_tau[0]
+        max_total = n_total[1] if n_total is not None else float("inf")
+
+        if min_leptons > max_total:
+            raise ValueError(f"Minimum lepton counts ({min_leptons}) exceed maximum total lepton count ({max_total})!")
+
+    @staticmethod
+    def _should_skip_lepton_counts(
+        n_el: tuple[int, int | float],
+        n_mu: tuple[int, int | float],
+        n_tau: tuple[int, int | float],
+        n_total: tuple[int, int | float] | None,
+    ) -> bool:
+        all_unbounded = n_el[1] == float("inf") and n_mu[1] == float("inf") and n_tau[1] == float("inf")
+        return all_unbounded and n_total is not None
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        all_parts = [
+            ak.ones_like(arrays["el"][self.el_selected]) * ELECTRON_PDGID,
+            ak.ones_like(arrays["mu"][self.mu_selected]) * MUON_PDGID,
+            ak.ones_like(arrays["tau"][self.tau_selected]) * TAU_PDGID,
+        ]
+        parts = ak.concatenate(all_parts, axis=1)
+
+        mask = ak.ones_like(ak.num(parts, axis=1), dtype=bool)
+
+        if not self.skip_lepton_counts:
+            for pdgid, (min_count, max_count) in self.requirement.items():
+                counts = ak.sum(parts == pdgid, axis=1)
+                mask = mask & (counts >= min_count) & (counts <= max_count)
+
+        if self.n_total is not None:
+            total_counts = ak.num(parts, axis=1)
+            min_total, max_total = self.n_total
+            mask = mask & (total_counts >= min_total) & (total_counts <= max_total)
+
+        arrays = arrays[None, mask]
+        return {"arrays": arrays}
+
+
+class ElectronScaleFactors(Processor):
+    iso_sf: str
+    pid_sf: str
+    reco_sf: str
+
+    def __init__(self, lh_wp: str, iso_wp: str, prefix: str = "") -> None:
+        super().__init__(name=f"{prefix}electronScaleFactor")
+        if lh_wp not in {"Medium", "Tight"}:
+            raise ValueError(f"Unknown likelihood WP: {lh_wp}.")
+
+        if iso_wp not in {"Loose_VarRad", "Tight_VarRad"}:
+            raise ValueError(f"Unknown isolation WP: {iso_wp}.")
+
+        self.attach_branch((f"el_effSF_Isol_{lh_wp}_{iso_wp}_NOSYS", "iso_sf"), is_varied=True)
+        self.attach_branch((f"el_effSF_PID_{lh_wp}_NOSYS", "pid_sf"), is_varied=True)
+        self.attach_branch(("el_effSF_Reco_NOSYS", "reco_sf"), is_varied=True)
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        if self.is_data:
+            return {"arrays": arrays}
+
+        sf_iso = arrays["el", self.iso_sf]
+        sf_pid = arrays["el", self.pid_sf]
+        sf_reco = arrays["el", self.reco_sf]
+
+        total_sf = ak.prod(sf_iso * sf_pid * sf_reco, axis=-1)
+
+        arrays["total_weight"] = arrays["total_weight"] * total_sf
+
+        return {"arrays": arrays}
+
+
+class MuonScaleFactors(Processor):
+    reco_high_pt_sf: str
+    bad_muon_high_pt: str
+    reco_sf: str
+    iso_sf: str
+    ttva_sf: str
+
+    def __init__(self, quality_wp: str, iso_wp: str, prefix: str = "") -> None:
+        super().__init__(name=f"{prefix}muonScaleFactor")
+        if quality_wp not in {"Medium", "HighPt"}:
+            raise ValueError(f"Unknown quality WP: {quality_wp}.")
+
+        if iso_wp not in {"Loose_VarRad", "Tight_VarRad", "PflowLoose_VarRad", "PflowTight_VarRad"}:
+            raise ValueError(f"Unknown isolation WP: {iso_wp}.")
+
+        if quality_wp == "HighPt":
+            self.attach_branch(("mu_effSF_Reco_HighP_NOSYS", "reco_high_pt_sf"), is_varied=True)
+            self.attach_branch(("mu_effSF_BadMuonVeto_HighPt_NOSYS", "bad_muon_high_pt"), is_varied=True)
+            self.is_high_pt = True
+        else:
+            self.attach_branch((f"mu_effSF_Reco_{quality_wp}_NOSYS", "reco_sf"), is_varied=True)
+            self.is_high_pt = False
+
+        self.attach_branch((f"mu_effSF_Isol_{iso_wp}_NOSYS", "iso_sf"), is_varied=True)
+        self.attach_branch(("mu_effSF_TTVA_NOSYS", "ttva_sf"), is_varied=True)
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        if self.is_data:
+            return {"arrays": arrays}
+
+        if self.is_high_pt:
+            sf_reco = arrays["mu", self.reco_high_pt_sf] * arrays["mu", self.bad_muon_high_pt]
+        else:
+            sf_reco = arrays["mu", self.reco_sf]
+
+        sf_iso = arrays["mu", self.iso_sf]
+        sf_ttva = arrays["mu", self.ttva_sf]
+
+        total_sf = ak.prod(sf_iso * sf_reco * sf_ttva, axis=-1)
+
+        arrays["total_weight"] = arrays["total_weight"] * total_sf
+
+        return {"arrays": arrays}

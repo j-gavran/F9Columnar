@@ -23,7 +23,7 @@ from rich.style import Style
 from rich.text import Text
 
 FILE_NAME_FORMAT = "{year:04d}{month:02d}{day:02d}-" + "{hour:02d}{minute:02d}{second:02d}.log"
-LOGGER_PATH = os.environ.get("F9COLUMNAR_LOGGER_DIR", None)
+LOGGER_PATH = os.environ.get("COLUMNAR_LOGGER_DIR", None)
 DATE_FORMAT = "%d %b %Y | %H:%M:%S"
 LOGGER_FORMAT = "%(asctime)s | %(message)s"
 

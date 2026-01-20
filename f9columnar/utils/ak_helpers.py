@@ -68,7 +68,7 @@ def check_list_type(array: ak.Array | Any) -> bool:
     return bool(type(array) is ak.Array and type(array.type.content) is ak.types.ListType)
 
 
-def format_ak_array(arr: ak.Array, n: int | None = 10, precision: int = 3) -> str:
+def format_ak_array(arr: ak.Array, n: int | None = 10, precision: int = 3, name: str = "") -> str:
     """Format contents of a jagged/awkward array as a string.
 
     Parameters:
@@ -95,6 +95,7 @@ def format_ak_array(arr: ak.Array, n: int | None = 10, precision: int = 3) -> st
     lines = []
     lines.append(f"Type: {arr.type}")
     lines.append(f"Length: {total} (showing {n})")
+    lines.append(f"Name: {name}" if name else "Array contents:")
     lines.append("")
 
     for i in range(n):

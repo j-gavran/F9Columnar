@@ -101,11 +101,11 @@ def test_histogram_processor(num_workers: int, simple_ntuples: FileDataset) -> N
     )
     event_loop.run()
 
-    saved_data_hists_path = os.path.join(save_path, f"{simple_ntuples.name}_data_hists.p")
-    saved_mc_hists_path = os.path.join(save_path, f"{simple_ntuples.name}_mc_hists.p")
+    saved_data_hists_path = os.path.join(save_path, f"{simple_ntuples.name}_data_0_hists.p")
+    saved_mc_hists_path = os.path.join(save_path, f"{simple_ntuples.name}_mc_0_hists.p")
 
-    assert os.path.isfile(saved_data_hists_path), "Data histograms file was not saved!"
-    assert os.path.isfile(saved_mc_hists_path), "MC histograms file was not saved!"
+    assert os.path.exists(saved_data_hists_path), "Saved data histogram file does not exist."
+    assert os.path.exists(saved_mc_hists_path), "Saved MC histogram file does not exist."
 
     hists_data_dct = load_pickle(saved_data_hists_path)
     hists_mc_dct = load_pickle(saved_mc_hists_path)

@@ -1,7 +1,7 @@
 import awkward as ak
 
 from f9columnar.arrays import GroupArrays
-from f9columnar.processors import Processor
+from f9columnar.processors import Processor, count_events
 
 
 class ElectronPromptMatching(Processor):
@@ -24,6 +24,7 @@ class ElectronPromptMatching(Processor):
 
         self.attach_branch(self.prompt_branch, is_varied=False, overwrite=True)
 
+    @count_events
     def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
         if self.is_data:
             return {"arrays": arrays}
@@ -53,6 +54,7 @@ class MuonPromptMatching(Processor):
 
         self.attach_branch(self.prompt_branch, is_varied=False, overwrite=True)
 
+    @count_events
     def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
         if self.is_data:
             return {"arrays": arrays}

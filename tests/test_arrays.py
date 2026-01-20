@@ -63,13 +63,6 @@ class DummyProcessor(Processor):
 
         assert arrays.shape == arrays_shape
 
-        # test remove empty
-        arrays.remove_empty(all_fields=False)
-        assert arrays.shape[0] <= arrays_shape[0]
-
-        arrays.remove_empty(all_fields=True)
-        assert arrays.shape[0] <= arrays_shape[0]
-
         return {"arrays": arrays}
 
 
@@ -136,11 +129,6 @@ class DummyGroupsProcessor(Processor):
 
         del arrays["mu_eta"]
         assert "mu_eta" not in arrays.fields
-
-        # test remove empty
-        arrays.remove_empty()
-        assert arrays["el"].shape[0] <= arrays_shape["el"][0]  # type: ignore[index, operator]
-        assert len(arrays) != 0
 
         return {"arrays": arrays}
 

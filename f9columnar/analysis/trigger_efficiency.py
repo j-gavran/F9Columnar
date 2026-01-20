@@ -13,7 +13,7 @@ from f9columnar.variations import vary
 def _calc_symmetric_flat(effs: np.ndarray, offsets: np.ndarray, out: np.ndarray) -> None:
     n_events = len(offsets) - 1
 
-    for i in nb.prange(n_events):
+    for i in range(n_events):
         start = offsets[i]
         stop = offsets[i + 1]
         n = stop - start
@@ -37,7 +37,7 @@ def _calc_symmetric_flat(effs: np.ndarray, offsets: np.ndarray, out: np.ndarray)
 def _calc_asymmetric_flat(effs1: np.ndarray, effs2: np.ndarray, offsets: np.ndarray, out: np.ndarray) -> None:
     n_events = len(offsets) - 1
 
-    for i in nb.prange(n_events):
+    for i in range(n_events):
         start = offsets[i]
         stop = offsets[i + 1]
         n = stop - start
@@ -46,23 +46,23 @@ def _calc_asymmetric_flat(effs1: np.ndarray, effs2: np.ndarray, offsets: np.ndar
             out[i] = 0.0
             continue
 
-        p_t = 0.0
-        s1 = 1.0
-        s2 = 1.0
+        p = 0.0
+        s_tau = 1.0
+        s_lam = 1.0
 
         for j in range(start, stop):
-            eff1 = effs1[j]
-            eff2 = effs2[j]
+            e_tau = effs1[j]
+            e_lam = effs2[j]
 
-            p_s_union = 1.0 - s1 * s2
-            p_s_tight = 1.0 - s1
+            p_s_tau = 1.0 - s_tau
+            p_s_union = 1.0 - s_tau * s_lam
 
-            p_t = (1.0 - eff2) * p_t + (eff2 - eff1) * p_s_tight + eff1 * p_s_union
+            p = (1.0 - e_lam) * p + (e_lam - e_tau) * p_s_tau + e_tau * p_s_union
 
-            s1 *= 1.0 - eff1
-            s2 *= 1.0 - eff2
+            s_tau *= 1.0 - e_tau
+            s_lam *= 1.0 - e_lam
 
-        out[i] = p_t
+        out[i] = p
 
 
 class TriggerEfficiencyCalculator:
@@ -75,8 +75,8 @@ class TriggerEfficiencyCalculator:
 
     """
 
-    def __init__(self):
-        pass
+    def __init__(self, asym_to_sym_fallback: bool = True) -> None:
+        self.asym_to_sym_fallback = asym_to_sym_fallback
 
     @staticmethod
     def single_lepton_trigger(eff: ak.Array) -> ak.Array:
@@ -121,7 +121,7 @@ class TriggerEfficiencyCalculator:
         s[k] = s[k-1] * (1-e[k])
 
         """
-        eff = ak.fill_none(eff, 1.0)
+        eff = ak.fill_none(eff, 0.0)
 
         layout = ak.to_layout(eff)
         content = ak.to_numpy(layout.content, allow_missing=False)
@@ -132,7 +132,8 @@ class TriggerEfficiencyCalculator:
 
         return ak.Array(out)
 
-    def asymmetric_dilepton_trigger(self, eff_leg1: ak.Array, eff_leg2: ak.Array) -> ak.Array:
+    @staticmethod
+    def _asymmetric_dilepton_trigger(eff_leg1: ak.Array, eff_leg2: ak.Array) -> ak.Array:
         """Formula (7): One asymmetric l trigger (e.g., mu18_mu8noL1), n leptons
 
         P(T_n) = (1-P(l_n^lam_n))P(T_{n-1})
@@ -140,8 +141,8 @@ class TriggerEfficiencyCalculator:
                  + P(l_n^tau_n)P(S_{n-1}^1 U S_{n-1}^2)
 
         """
-        eff_leg1 = ak.fill_none(eff_leg1, 1.0)
-        eff_leg2 = ak.fill_none(eff_leg2, 1.0)
+        eff_leg1 = ak.fill_none(eff_leg1, 0.0)
+        eff_leg2 = ak.fill_none(eff_leg2, 0.0)
 
         layout1 = ak.to_layout(eff_leg1)
         layout2 = ak.to_layout(eff_leg2)
@@ -154,6 +155,37 @@ class TriggerEfficiencyCalculator:
         _calc_asymmetric_flat(effs1, effs2, offsets, out)
 
         return ak.Array(out)
+
+    def asymmetric_dilepton_trigger(self, tightest_effs: ak.Array, loosest_effs: ak.Array, num: ak.Array) -> ak.Array:
+        """Formula (7) with fallback for invalid efficiencies."""
+
+        if self.asym_to_sym_fallback:
+            invalid_loosest = ak.any(loosest_effs == -1.0, axis=1)
+            invalid_tightest = ak.any(tightest_effs == -1.0, axis=1)
+
+            both_valid = ~invalid_loosest & ~invalid_tightest
+            loosest_fallback = invalid_loosest & ~invalid_tightest  # only loosest is invalid
+            tightest_fallback = ~invalid_loosest & invalid_tightest  # only tightest is invalid
+
+            # compute all three possible efficiency calculations
+            # (asymmetric result will be garbage for invalid cases, but won't be used)
+            eff = self._asymmetric_dilepton_trigger(tightest_effs, loosest_effs)
+            loosest_fallback_eff = self.symmetric_dilepton_trigger(tightest_effs)
+            tightest_fallback_eff = self.symmetric_dilepton_trigger(loosest_effs)
+
+            # select appropriate result based on validity
+            result = ak.zeros_like(invalid_loosest, dtype=np.float64)
+
+            result = ak.where(both_valid, eff, result)
+
+            result = ak.where(loosest_fallback, loosest_fallback_eff, result)
+            result = ak.where(tightest_fallback, tightest_fallback_eff, result)
+
+            result = ak.where(num < 2, 0.0, result)
+        else:
+            result = self._asymmetric_dilepton_trigger(tightest_effs, loosest_effs)
+
+        return result
 
     def e_mu_dilepton_corrected(
         self,
@@ -215,6 +247,7 @@ class TriggerEfficiencyCalculator:
         eff_sym: ak.Array,
         eff_asym_tight: ak.Array,
         eff_asym_loose: ak.Array,
+        num: ak.Array,
     ) -> ak.Array:
         """Combine symmetric + asymmetric triggers with correction for double-counting.
 
@@ -222,10 +255,10 @@ class TriggerEfficiencyCalculator:
 
         """
         P_sym = self.symmetric_dilepton_trigger(eff_sym)
-        P_asym = self.asymmetric_dilepton_trigger(eff_asym_tight, eff_asym_loose)
+        P_asym = self.asymmetric_dilepton_trigger(eff_asym_tight, eff_asym_loose, num)
 
         # calculate overlap (what gets double-counted)
-        P_overlap = self.asymmetric_dilepton_trigger(eff_asym_tight, eff_sym)
+        P_overlap = self.asymmetric_dilepton_trigger(eff_asym_tight, eff_sym, num)
 
         # apply inclusion-exclusion: A or B = A + B - A and B
         return P_sym + P_asym - P_overlap
@@ -253,12 +286,19 @@ class TriggerEfficiencyCalculator:
 
 class TriggerEfficiencyProcessor(Processor):
     def __init__(
-        self, trigger_processor: Processor, name="triggerEfficiency", disable_variations: bool = False
+        self,
+        trigger_processor: Processor,
+        allow_zero_sf: bool = True,
+        disable_variations: bool = False,
+        prefix: str = "",
     ) -> None:
-        super().__init__(name, disable_variations=disable_variations)
+        super().__init__(name=f"{prefix}triggerEfficiency", disable_variations=disable_variations)
+        self.allow_zero_sf = allow_zero_sf
         self.trigger_processor_name = trigger_processor.name
 
         for branch in trigger_processor.branches:
+            if "trigMatched" in branch or "trigPassed" in branch:
+                continue
             self.attach_branch(branch, is_varied=False, overwrite=True)
 
         for branch in trigger_processor.varied_branches:
@@ -269,6 +309,8 @@ class TriggerEfficiencyProcessor(Processor):
         self.hiarchy = construct_trigger_hierarchies()
 
         self._lepton_grouped_triggers: dict[tuple[int, int], dict[str, list[Trigger]]] | None = None
+
+        self.attach_branch(("weight_trigger_NOSYS", "weight_trigger"), is_varied=True, is_created=True)
 
     def _group_triggers_by_lepton(self, triggers: list[Trigger]) -> dict[tuple[int, int], dict[str, list[Trigger]]]:
         allowed = {"el", "mu", "el_el_sym", "mu_mu_sym", "el_el_asym", "mu_mu_asym", "el_mu_asym"}
@@ -473,8 +515,6 @@ class TriggerEfficiencyProcessor(Processor):
         # apply run range mask
         for key, lep_eff in lepton_effs.items():
             lepton_effs[key] = lep_eff[valid_mask]
-            # convert invalid efficiencies (-1.0) to 0.0
-            lepton_effs[key] = self._to_valid_eff(lepton_effs[key])
 
         return lepton_effs
 
@@ -520,6 +560,9 @@ class TriggerEfficiencyProcessor(Processor):
         emu_el_leg_eff = None
         emu_mu_leg_eff = None
 
+        el_el_num = None
+        mu_mu_num = None
+
         # process each lepton group
         for group_key, triggers in lepton_grouped_triggers.items():
             if len(triggers) == 0:
@@ -541,13 +584,15 @@ class TriggerEfficiencyProcessor(Processor):
                 loosest_leg = self.hiarchy.select_leg(pt, legs, select_loosest=True)
 
                 # build efficiency array using selected legs
-                h_effs = ak.ones_like(pt)
+                h_effs = ak.zeros_like(pt, dtype=np.float64)
                 for leg in legs:
                     mask_leg = loosest_leg == leg
                     for trigger in triggers:
                         if trigger.leg1_name == leg:
                             lepton_effs = self._get_lepton_efficiencies(arrays, trigger, valid_mask, eff_type=eff_type)
                             h_effs = ak.where(mask_leg, lepton_effs[lep_type], h_effs)
+
+                h_effs = self._to_valid_eff(h_effs)
 
                 result = self.calculator.single_lepton_trigger(h_effs)
                 if group_key == "el":
@@ -566,13 +611,15 @@ class TriggerEfficiencyProcessor(Processor):
                 # select loosest leg for each event
                 loosest_leg = self.hiarchy.select_leg(pt, legs, select_loosest=True)
 
-                h_effs = ak.ones_like(pt)
+                h_effs = ak.zeros_like(pt, dtype=np.float64)
                 for leg in legs:
                     mask_leg = loosest_leg == leg
                     for trigger in triggers:
                         if trigger.leg1_name == leg:
                             lepton_effs = self._get_lepton_efficiencies(arrays, trigger, valid_mask, eff_type=eff_type)
                             h_effs = ak.where(mask_leg, lepton_effs[f"{lep_type}_leg1"], h_effs)
+
+                h_effs = self._to_valid_eff(h_effs)
 
                 result = self.calculator.symmetric_dilepton_trigger(h_effs)
                 if group_key == "el_el_sym":
@@ -586,42 +633,52 @@ class TriggerEfficiencyProcessor(Processor):
                 # asymmetric dilepton triggers - formula (7)
                 legs1 = [t.leg1_name for t in triggers]
                 legs2 = [t.leg2_name for t in triggers]
+                all_legs = legs1 + legs2  # combine both pools
 
                 pt = arrays[lep_type, self._select_pt_branch(lep_type)]
 
                 # apply valid mask for run range
                 pt = pt[valid_mask]
 
-                # select loosest leg for each type (leg1 and leg2 are different pT thresholds)
-                # we want the loosest leg1 and loosest leg2 that the lepton can fire
-                h1_tightest = self.hiarchy.select_leg(pt, legs1, select_loosest=False)
-                h2_loosest = self.hiarchy.select_leg(pt, legs2, select_loosest=True)
+                # select loosest and tightest across ALL legs for each lepton
+                h_loosest = self.hiarchy.select_leg(pt, all_legs, select_loosest=True)
+                h_tightest = self.hiarchy.select_leg(pt, all_legs, select_loosest=False)
 
-                h1_effs = ak.ones_like(pt)
-                for leg1 in legs1:
-                    mask_leg1 = h1_tightest == leg1
-                    for trigger in triggers:
-                        if trigger.leg1_name == leg1:
-                            lepton_effs = self._get_lepton_efficiencies(arrays, trigger, valid_mask, eff_type=eff_type)
-                            h1_effs = ak.where(mask_leg1, lepton_effs[f"{lep_type}_leg1"], h1_effs)
+                loosest_effs = ak.zeros_like(pt, dtype=np.float64)
+                tightest_effs = ak.zeros_like(pt, dtype=np.float64)
 
-                h2_effs = ak.ones_like(pt)
-                for leg2 in legs2:
-                    mask_leg2 = h2_loosest == leg2
-                    for trigger in triggers:
-                        if trigger.leg2_name == leg2:
-                            lepton_effs = self._get_lepton_efficiencies(arrays, trigger, valid_mask, eff_type=eff_type)
-                            h2_effs = ak.where(mask_leg2, lepton_effs[f"{lep_type}_leg2"], h2_effs)
+                for trigger in triggers:
+                    lepton_effs = self._get_lepton_efficiencies(arrays, trigger, valid_mask, eff_type=eff_type)
 
-                result = self.calculator.asymmetric_dilepton_trigger(h1_effs, h2_effs)
+                    # check if leg1 is selected as loosest or tightest
+                    mask_leg1_loosest = h_loosest == trigger.leg1_name
+                    mask_leg1_tightest = h_tightest == trigger.leg1_name
+                    loosest_effs = ak.where(mask_leg1_loosest, lepton_effs[f"{lep_type}_leg1"], loosest_effs)
+                    tightest_effs = ak.where(mask_leg1_tightest, lepton_effs[f"{lep_type}_leg1"], tightest_effs)
+
+                    # check if leg2 is selected as loosest or tightest
+                    mask_leg2_loosest = h_loosest == trigger.leg2_name
+                    mask_leg2_tightest = h_tightest == trigger.leg2_name
+                    loosest_effs = ak.where(mask_leg2_loosest, lepton_effs[f"{lep_type}_leg2"], loosest_effs)
+                    tightest_effs = ak.where(mask_leg2_tightest, lepton_effs[f"{lep_type}_leg2"], tightest_effs)
+
+                if not self.calculator.asym_to_sym_fallback:
+                    tightest_effs = self._to_valid_eff(tightest_effs)
+                    loosest_effs = self._to_valid_eff(loosest_effs)
+
+                num = ak.num(pt)
+                result = self.calculator.asymmetric_dilepton_trigger(tightest_effs, loosest_effs, num)
+
                 if group_key == "el_el_asym":
+                    el_el_num = num
                     P_el_el_asym = result
-                    el_asym_tight_eff = h1_effs
-                    el_asym_loose_eff = h2_effs
+                    el_asym_tight_eff = tightest_effs
+                    el_asym_loose_eff = loosest_effs
                 else:
+                    mu_mu_num = num
                     P_mu_mu_asym = result
-                    mu_asym_tight_eff = h1_effs
-                    mu_asym_loose_eff = h2_effs
+                    mu_asym_tight_eff = tightest_effs
+                    mu_asym_loose_eff = loosest_effs
 
             elif group_key == "el_mu_asym":
                 # mixed e-mu triggers - formula (5)
@@ -635,24 +692,27 @@ class TriggerEfficiencyProcessor(Processor):
                 pt_el = pt_el[valid_mask]
                 pt_mu = pt_mu[valid_mask]
 
-                h1_tightest = self.hiarchy.select_leg(pt_el, legs1, select_loosest=False)
+                h1_loosest = self.hiarchy.select_leg(pt_el, legs1, select_loosest=True)
                 h2_loosest = self.hiarchy.select_leg(pt_mu, legs2, select_loosest=True)
 
-                h1_el_effs = ak.ones_like(pt_el)
+                h1_el_effs = ak.zeros_like(pt_el, dtype=np.float64)
                 for leg1 in legs1:
-                    mask_leg1 = h1_tightest == leg1
+                    mask_leg1 = h1_loosest == leg1
                     for trigger in triggers:
                         if trigger.leg1_name == leg1:
                             lepton_effs = self._get_lepton_efficiencies(arrays, trigger, valid_mask, eff_type=eff_type)
                             h1_el_effs = ak.where(mask_leg1, lepton_effs["el_leg1"], h1_el_effs)
 
-                h2_mu_effs = ak.ones_like(pt_mu)
+                h2_mu_effs = ak.zeros_like(pt_mu, dtype=np.float64)
                 for leg2 in legs2:
                     mask_leg2 = h2_loosest == leg2
                     for trigger in triggers:
                         if trigger.leg2_name == leg2:
                             lepton_effs = self._get_lepton_efficiencies(arrays, trigger, valid_mask, eff_type=eff_type)
                             h2_mu_effs = ak.where(mask_leg2, lepton_effs["mu_leg2"], h2_mu_effs)
+
+                h1_el_effs = self._to_valid_eff(h1_el_effs)
+                h2_mu_effs = self._to_valid_eff(h2_mu_effs)
 
                 # store for e-mu correction term
                 emu_el_leg_eff = h1_el_effs
@@ -665,7 +725,7 @@ class TriggerEfficiencyProcessor(Processor):
         if P_el_el_sym is not None and P_el_el_asym is not None:
             # both sym and asym electron triggers - use correction formula
             P_el_el = self.calculator.sym_asym_dilepton_corrected(
-                eff_sym=el_sym_eff, eff_asym_tight=el_asym_tight_eff, eff_asym_loose=el_asym_loose_eff
+                eff_sym=el_sym_eff, eff_asym_tight=el_asym_tight_eff, eff_asym_loose=el_asym_loose_eff, num=el_el_num
             )
         elif P_el_el_sym is not None:
             P_el_el = P_el_el_sym
@@ -675,7 +735,7 @@ class TriggerEfficiencyProcessor(Processor):
         if P_mu_mu_sym is not None and P_mu_mu_asym is not None:
             # both sym and asym muon triggers - use correction formula
             P_mu_mu = self.calculator.sym_asym_dilepton_corrected(
-                eff_sym=mu_sym_eff, eff_asym_tight=mu_asym_tight_eff, eff_asym_loose=mu_asym_loose_eff
+                eff_sym=mu_sym_eff, eff_asym_tight=mu_asym_tight_eff, eff_asym_loose=mu_asym_loose_eff, num=mu_mu_num
             )
         elif P_mu_mu_sym is not None:
             P_mu_mu = P_mu_mu_sym
@@ -760,8 +820,6 @@ class TriggerEfficiencyProcessor(Processor):
     @vary("arrays")
     def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
         if self.is_data:
-            # no trigger efficiency calculation for data
-            arrays["other", "effSF_trigger"] = ak.ones_like(arrays["other", "runNumber"], dtype=np.float64)
             return {"arrays": arrays}
 
         # get trigger processor and configuration
@@ -781,6 +839,9 @@ class TriggerEfficiencyProcessor(Processor):
 
         eff_sf = self.calculator.compute_scale_factor(eff_data, eff_mc)
 
-        arrays["other", "effSF_trigger"] = eff_sf
+        if not self.allow_zero_sf:
+            eff_sf = ak.where(eff_sf == 0.0, 1.0, eff_sf)
+
+        arrays["total_weight"] = arrays["total_weight"] * eff_sf
 
         return {"arrays": arrays}

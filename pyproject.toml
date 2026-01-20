@@ -51,6 +51,9 @@ Repository = "https://gitlab.cern.ch/ijs-f9-ljubljana/f9columnar"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build]
+include = ["f9columnar/**/*.py", "f9columnar/py.typed"]
+
 [[tool.uv.index]]
 name = "torch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
@@ -150,3 +153,4 @@ show_error_codes = true
 show_error_context = true
 warn_unreachable = true
 ignore_missing_imports = true
+disable_error_code = ["import-untyped"]

@@ -1,6 +1,8 @@
 import pytest
 from f9columnar.processors import Processor, ProcessorsGraph
 
+from tests.conftest import test_data_dir
+
 
 class DummyProcessor(Processor):
     def __init__(self, name: str) -> None:
@@ -12,7 +14,7 @@ class DummyProcessor(Processor):
 
 
 def make_dummy_graph(identifier: str = "") -> ProcessorsGraph:
-    g = ProcessorsGraph(identifier=identifier)
+    g = ProcessorsGraph(identifier=identifier, prune_last_node=False)
 
     Input = DummyProcessor(name="Input")
     Output = DummyProcessor(name="Output")
@@ -42,14 +44,14 @@ def make_dummy_graph(identifier: str = "") -> ProcessorsGraph:
     )
 
     g.style_graph("#0000ff80")
-    g.draw("tests/data/dummy_graph.pdf")
+    g.draw(f"{test_data_dir}/dummy_graph.pdf")
 
     return g
 
 
 class TestDummyGraph:
     g = make_dummy_graph()
-    nodes = g.fit(value_input=0)
+    nodes = g.fit(value_input=0).processors
 
     def test_fit_return(self) -> None:
         assert type(self.nodes) is dict, "nodes should be a dictionary"
@@ -120,9 +122,9 @@ class TestGraphExtend:
         self.g3.style_graph("#ff000080", identifier="1")
         self.g3.style_graph("#00ff0080", identifier="2")
 
-        self.g3.draw("tests/data/dummy_graph_extended.pdf")
+        self.g3.draw(f"{test_data_dir}/dummy_graph_extended.pdf")
 
-        self.nodes3 = self.g3.fit(value_input=0)
+        self.nodes3 = self.g3.fit(value_input=0).processors
 
         assert len(self.nodes3) == 18, "nodes should have 18 elements"
         assert self.nodes3[extend_node]._results is None, "G1 results should be None"
@@ -172,9 +174,9 @@ class TestGraphInsert:
         self.g3.style_graph("#ff000080", identifier="1")
         self.g3.style_graph("#00ff0080", identifier="2")
 
-        self.g3.draw("tests/data/dummy_graph_inserted.pdf")
+        self.g3.draw(f"{test_data_dir}/dummy_graph_inserted.pdf")
 
-        self.nodes3 = self.g3.fit(value_input=0)
+        self.nodes3 = self.g3.fit(value_input=0).processors
 
     def test_last_node(self) -> None:
         self.test_insert(insert_node="C1")

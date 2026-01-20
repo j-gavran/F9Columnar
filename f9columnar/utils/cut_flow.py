@@ -1,0 +1,327 @@
+import logging
+import os
+from typing import Self
+
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_pdf import PdfPages
+
+from f9columnar.processors import Processor
+
+
+class TimeFlow:
+    def __init__(self, save_path: str | None = None) -> None:
+        if save_path is None:
+            save_path = os.environ.get("COLUMNAR_CUT_FLOW_SAVE_PATH", None)
+
+        if save_path is None:
+            raise ValueError("No save path provided for TimeFlow!")
+
+        self.save_path = save_path
+
+        os.makedirs(self.save_path, exist_ok=True)
+
+        self.mc_counts: dict[str, float] = {}
+        self.data_counts: dict[str, float] = {}
+
+        self._n_updates = 0
+
+    def update(self, fitted_processors: dict[str, Processor], is_data: bool) -> None:
+        acc_dct = self.data_counts if is_data else self.mc_counts
+
+        for proc_name, proc in fitted_processors.items():
+            if proc_name not in acc_dct:
+                acc_dct[proc_name] = 0.0
+
+            acc_dct[proc_name] += proc.delta_time
+
+        self._n_updates += 1
+
+    def reset(self, update_only: bool = False) -> Self:
+        self._n_updates = 0
+
+        if update_only:
+            return self
+
+        self.mc_counts = {}
+        self.data_counts = {}
+
+        return self
+
+    def _plot(self, is_data: bool, pdf: PdfPages) -> None:
+        acc_dct = self.data_counts if is_data else self.mc_counts
+        label = "Data" if is_data else "MC"
+
+        sorted_items = sorted(acc_dct.items(), key=lambda x: x[1], reverse=True)
+
+        proc_names = [name for name, _ in sorted_items]
+        times = [t / self._n_updates for _, t in sorted_items]
+
+        fig, ax = plt.subplots(figsize=(max(6, 0.6 * len(proc_names)), 6))
+        ax.bar(proc_names, times)
+
+        ax.set_ylabel("Average processing time [s]")
+        ax.set_xlabel("Processor")
+        ax.set_title(f"Time Flow ({label})", fontsize=11, pad=6)
+
+        ax.tick_params(axis="x", rotation=45)
+        for tick in ax.get_xticklabels():
+            tick.set_ha("right")  # type: ignore[attr-defined]
+
+        for i, t in enumerate(times):
+            ax.text(i, t, f"{t:.3f}", ha="center", va="bottom", fontsize=7)
+
+        total_time = sum(times)
+        ax.text(
+            0.98,
+            0.95,
+            f"Average time: {total_time:.2f} s",
+            transform=ax.transAxes,
+            ha="right",
+            va="top",
+            fontsize=9,
+            color="red",
+        )
+
+        fig.tight_layout()
+        pdf.savefig(fig)
+
+        ax.set_yscale("log")
+
+        fig.tight_layout()
+        pdf.savefig(fig)
+
+        plt.close(fig)
+
+    def plot(self, is_data: bool, dataset_name: str) -> Self:
+        label = "Data" if is_data else "MC"
+        logging.info(f"Plotting time flow for {dataset_name} {label}...")
+
+        save_path = os.path.join(self.save_path, f"time_flow_{dataset_name}_{label.lower()}.pdf")
+
+        with PdfPages(save_path) as pdf:
+            self._plot(is_data, pdf)
+
+        return self
+
+
+class CutFlow:
+    def __init__(self, save_path: str | None = None) -> None:
+        if save_path is None:
+            save_path = os.environ.get("COLUMNAR_CUT_FLOW_SAVE_PATH", None)
+
+        if save_path is None:
+            raise ValueError("No save path provided for TimeFlow!")
+
+        self.save_path = save_path
+
+        os.makedirs(self.save_path, exist_ok=True)
+
+        # keys: group -> variation -> processor -> (start_n, end_n)
+        self.mc_counts: dict[str, dict[str, dict[str, tuple[int, int]]]] = {}
+        self.data_counts: dict[str, dict[str, dict[str, tuple[int, int]]]] = {}
+
+    def update(self, fitted_processors: dict[str, Processor], is_data: bool) -> None:
+        acc_dct = self.data_counts if is_data else self.mc_counts
+
+        for proc_name, proc in fitted_processors.items():
+            if not proc.has_event_count:
+                continue
+
+            for group, var_dict in proc.delta_n.items():
+                if group not in acc_dct:
+                    acc_dct[group] = {}
+
+                for variation, (start_n, end_n) in var_dict.items():
+                    if variation not in acc_dct[group]:
+                        acc_dct[group][variation] = {}
+
+                    if proc_name not in acc_dct[group][variation]:
+                        acc_dct[group][variation][proc_name] = (0, 0)
+
+                    total_start, total_end = acc_dct[group][variation][proc_name]
+                    acc_dct[group][variation][proc_name] = (total_start + start_n, total_end + end_n)
+
+    def reset(self) -> Self:
+        self.mc_counts = {}
+        self.data_counts = {}
+        return self
+
+    def _plot_by_processor(self, is_data: bool, pdf: PdfPages) -> None:
+        acc_dct = self.data_counts if is_data else self.mc_counts
+        label = "Data" if is_data else "MC"
+
+        for group, group_dct in acc_dct.items():
+            all_processors: list[str] = []
+            for processors in group_dct.values():
+                for proc in processors.keys():
+                    if proc not in all_processors:
+                        all_processors.append(proc)
+
+            for proc in all_processors:
+                variation_names: list[str] = []
+                starts: list[int] = []
+                ends: list[int] = []
+                efficiencies: list[float] = []
+
+                group_dct = dict(sorted(group_dct.items()))
+
+                for variation, processors in group_dct.items():
+                    if proc not in processors:
+                        continue
+
+                    start_n, end_n = processors[proc]
+                    variation_names.append(variation)
+                    starts.append(start_n)
+                    ends.append(end_n)
+                    efficiencies.append(end_n / start_n if start_n > 0 else 0.0)
+
+                if not variation_names:
+                    continue
+
+                # find nominal variation
+                nominal_idx = None
+                for i, var_name in enumerate(variation_names):
+                    if var_name.lower() == "nominal" or "nominal" in var_name.lower():
+                        nominal_idx = i
+                        break
+
+                removed = [s - e for s, e in zip(starts, ends)]
+
+                fig, (ax1, ax2) = plt.subplots(
+                    nrows=2,
+                    ncols=1,
+                    figsize=(max(6, 0.6 * len(variation_names)), 9),
+                    height_ratios=[2, 1],
+                )
+
+                # top plot - cut flow by variation
+                ax1.bar(variation_names, ends, label="End events")
+                ax1.bar(variation_names, removed, bottom=ends, label="Cut events")
+
+                y_max = max(starts)
+                if y_max > 0:
+                    ax1.set_ylim(0, y_max * 1.15)
+
+                ax1.set_ylabel("Number of events")
+                ax1.set_title(f"Cut Flow - {group} / Processor: {proc} ({label})", fontsize=9, pad=6)
+                ax1.tick_params(axis="x", labelbottom=False)
+
+                for i, (s, eff) in enumerate(zip(starts, efficiencies)):
+                    ax1.text(i, s, f"{eff:.4f}", ha="center", va="bottom", fontsize=8)
+
+                ax1.legend()
+
+                # bottom plot - absolute change vs nominal
+                if nominal_idx is not None:
+                    nominal_end = ends[nominal_idx]
+                    absolute_changes = []
+                    for end in ends:
+                        abs_change = end - nominal_end
+                        absolute_changes.append(abs_change)
+
+                    colors = ["red" if ac < 0 else "green" if ac > 0 else "gray" for ac in absolute_changes]
+
+                    ax2.bar(variation_names, absolute_changes, color=colors, alpha=0.7)
+
+                    ax2.axhline(y=0, color="black", linestyle="-", linewidth=0.8)
+                    ax2.set_ylabel("Absolute change")
+                    ax2.set_xlabel("Variation")
+
+                    ax2.tick_params(axis="x", rotation=45)
+                    for tick in ax2.get_xticklabels():
+                        tick.set_ha("right")  # type: ignore[attr-defined]
+
+                    if absolute_changes:
+                        y_min = min(absolute_changes)
+                        y_max = max(absolute_changes)
+                        y_range = y_max - y_min
+                        if y_range > 0:
+                            ax2.set_ylim(y_min - 0.075 * y_range, y_max + 0.075 * y_range)
+                        else:
+                            ax2.set_ylim(-10, 10)
+
+                    for i, ac in enumerate(absolute_changes):
+                        va = "bottom" if ac >= 0 else "top"
+                        ax2.text(i, ac, f"{ac:+.0f}", ha="center", va=va, fontsize=6)
+                else:
+                    ax2.text(0.5, 0.5, "No nominal variation found", ha="center", va="center", transform=ax2.transAxes)
+
+                    ax2.set_xlabel("Variation")
+                    ax2.tick_params(axis="x", rotation=45)
+                    for tick in ax2.get_xticklabels():
+                        tick.set_ha("right")  # type: ignore[attr-defined]
+
+                fig.tight_layout()
+                pdf.savefig(fig)
+                plt.close(fig)
+
+    def _plot_by_variation(self, is_data: bool, pdf: PdfPages) -> None:
+        acc_dct = self.data_counts if is_data else self.mc_counts
+        label = "Data" if is_data else "MC"
+
+        for group, group_dct in acc_dct.items():
+            group_dct = dict(sorted(group_dct.items()))
+            for variation, delta_n_dct in group_dct.items():
+                proc_names: list[str] = []
+                starts: list[int] = []
+                ends: list[int] = []
+                efficiencies: list[float] = []
+
+                for proc_name, (start_n, end_n) in delta_n_dct.items():
+                    proc_names.append(proc_name)
+                    starts.append(start_n)
+                    ends.append(end_n)
+                    efficiencies.append(end_n / start_n if start_n > 0 else 0.0)
+
+                removed = [s - e for s, e in zip(starts, ends)]
+
+                fig, ax = plt.subplots(figsize=(max(6, 0.6 * len(proc_names)), 6))
+                ax.bar(proc_names, ends, label="End events")
+                ax.bar(proc_names, removed, bottom=ends, label="Cut events")
+
+                y_max = max(starts)
+                if y_max > 0:
+                    ax.set_ylim(0, y_max * 1.15)
+
+                ax.set_ylabel("Number of events")
+                ax.set_xlabel("Processor")
+                ax.set_title(f"Cut Flow - {group} / Variation: {variation} ({label})", fontsize=9, pad=6)
+
+                ax.tick_params(axis="x", rotation=45)
+                for tick in ax.get_xticklabels():
+                    tick.set_ha("right")  # type: ignore[attr-defined]
+
+                for i, (s, eff) in enumerate(zip(starts, efficiencies)):
+                    ax.text(i, s, f"{eff:.4f}", ha="center", va="bottom", fontsize=8)
+
+                ax.text(
+                    0,
+                    starts[0] * 1.05,
+                    f"Passed: {ends[-1]}/{starts[0]}",
+                    ha="left",
+                    va="bottom",
+                    fontsize=9,
+                    color="red",
+                )
+
+                ax.legend()
+                fig.tight_layout()
+
+                pdf.savefig(fig)
+                plt.close(fig)
+
+    def plot(self, is_data: bool, dataset_name: str) -> Self:
+        label = "Data" if is_data else "MC"
+
+        logging.info(f"Plotting cut flow for {dataset_name} {label}...")
+
+        variation_save_path = os.path.join(self.save_path, f"cut_flow_by_variation_{dataset_name}_{label.lower()}.pdf")
+        processor_save_path = os.path.join(self.save_path, f"cut_flow_by_processor_{dataset_name}_{label.lower()}.pdf")
+
+        with PdfPages(processor_save_path) as pdf:
+            self._plot_by_processor(is_data, pdf)
+
+        with PdfPages(variation_save_path) as pdf:
+            self._plot_by_variation(is_data, pdf)
+
+        return self

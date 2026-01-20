@@ -48,7 +48,16 @@ class AwkwardEventGenerator:
         self._total_particles: int
 
     def _generate_event_structure(self) -> None:
-        self._n_particles_per_event = np.random.randint(self.min_particles, self.max_particles + 1, self.n_events)
+        weights = np.exp(-0.5 * np.arange(self.max_particles - self.min_particles + 1))
+        probabilities = weights / np.sum(weights)
+
+        particle_counts = np.random.choice(
+            np.arange(self.min_particles, self.max_particles + 1),
+            size=self.n_events,
+            p=probabilities,
+        )
+
+        self._n_particles_per_event = particle_counts
         self._total_particles = int(np.sum(self._n_particles_per_event))
 
     def _uniform_dist(

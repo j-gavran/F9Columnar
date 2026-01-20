@@ -1,19 +1,19 @@
 from __future__ import annotations
 
 import copy
-import re
+import os
 from dataclasses import dataclass
 from functools import wraps
 from typing import Any, Callable
 
 import awkward as ak
+import numpy as np
 
+from f9columnar.analysis.utils import VALID_BRANCH_GROUPS, VALID_VARIATIONS, find_variation_in_branch
 from f9columnar.arrays import GroupArrays
-from f9columnar.processors import Processor
+from f9columnar.processors import Processor, count_events
 from f9columnar.utils.helpers import load_json
 from f9columnar.utils.variations_json import get_variations_json
-
-VALID_VARIATIONS = {"EG", "MUON", "TAUS", "JET", "MET", "FT_EFF", "EL_EFF", "theory"}
 
 
 @dataclass
@@ -94,8 +94,9 @@ class VariationMap:
                 sys_theory_lst.remove(theory_sys)
 
         self._build_nominal_map(sys_map, sys_theory_lst)
-
         self._build_variation_map(sys_map, sys_theory_lst)
+
+        self._group_variations()
 
     def _filter_systs(self, systs: list[str]) -> list[str]:
         filtered_systs = []
@@ -113,7 +114,7 @@ class VariationMap:
     def _build_nominal_map(self, sys_map: dict[str, dict[str, list[str]]], sys_theory_lst: list[str]) -> None:
         self.nominals: dict[str, Nominal] = {}
 
-        if "theory" not in self.filtered:
+        if "GEN" not in self.filtered:
             self.nominals["weight_mc"] = Nominal("weight_mc", systs=set(sys_theory_lst), is_theory=True)
         else:
             self.nominals["weight_mc"] = Nominal("weight_mc", systs=set(), is_theory=True)
@@ -129,7 +130,7 @@ class VariationMap:
 
         self.variations: dict[str, Variation] = {}
 
-        if "theory" not in self.filtered:
+        if "GEN" not in self.filtered:
             for theory_sys in sys_theory_lst:
                 self.variations[theory_sys] = Variation(theory_sys, effects={"weight_mc"}, is_theory=True)
 
@@ -157,12 +158,33 @@ class VariationMap:
 
         return inverted_map
 
-    def from_nominal(self, nominal: str) -> Nominal:
+    def _group_variations(self) -> None:
+        self.variation_groups: dict[str, set[str]] = {group: set() for group in VALID_BRANCH_GROUPS}
+
+        for nominal_branch, systs in self.nominals.items():
+            if nominal_branch == "weight_mc":
+                if "gen" not in self.variation_groups:
+                    self.variation_groups["gen"] = set()
+
+                for syst in systs.systs:
+                    self.variation_groups["gen"].add(syst)
+
+                continue
+
+            for group in VALID_BRANCH_GROUPS:
+                if nominal_branch.startswith(f"{group}_"):
+                    for syst in systs.systs:
+                        self.variation_groups[group].add(syst)
+
+    def from_nominal(self, nominal: str, variation: str | None = None, add_to_map: bool = False) -> Nominal | None:
         if nominal.endswith("_NOSYS"):
             nominal = nominal.split("_NOSYS")[0]
 
+        if variation is not None and add_to_map:
+            self._add_to_map(nominal, variation)
+
         if nominal not in self.nominals:
-            raise KeyError(f"Nominal branch {nominal} not found in variation map!")
+            return None
 
         return self.nominals[nominal]
 
@@ -171,6 +193,23 @@ class VariationMap:
             raise KeyError(f"Variation {variation} not found in VariationMap!")
 
         return self.variations[variation]
+
+    def _add_to_map(self, nominal: str, syst: str, is_theory: bool = False) -> None:
+        if syst == "nominal":
+            return None
+
+        if nominal not in self.nominals:
+            self.nominals[nominal] = Nominal(nominal, systs=set(), is_theory=is_theory)
+
+        if syst in self.nominals[nominal].systs:
+            return None
+
+        self.nominals[nominal].systs.add(syst)
+
+        if syst not in self.variations:
+            self.variations[syst] = Variation(syst, effects=set(), is_theory=is_theory)
+
+        self.variations[syst].effects.add(nominal)
 
     def __str__(self) -> str:
         return f"VariationMap(N_nominal={len(self.nominals)}, N_variation={len(self.variations)})"
@@ -183,6 +222,8 @@ class VariedArrays:
     def __init__(self) -> None:
         self.arrays: dict[str, dict[str, GroupArrays]] = {}
         self.variations_set: set[str] = set()
+
+        self.count_events: bool = True
 
     def add_arrays(self, variation: str, arrays: GroupArrays, variation_type: str = "nominal") -> None:
         if variation_type not in ["nominal", "1up", "1down"]:
@@ -216,21 +257,6 @@ class VariedArrays:
         return len(self.arrays[key_1][key_2][group])
 
 
-def _find_variation_in_branch(branch: str) -> str | None:
-    match = re.search(r"([A-Z0-9_]+)__", branch)
-
-    if match:
-        result = match.group(1)[1:]
-
-        variation_type = result.split("_")[0]
-        if variation_type not in VALID_VARIATIONS:
-            result = None
-    else:
-        result = None
-
-    return result
-
-
 def _build_varied_arrays(arrays: GroupArrays, nominal_only: bool = False) -> VariedArrays:
     """Helper function to build VariedArrays from GroupArrays.
 
@@ -250,7 +276,7 @@ def _build_varied_arrays(arrays: GroupArrays, nominal_only: bool = False) -> Var
 
     varied_arrays = VariedArrays()
 
-    varied_arrays.add_arrays("nominal", arrays.deepcopy(), variation_type="nominal")
+    varied_arrays.add_arrays("nominal", arrays.deepcopy(variation="nominal"), variation_type="nominal")
 
     if nominal_only:
         return varied_arrays
@@ -258,18 +284,55 @@ def _build_varied_arrays(arrays: GroupArrays, nominal_only: bool = False) -> Var
     all_variations: set[str] = set()
 
     for branch in arrays.fields:
-        variation = _find_variation_in_branch(branch)
+        variation = find_variation_in_branch(branch)
         if variation is not None:
             all_variations.add(variation)
 
-    for variation in all_variations:
+    for variation in sorted(all_variations):
         for variation_type in ["1up", "1down"]:
-            varied_arrays.add_arrays(variation, arrays.deepcopy(), variation_type=variation_type)
+            varied_arrays.add_arrays(variation, arrays.deepcopy(variation=variation), variation_type=variation_type)
 
     return varied_arrays
 
 
-def vary(return_key: str = "arrays") -> Callable:
+def _run_vary_func(
+    func: Callable,
+    obj: Processor,
+    group_arrays: GroupArrays,
+    varied_arrays: VariedArrays,
+    return_key: str,
+    variation_type: str,
+    variation: str = "nominal",
+) -> None:
+    # before processing, record event counts
+    if varied_arrays.count_events:
+        start_event_n = len(group_arrays)
+        start_groups_n = group_arrays.count_group_particles()
+
+    # apply the original function to each GroupArrays
+    result = func(obj, group_arrays)
+
+    # after processing, record event counts
+    if varied_arrays.count_events:
+        obj.set_event_count(start_event_n, len(result[return_key]), group="event")
+        end_groups_n = result[return_key].count_group_particles()
+
+        for group in group_arrays.groups:
+            if group not in start_groups_n or group not in end_groups_n:
+                continue
+
+            if group == "other":
+                continue
+
+            obj.set_event_count(start_groups_n[group], end_groups_n[group], group=group)
+
+    # store the result in the VariedArrays
+    varied_arrays.add_arrays(variation, result[return_key], variation_type=variation_type)
+
+
+def vary(
+    return_key: str = "arrays", extra_filter: tuple[str, ...] | None = None, disable_count_events: bool = False
+) -> Callable:
     """Decorator that unwraps VariedArrays, applies the function to each variation, and repackages the results.
 
     This decorator enables systematic variation processing by automatically handling the iteration over
@@ -280,7 +343,13 @@ def vary(return_key: str = "arrays") -> Callable:
     Parameters
     ----------
     return_key : str, optional
-        The dictionary key for the return value in the decorated function's output dictionary. Default is "arrays".
+        The dictionary key for the return value in the decorated function's output
+        dictionary, by default "arrays".
+    extra_filter : tuple[str, ...] | None, optional
+        Additional substrings to filter variations. Only branches NOT containing any of these
+        variation substrings will get a current variation assigned, by default None.
+    disable_count_events : bool, optional
+        If True, disables counting events (cut flow) during variation processing, by default False.
 
     Returns
     -------
@@ -324,16 +393,27 @@ def vary(return_key: str = "arrays") -> Callable:
     def decorator(func: Callable) -> Callable:
         @wraps(func)
         def wrapper(obj: Processor, arrays: VariedArrays | GroupArrays) -> dict[str, VariedArrays]:
-            variation_map = obj.variation_map
+            variation_map: VariationMap | None = obj.variation_map
+
+            if obj.name == "PCFTbJetVeto":
+                pass
 
             if variation_map is None or obj.disable_variations:
-                return func(obj, arrays)
+                return count_events(func, disable=disable_count_events)(obj, arrays)
             elif isinstance(arrays, GroupArrays):
                 varied_arrays = _build_varied_arrays(arrays, nominal_only=obj.nominal_only)
+                is_setup = True
             elif isinstance(arrays, VariedArrays):
                 varied_arrays = arrays
+                is_setup = False
             else:
                 raise TypeError("Wrong type passed to vary decorator!")
+
+            if is_setup:
+                if os.environ.get("COLUMNAR_DISABLE_CUT_FLOW", "0") == "1":
+                    varied_arrays.count_events = False
+                else:
+                    varied_arrays.count_events = not disable_count_events
 
             # loop over all variations
             for variation_type, varied_group_arrays in varied_arrays.arrays.items():
@@ -341,24 +421,41 @@ def vary(return_key: str = "arrays") -> Callable:
                     if variation_type == "nominal":
                         obj.current_variation = "nominal"
 
-                        result = func(obj, group_arrays)
-                        varied_arrays.add_arrays(variation, result[return_key], variation_type="nominal")
+                        _run_vary_func(func, obj, group_arrays, varied_arrays, return_key, variation_type, variation)
+                        continue
 
+                    if extra_filter is not None and any(f in variation for f in extra_filter):
                         continue
 
                     current_variation = f"{variation}__{variation_type}"
+
                     obj.current_variation = current_variation
 
                     for branch in obj.varied_branches:
-                        branch_variations = variation_map.from_nominal(branch).systs
+                        if branch in obj.branches_by_processor:  # new branch added by processor
+                            new_branch_group = branch.split("_")[0]
 
-                        if variation in branch_variations:
+                            if variation not in variation_map.variation_groups[new_branch_group]:
+                                add_to_map = False
+                            else:
+                                # should be added to map because it was newly created
+                                add_to_map = True
+                        else:
+                            add_to_map = False
+
+                        branch_nominals = variation_map.from_nominal(branch, variation=variation, add_to_map=add_to_map)
+
+                        if branch_nominals is None:
+                            continue
+
+                        if variation in branch_nominals.systs:
                             obj.vary_branch(branch, current_variation)
 
-                    # apply the original function to each GroupArrays
-                    result = func(obj, group_arrays)
+                    _run_vary_func(func, obj, group_arrays, varied_arrays, return_key, variation_type, variation)
 
-                    varied_arrays.add_arrays(variation, result[return_key], variation_type=variation_type)
+                    # reset branches to nominal after processing
+                    for branch in obj.varied_branches:
+                        obj.reset_branch_variation(branch)
 
             return {return_key: varied_arrays}
 
@@ -421,5 +518,41 @@ class VariationsProcessor(Processor):
             current_file_path = self.reports["file_path"]  # type: ignore[index]
             json_map = get_variations_json(current_file_path, key=self.key)
             self._variation_map = VariationMap(filter_out=self.filter_out, loaded_json_map=json_map)
+
+        return {"arrays": arrays}
+
+
+class StartVariations(Processor):
+    def __init__(self, add_event_weights: bool = False, ones_like_key: str = "runNumber", prefix: str = "") -> None:
+        """First processor in the variations chain to initialize event weights if needed.
+
+        Parameters
+        ----------
+        add_event_weights : bool, optional
+            If True, adds an event weight array of ones to the 'other' group in the arrays, by default False.
+        ones_like_key : str, optional
+            The key in the arrays to use as a template for the shape of the event weights array, by default "runNumber".
+        prefix : str, optional
+            Prefix for the processor name, by default "".
+
+        Note
+        ----
+        This processor is typically used at the start of a processing chain to ensure that
+        an event weight array is available for further processing, especially when systematic
+        variations are being applied. After this processor runs, subsequent processors should
+        all have the vary decorator applied to handle variations correctly. If not using
+        the vary decorator in later processors, the return will be VarriedArrays instead of
+        GroupArrays.
+
+        """
+        super().__init__(name=f"{prefix}startVariations")
+        self.add_event_weights = add_event_weights
+        self.ones_like_key = ones_like_key
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        if self.add_event_weights:
+            weights = ak.ones_like(arrays[self.ones_like_key], dtype=np.float64)
+            arrays["other", "total_weight"] = weights
 
         return {"arrays": arrays}

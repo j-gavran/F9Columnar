@@ -2,178 +2,16 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, TypeVar
+from typing import TypeVar
 
-import matplotlib.pyplot as plt
-import mplhep as hep
-import numpy as np
 from torch.utils.data import DataLoader
 
 from f9columnar.dataset_builder import PhysicsDataset
-from f9columnar.processors import PostprocessorsGraph, Processor
-from f9columnar.utils.helpers import dump_json, get_ms_datetime, set_default_font_family
+from f9columnar.processors import PostprocessorsGraph, Processor, ProcessorsGraph
+from f9columnar.utils.cut_flow import CutFlow, TimeFlow
 from f9columnar.utils.loggers import Progress, get_progress, timeit
 
 PhysicsDatasetType = TypeVar("PhysicsDatasetType", bound=PhysicsDataset, covariant=True)
-
-
-class CutFlow:
-    def __init__(self) -> None:
-        """Logging class for cut flow of processors."""
-        self.cut_flow: dict[str, dict[str, list[tuple[int, int] | float]]] = {"mc": {}, "data": {}}
-
-        self.save_dir = f"logs/cut_flow/{get_ms_datetime()}"
-        os.makedirs(self.save_dir, exist_ok=True)
-
-    @staticmethod
-    def _get_n_cuts(cut_processors: dict[str, Processor]) -> dict[str, tuple[int, int]]:
-        processors_cut_dct = {}
-
-        for processor_name, processor in cut_processors.items():
-            if not processor.has_event_count:
-                continue
-
-            processors_cut_dct[processor_name] = (processor.start_n, processor.end_n)
-
-        return processors_cut_dct
-
-    def _add_to_cut_flow(self, dct_key: str, n_dct: dict[str, Any]) -> CutFlow:
-        for processor_name in n_dct.keys():
-            if processor_name not in self.cut_flow[dct_key]:
-                self.cut_flow[dct_key][processor_name] = []
-
-        for processor_name, cut_values_lst in n_dct.items():
-            self.cut_flow[dct_key][processor_name].append(cut_values_lst)
-
-        return self
-
-    def add(self, cut_processors: dict[str, Processor], is_data: bool = False) -> CutFlow:
-        n_dct = self._get_n_cuts(cut_processors)
-
-        if is_data:
-            self._add_to_cut_flow("data", n_dct)
-        else:
-            self._add_to_cut_flow("mc", n_dct)
-
-        return self
-
-    def plot(self, is_data: bool = False, n_start: bool = False) -> None:
-        set_default_font_family()
-
-        if is_data:
-            flow_dct, postfix = self.cut_flow["data"], "data"
-        else:
-            flow_dct, postfix = self.cut_flow["mc"], "mc"
-
-        dump_json(flow_dct, f"{self.save_dir}/cut_flow_{postfix}.json")
-
-        if len(flow_dct) == 0:
-            logging.warning("No processors in cut flow!")
-            return None
-
-        x_values, y_values = np.arange(len(flow_dct)), []
-        for name, n_lst in flow_dct.items():
-            cut_values = np.array(n_lst)
-
-            if n_start:
-                y_values.append(np.sum(cut_values[:, 0]))
-            else:
-                y_values.append(np.sum(cut_values[:, 1]))
-
-        processor_names = list(flow_dct.keys())
-
-        fig, ax = plt.subplots(figsize=(2.0 + len(processor_names) * 0.5, 8.0))
-        hep.atlas.label(loc=0, llabel="Work in Progress", rlabel="", ax=ax, fontname="Latin Modern sans")
-
-        ax.bar(x_values, y_values)
-        ax.set_xticks(x_values)
-        ax.set_xticklabels(processor_names, rotation=90)
-        ax.set_ylabel(f"Cut flow for {name}")
-        ax.set_yscale("log")
-
-        fig.tight_layout()
-
-        i = 0
-        while os.path.exists(f"{self.save_dir}/{name}_{i}.pdf"):
-            i += 1
-
-        fig.savefig(f"{self.save_dir}/{name}_{i}.pdf")
-        plt.close(fig)
-
-
-class TimeFlow(CutFlow):
-    def __init__(self) -> None:
-        super().__init__()
-        """Logging class for time execution (flow) of processors."""
-
-        self.save_dir = f"logs/time_flow/{get_ms_datetime()}"
-        os.makedirs(self.save_dir, exist_ok=True)
-
-    @staticmethod
-    def _get_n_time(cut_processors: dict[str, Processor]) -> dict[str, float]:
-        processors_cut_dct = {}
-
-        for processor_name, processor in cut_processors.items():
-            delta_time = processor.delta_time
-            processors_cut_dct[processor_name] = delta_time
-
-        return processors_cut_dct
-
-    def add(self, cut_processors: dict[str, Processor], is_data: bool = False) -> CutFlow:
-        n_dct = self._get_n_time(cut_processors)
-
-        if is_data:
-            self._add_to_cut_flow("data", n_dct)
-        else:
-            self._add_to_cut_flow("mc", n_dct)
-
-        return self
-
-    def plot(self, is_data: bool = False, n_start=None) -> None:
-        if n_start is not None:
-            raise ValueError("n_start is not used in TimeFlow plot!")
-
-        set_default_font_family()
-
-        if is_data:
-            flow_dct, postfix = self.cut_flow["data"], "data"
-        else:
-            flow_dct, postfix = self.cut_flow["mc"], "mc"
-
-        dump_json(flow_dct, f"{self.save_dir}/time_flow_{postfix}.json")
-
-        if len(flow_dct) == 0:
-            logging.warning("No processors in cut flow!")
-            return None
-
-        x_values, y_values = np.arange(len(flow_dct)), []
-        for name, n_lst in flow_dct.items():
-            time_values = np.array(n_lst)
-            y_values.append(np.sum(time_values))
-
-        processor_names = list(flow_dct.keys())
-
-        fig, ax = plt.subplots(figsize=(2.0 + len(processor_names) * 0.5, 8.0))
-        hep.atlas.label(loc=0, llabel="Work in Progress", rlabel="", ax=ax, fontname="Latin Modern sans")
-
-        sort_idx = np.argsort(y_values)[::-1]
-        y_values_np = np.array(y_values)[sort_idx]
-        processor_names_np = np.array(processor_names)[sort_idx]
-
-        ax.bar(x_values, 1000 * y_values_np)
-        ax.set_xticks(x_values)
-        ax.set_xticklabels(processor_names_np, rotation=90)
-        ax.set_ylabel(rf"Time flow for {name} [ms $\times$ num. workers]")
-        ax.set_yscale("log")
-
-        fig.tight_layout()
-
-        i = 0
-        while os.path.exists(f"{self.save_dir}/{name}_{i}.pdf"):
-            i += 1
-
-        fig.savefig(f"{self.save_dir}/{name}_{i}.pdf")
-        plt.close(fig)
 
 
 class ColumnarEventLoop:
@@ -213,62 +51,24 @@ class ColumnarEventLoop:
         self.fit_postprocessors = fit_postprocessors
         self.save_path = save_path
 
-        if cut_flow:
+        if cut_flow and not os.environ.get("COLUMNAR_DISABLE_CUT_FLOW", "0") == "1":
             logging.info("[yellow]Cut flow enabled![/yellow]")
             self.use_cut_flow = True
-            self.cut_flow, self.time_flow = CutFlow(), TimeFlow()
+            self.cut_flow, self.time_flow = CutFlow(save_path), TimeFlow(save_path)
         else:
             self.use_cut_flow = False
 
         self.disable_rich = disable_rich
 
-    @property
-    def postprocessors(self) -> dict[str, Processor] | None:
-        if self.postprocessors_graph is not None:
-            return self.postprocessors_graph.processors
-        else:
-            return None
-
-    def _fit_postprocessors(self, fitted_processors: dict[str, Processor], is_data: bool) -> ColumnarEventLoop | None:
+    def _fit_postprocessors(self, fitted_processors: dict[str, Processor], is_data: bool) -> None:
         if self.postprocessors_graph is None:
             return None
 
         self.postprocessors_graph.fit(fitted_processors, is_data=is_data)
 
-        return self
-
-    def _iterate_processors(
-        self, dataloader: DataLoader, num_entries: int, is_data: bool, dataset_name: str, progress: Progress
-    ) -> int:
-        if not self.disable_rich:
-            dl_bar = progress.add_task(f"Iterating dataloader for {dataset_name}", total=num_entries)
-
-        total = 0
-
-        for fitted_processors in dataloader:
-            if self.fit_postprocessors:
-                self._fit_postprocessors(fitted_processors, is_data)
-
-            if "input" in fitted_processors:
-                n_events = fitted_processors["input"].n_events
-
-                if not self.disable_rich:
-                    progress.update(dl_bar, advance=n_events)
-
-                total += n_events
-
-            if self.use_cut_flow:
-                self.cut_flow.add(fitted_processors, is_data)
-                self.time_flow.add(fitted_processors, is_data)
-
-            if self.fit_postprocessors:
-                for k in fitted_processors.keys():
-                    fitted_processors[k] = None
-
-        if not self.disable_rich:
-            progress.remove_task(dl_bar)
-
-        logging.info("Running finalize for fitted processors...")
+    def _run_on_completed(
+        self, fitted_processors: dict[str, Processor], is_data: bool, dataset_name: str, worker_id: int
+    ) -> None:
         for proc in fitted_processors.values():
             proc.finalize()
 
@@ -276,13 +76,53 @@ class ColumnarEventLoop:
             os.makedirs(self.save_path, exist_ok=True)
 
             if is_data:
-                save_name = f"{dataset_name}_data"
+                save_name = f"{dataset_name}_data_{worker_id}"
             else:
-                save_name = f"{dataset_name}_mc"
+                save_name = f"{dataset_name}_mc_{worker_id}"
 
-            logging.info("Running save for fitted processors...")
             for proc in fitted_processors.values():
                 proc.save(save_path=self.save_path, save_name=save_name)
+
+    def _iterate_processors(
+        self,
+        dataloader: DataLoader,
+        num_entries: int,
+        is_data: bool,
+        dataset_name: str,
+        progress: Progress | None = None,
+    ) -> int:
+        if progress is not None:
+            dl_bar = progress.add_task(f"Iterating dataloader for {dataset_name}", total=num_entries)
+
+        total = 0
+        fitted_graphs: dict[int, ProcessorsGraph] = {}
+
+        for fitted_graph in dataloader:
+            fitted_processors = fitted_graph.processors
+
+            fitted_graphs[fitted_graph.worker_id] = fitted_graph
+
+            if self.fit_postprocessors:
+                self._fit_postprocessors(fitted_processors, is_data)
+
+            if "input" in fitted_processors:
+                n_events = fitted_processors["input"].n_events
+
+                if progress is not None:
+                    progress.update(dl_bar, advance=n_events)
+
+                total += n_events
+
+        for worker_id, completed_graph in fitted_graphs.items():
+            completed_processors = completed_graph.processors
+            self._run_on_completed(completed_processors, is_data, dataset_name, worker_id)
+
+            if self.use_cut_flow:
+                self.cut_flow.update(completed_processors, is_data)
+                self.time_flow.update(completed_processors, is_data)
+
+        if progress is not None:
+            progress.remove_task(dl_bar)
 
         return total
 
@@ -291,6 +131,8 @@ class ColumnarEventLoop:
             progress = get_progress()
             progress.start()
             ds_bar = progress.add_task("Iterating datasets", total=len(datasets))
+        else:
+            progress = None
 
         iter_total = 0
 
@@ -298,17 +140,17 @@ class ColumnarEventLoop:
             total = self._iterate_processors(dataset.dataloader, dataset.num_entries, is_data, dataset.name, progress)
             iter_total += total
 
-            if not self.disable_rich:
+            if progress is not None:
                 progress.update(ds_bar, advance=1)
 
-        if not self.disable_rich:
+            if self.use_cut_flow:
+                self.cut_flow.plot(is_data, dataset.name).reset()
+                self.time_flow.plot(is_data, dataset.name).reset(update_only=True)
+
+        if progress is not None:
             progress.stop()
 
         logging.info(f"Total number of events processed: {iter_total}")
-
-        if self.use_cut_flow:
-            self.cut_flow.plot(is_data)
-            self.time_flow.plot(is_data)
 
         return self
 
@@ -352,7 +194,8 @@ class ColumnarEventLoop:
                 raise ValueError("No postprocessors found!")
 
             for postprocessor in self.postprocessors_graph.processors.values():
-                postprocessor.save()
+                if self.save_path is not None:
+                    postprocessor.save(save_path=self.save_path, save_name="postprocessor_result")
 
             return self
         else:

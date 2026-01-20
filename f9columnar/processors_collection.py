@@ -3,8 +3,8 @@ from __future__ import annotations
 from functools import wraps
 from typing import Any, Callable, Type
 
+from f9columnar.analysis.utils import VALID_VARIATIONS
 from f9columnar.processors import Processor
-from f9columnar.variations import VALID_VARIATIONS
 
 
 def decorate_branches(*branch_mappings: tuple[str, str] | str, varied: bool | str = "auto") -> Callable:
@@ -119,7 +119,10 @@ class BranchFilter:
             self.branches_set.add(branch)
 
             prefix = branch.replace("_NOSYS", "_")
-            self.varied_branches.append((prefix, len(prefix)))
+            prefix_with_len = (prefix, len(prefix))
+
+            if prefix_with_len not in self.varied_branches:
+                self.varied_branches.append(prefix_with_len)
         else:
             self.branches_set.add(branch)
 
@@ -129,19 +132,39 @@ class BranchFilter:
         if branch in self.branches_set:
             return True
 
-        if self.nominal_only:
+        if self.nominal_only or "__" not in branch:
             return False
 
         branch_len = len(branch)
 
         for prefix, prefix_len in self.varied_branches:
-            if branch_len > prefix_len and branch[prefix_len].isupper() and branch.startswith(prefix):
-                if self.filter_out_set is not None:
-                    suffix = branch[prefix_len:]
-                    if any(v in suffix for v in self.filter_out_set):
-                        return False
+            if not branch.startswith(prefix):
+                continue
 
+            if branch_len <= prefix_len:
+                continue
+
+            suffix = branch[prefix_len:]
+
+            variation_type = None
+            for v in VALID_VARIATIONS:
+                if v in suffix:
+                    variation_type = v
+                    break
+
+            if variation_type is None:
+                return False
+
+            if not suffix.startswith(variation_type):
+                return False
+
+            if self.filter_out_set is None:
                 return True
+
+            if any(v in suffix for v in self.filter_out_set):
+                return False
+
+            return True
 
         return False
 

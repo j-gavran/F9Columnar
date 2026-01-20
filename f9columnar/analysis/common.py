@@ -24,6 +24,7 @@ SELECTED_BRANCHES = [
 class RunNumberProcessor(Processor):
     def __init__(self) -> None:
         super().__init__(name="runNumber", disable_variations=True)
+        self.attach_branch(("tau_pt_NOSYS", "tau_pt"), is_varied=True)
 
     def _run_groups(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
         if self.is_data:

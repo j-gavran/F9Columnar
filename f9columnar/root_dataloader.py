@@ -13,10 +13,13 @@ import numpy as np
 import pandas as pd
 import torch
 import uproot
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
 from torch import multiprocessing
 from torch.utils.data import DataLoader, IterableDataset
 
-from f9columnar.processors import Processor, ProcessorsGraph
+from f9columnar.processors import ProcessorsGraph
 from f9columnar.utils.helpers import get_file_size
 
 
@@ -114,7 +117,7 @@ class UprootIteratorsDfMaker:
         self.step_size = step_size
 
         if prepare_num_workers is None:
-            self.prepare_num_workers = num_workers
+            self.prepare_num_workers = min(len(files), num_workers)
         else:
             self.prepare_num_workers = prepare_num_workers
 
@@ -122,14 +125,20 @@ class UprootIteratorsDfMaker:
         self.all_num_entries_dct: dict[str, int] = {}
 
     def _log_info(self, total_files_size: float, total_num_entries: int) -> None:
-        info_str = "\n" + 15 * "=" + " info " + 15 * "="
-        info_str += f"\nName: {self.name}\n"
-        info_str += f"Number of ROOT files: {len(self.files)}\n"
-        info_str += f"Total size: {total_files_size:.3f} GB\n"
-        info_str += f"Total number of entries: {total_num_entries}\n"
-        info_str += 36 * "="
+        console = Console()
 
-        logging.info(info_str)
+        table = Table(show_header=False, box=None, padding=(0, 1))
+        table.add_column(style="cyan bold", no_wrap=True)
+        table.add_column(style="green", no_wrap=True)
+
+        table.add_row("Name:", self.name)
+        table.add_row("Number of ROOT files:", str(len(self.files)))
+        table.add_row("Total size:", f"{total_files_size:.3f} GB")
+        table.add_row("Total number of entries:", f"{total_num_entries:,}")
+
+        panel = Panel.fit(table, title="[bold blue]Dataset Summary[/bold blue]", border_style="blue", padding=(1, 2))
+
+        console.print(panel)
 
     @staticmethod
     def _run_get_root_files(files_lst: list[str], key: str | list[str]) -> RootFiles:
@@ -262,6 +271,7 @@ class RootLoaderIterator:
         processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
         filter_name: Callable[[str], bool] | None = None,
         root_files_desc_dct: dict[str, dict[str, Any]] | None = None,
+        cache_factor: float = 1.0,
     ) -> None:
         self.name = name
         self.iterators_df = iterators_df
@@ -269,13 +279,19 @@ class RootLoaderIterator:
         self.filter_name = filter_name
         self.root_files_desc_dct = root_files_desc_dct
 
+        self.cache_factor = cache_factor
+
         self.iterator: Iterator
         self.tree: uproot.TTree
 
         self.current_df_idx, self.current_iterator_idx = 0, 0
 
     def _make_uproot_iterator(self, df: pd.Series) -> tuple[Iterator, uproot.TTree]:
-        tree = uproot.open(df["file"])
+        tree = uproot.open(
+            df["file"],
+            object_cache=int(100 * self.cache_factor),
+            array_cache=f"{int(100 * self.cache_factor)} MB",
+        )
 
         iterator = tree.iterate(
             library="ak",
@@ -293,7 +309,7 @@ class RootLoaderIterator:
         self.iterator, self.tree = self._make_uproot_iterator(df)
         self.current_df_idx += 1
 
-    def _run_processors(self, arrays: ak.Array, reports: dict) -> tuple[ak.Array, dict] | dict[str, Processor]:
+    def _run_processors(self, arrays: ak.Array, reports: dict) -> tuple[ak.Array, dict] | ProcessorsGraph:
         if self.processors is None:
             return arrays, reports
         elif type(self.processors) is list:
@@ -301,6 +317,7 @@ class RootLoaderIterator:
                 arrays, reports = proc(arrays, reports)
             return arrays, reports
         elif type(self.processors) is ProcessorsGraph:
+            self.processors.set_worker_id(reports["worker_id"])
             return self.processors.fit(arrays, reports)
         else:
             raise ValueError(f"Processors {self.processors} is not a valid type.")
@@ -327,7 +344,7 @@ class RootLoaderIterator:
     def __iter__(self) -> RootLoaderIterator:
         return self
 
-    def __next__(self) -> tuple[ak.Array, dict] | dict[str, Processor]:
+    def __next__(self) -> tuple[ak.Array, dict] | ProcessorsGraph:
         try:
             if self.current_df_idx == self.current_iterator_idx:
                 self._iterate_df()
@@ -404,18 +421,14 @@ def get_root_dataloader(
         num_workers = multiprocessing.cpu_count()
 
     if partition_size is not None:
-        original_num_workers, prepare_num_workers = num_workers, num_workers
+        original_num_workers = num_workers
         num_workers = 1
-    else:
-        prepare_num_workers = None
 
     if dataloader_kwargs is None:
         dataloader_kwargs = {}
 
     if cached_worker_iterators_df is None:
-        df_maker = UprootIteratorsDfMaker(
-            name, files, key, step_size, num_workers, prepare_num_workers=prepare_num_workers
-        )
+        df_maker = UprootIteratorsDfMaker(name, files, key, step_size, num_workers, prepare_num_workers=None)
         worker_iterators_df = df_maker.make()
     else:
         df_maker = None
