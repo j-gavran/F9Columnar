@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-import logging
 import os
 import time
 from abc import ABC, abstractmethod
@@ -103,6 +102,10 @@ class ProcessorsGraph:
 
         self._worker_id: int = -1
 
+        self._pruning_cache: dict[int, set[str]] = {}
+        self._last_nodes_cache: list[str] = []
+        self._has_pruning_cache = False
+
     def __getitem__(self, name: str) -> Processor:
         return self.processors[name]
 
@@ -188,8 +191,6 @@ class ProcessorsGraph:
             raise ValueError("Graph is not a DAG!")
 
         self.topo_sorted = list(nx.topological_sort(self.graph))
-
-        logging.debug(f"Topological sort: {self.topo_sorted}")
 
         self._node_predecessors = {name: list(self.graph.predecessors(name)) for name in self.topo_sorted}
         self._node_successors = {name: list(self.graph.successors(name)) for name in self.topo_sorted}
@@ -362,7 +363,40 @@ class ProcessorsGraph:
                     return True
         return False
 
+    def _build_pruning_cache(self) -> None:
+        previous_nodes: set[str] = set()
+        already_pruned: set[str] = set()
+
+        for i, node in enumerate(self.topo_sorted):
+            previous_nodes.add(node)
+
+            nodes_to_prune: set[str] = set()
+
+            for prune_node, prune_node_dependencies in self._dependencies.items():
+                if len(prune_node_dependencies) == 0:
+                    continue
+
+                if prune_node_dependencies.issubset(previous_nodes):
+                    nodes_to_prune.add(prune_node)
+
+            self._pruning_cache[i] = nodes_to_prune - already_pruned
+            already_pruned.update(nodes_to_prune)
+
+        if self.prune_last_node:
+            last_node = self.last_node
+            if isinstance(last_node, str):
+                self._last_nodes_cache = [last_node]
+            elif isinstance(last_node, list):
+                self._last_nodes_cache = last_node
+            else:
+                raise TypeError(f"Unsupported type {type(last_node)} for last_node.")
+
+        self._has_pruning_cache = True
+
     def fit(self, *args: Any, **kwargs: Any) -> Self:
+        if self.prune_results and not self._has_pruning_cache:
+            self._build_pruning_cache()
+
         previous_nodes: set[str] = set()
 
         for i, node in enumerate(self.topo_sorted):
@@ -370,8 +404,6 @@ class ProcessorsGraph:
 
             processor.previous_processors = {name: self.processors[name] for name in previous_nodes}
             previous_nodes.add(processor.name)
-
-            logging.debug(f"Running node {node} at step {i}.")
 
             if self.global_attributes is not None:
                 global_keys = set(self.global_attributes.keys())
@@ -399,27 +431,16 @@ class ProcessorsGraph:
                     processor._run(copy_inputs=copy_inputs, **input_kwargs)
 
                 if self.prune_results:
-                    for prune_node, prune_node_dependencies in self._dependencies.items():
-                        if len(prune_node_dependencies) == 0 or self.processors[prune_node]._results is None:
-                            continue
-                        if prune_node_dependencies.issubset(previous_nodes):
+                    for prune_node in self._pruning_cache[i]:
+                        if self.processors[prune_node]._results is not None:
                             self.processors[prune_node]._results = None
-                            logging.debug(f"Pruning node {prune_node} from node {node} at step {i}.")
 
             for key in global_processor_keys:
                 setattr(processor, key, None)
 
         if self.prune_results and self.prune_last_node:
-            if type(self.last_node) is str:
-                _last_node = [self.last_node]
-            elif type(self.last_node) is list:
-                _last_node = self.last_node
-            else:
-                raise TypeError(f"Unsupported type {type(self.last_node)} for last_node.")
-
-            for node in _last_node:
+            for node in self._last_nodes_cache:
                 self.processors[node]._results = None
-                logging.debug(f"Pruning last node {node} at end of fit.")
 
         return self
 
@@ -444,8 +465,6 @@ class ProcessorsGraph:
             display(SVG(file_path))
         else:
             A.draw(file_path)
-
-        logging.info(f"Saved graph to {file_path}")
 
         return A.to_string()
 
@@ -655,7 +674,7 @@ class BranchCollection:
 
 
 class Processor(ABC):
-    def __init__(self, name: str, disable_variations: bool = False) -> None:
+    def __init__(self, name: str, disable_variations: bool = False, input_files: list[str] | None = None) -> None:
         """Abstract base class for processing nodes in a ProcessorsGraph pipeline.
 
         Processor defines the interface and common functionality for all data processing
@@ -675,6 +694,9 @@ class Processor(ABC):
             If True, this processor will not participate in systematic variation
             propagation, by default False. Useful for processors that should only run
             on nominal data or whose operations are variation-agnostic (e.g., metadata extraction).
+        input_files : list[str] or None
+            Optional list of input file paths that this processor requires. Can be used to specify
+            resources needed during processing, by default None.
 
         Attributes
         ----------
@@ -788,6 +810,7 @@ class Processor(ABC):
         """
         self.name = name
         self.disable_variations = disable_variations
+        self.input_files = input_files if input_files is not None else []
 
         self.worker_id: int | None = None
         self.previous_processors: dict[str, Processor] = {}
@@ -799,6 +822,15 @@ class Processor(ABC):
 
         self.branch_collection = BranchCollection()
         self.current_variation: str | None = None
+
+        self._skip_auto_count = False
+
+    def __init_subclass__(cls, *args: Any, **kwargs: Any) -> None:
+        super().__init_subclass__(*args, **kwargs)
+
+        if hasattr(cls, "run") and not getattr(cls, "_skip_auto_count", False):
+            if not hasattr(cls.run, "_applied_vary_decorator"):
+                setattr(cls, "run", count_events(cls.run))
 
     def _run(self, *args: Any, copy_inputs: bool = True, **kwargs: Any) -> Processor:
         """Internal execution wrapper for the processor.
@@ -855,6 +887,9 @@ class Processor(ABC):
 
     def post_init(self) -> None:
         pass
+
+    def set_input_files_path(self, base_file_path: str) -> None:
+        self.input_files = [os.path.join(base_file_path, os.path.basename(f)) for f in self.input_files]
 
     def attach_branch(
         self, branch: tuple[str, str] | str, is_varied: bool = False, overwrite: bool = False, is_created: bool = False
@@ -990,6 +1025,12 @@ def count_events(func: Callable | None = None, *, disable: bool = False) -> Call
     Wraps a Processor's run method to track the number of events entering
     and exiting. Calls set_event_count with start_n and end_n using len().
 
+    Warning
+    -------
+    Should NOT be used by a user. It is automatically applied to all Processor run methods
+    unless the vary decorator is applied. Disabling can be done by setting the environment
+    variable COLUMNAR_DISABLE_CUT_FLOW=1.
+
     Note
     ----
     Not compatible with the vary decorator. The vary decorator already handles
@@ -1003,16 +1044,20 @@ def count_events(func: Callable | None = None, *, disable: bool = False) -> Call
 
         @wraps(func)
         def wrapper(obj: Processor, *args: Any, **kwargs: Any) -> dict[str, Any]:
-            if args:
-                input_arrays = args[0]
-            else:
-                input_arrays = kwargs["arrays"]
+            try:
+                if args:
+                    input_arrays = args[0]
+                else:
+                    input_arrays = kwargs["arrays"]
 
-            start_event_n = len(input_arrays)
-            groups = getattr(input_arrays, "groups", None)
+                start_event_n = len(input_arrays)
+                groups = getattr(input_arrays, "groups", None)
 
-            if groups is not None:
-                start_groups_n = input_arrays.count_group_particles()
+                if groups is not None:
+                    start_groups_n = input_arrays.count_group_particles()
+
+            except Exception:
+                return func(obj, *args, **kwargs)
 
             result = func(obj, *args, **kwargs)
 

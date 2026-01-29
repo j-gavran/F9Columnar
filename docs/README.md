@@ -68,6 +68,10 @@ mypy f9columnar
 
 # Update dependencies
 uv sync --upgrade
+
+# Update lock file
+uv lock --upgrade
+
 ```
 
 ## Docker container

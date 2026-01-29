@@ -5,57 +5,11 @@ from typing import Any
 import awkward as ak
 import numpy as np
 
-from f9columnar.analysis.trigger_hiarchy import construct_trigger_hierarchies
+from f9columnar.analysis.trigger_hierarchy import construct_trigger_hierarchies
+from f9columnar.analysis.utils import DATA_RUN_NUMBERS, TRIGGER_PT
 from f9columnar.arrays import GroupArrays
 from f9columnar.processors import Processor
 from f9columnar.variations import vary
-
-TRIGGER_PT: dict[str, float] = {
-    "ptBaseline": 30.0,
-    "ptBaselineLow": 10.0,
-    "pt10": 11.0,
-    "pt12": 13.0,
-    "pt14": 15.0,
-    "pt15": 16.0,
-    "pt17": 18.0,
-    "pt18": 19.0,
-    "pt20": 21.0,
-    "pt22": 23.0,
-    "pt24": 25.0,
-    "pt26": 27.0,
-    "pt28": 29.0,
-    "pt60": 65.0,
-    "pt70": 75.0,
-    "pt80": 85.0,
-    "pt100": 105.0,
-    "pt120": 126.0,
-    "pt140": 147.0,
-    "pt160": 168.0,
-    "ptUnprescaledEl": 315.0,
-    "ptMax": np.inf,
-}
-
-MC_RUN_NUMBERS: dict[str, int] = {
-    "MC16a": 284500,
-    "MC16d": 300000,
-    "MC16e": 310000,
-    "MC20a": 410000,
-    "MC20d": 450000,
-}
-
-DATA_RUN_NUMBERS: dict[int, tuple[int, int]] = {
-    15: (0, 290000),
-    16: (290000, 324000),
-    1516: (0, 324000),
-    17: (324000, 348000),
-    171: (324000, 326834),
-    170: (326834, 328394),
-    172: (328394, 348000),
-    18: (348000, 410000),
-    22: (410000, 448000),
-    23: (448000, 470000),
-    24: (470000, 999999),
-}
 
 
 def classify_trigger(trigger_name: str) -> dict[str, Any]:

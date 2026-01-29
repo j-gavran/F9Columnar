@@ -6,45 +6,48 @@
 [![python](https://img.shields.io/badge/-Python_3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![pytorch](https://img.shields.io/badge/-PyTorch_2.9-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
+[![coverage](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/badges/main/coverage.svg)](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/commits/main)
 [![pytorch](https://img.shields.io/pypi/v/f9columnar)](https://pypi.org/project/f9columnar/)
 
 </div>
 
-A lightweight Python library for processing of ROOT and HDF5 event data in high energy physics.
+A PyTorch-based library for processing ROOT and HDF5 event data in high energy physics.
 
 ### Project description
 
-This library is designed for efficient handling of large datasets. Built on PyTorch, Awkward Array, and Uproot, it utilizes PyTorch's DataLoader with an IterableDataset to enable parallel processing. It implements a columnar event loop, returning batches of events in a format compatible with standard PyTorch training loops over multiple epochs.
+F9Columnar is a Python library designed to streamline the processing of physics datasets from ROOT and HDF5 files for machine learning applications. Built on top of PyTorch, Uproot and Awkward Array, it provides a modular framework for efficient data loading, transformation, and analysis in high-energy physics research.
 
-It is optimized for machine learning applications, the library provides `RootDataLoader` and `Hdf5DataLoader` classes for data loading from ROOT and HDF5 files. Additionally, it supports parallel data processing through a modular pipeline of processor classes, allowing users to chain operations for complex computations and histogramming.
+The library bridges the gap between traditional high-energy physics data formats (ROOT) and modern machine learning workflows. It enables physicists and data scientists to:
 
-See [PyHEP 2025 talk](https://indico.cern.ch/event/1566263/timetable/?view=standard#14-from-root-to-pytorch-seamle) for a general overview of the library and its features.
+- Process ROOT datasets in using PyTorch DataLoaders
+- Apply event selections, calculate variables, and create histograms
+- Convert ROOT data to HDF5 format for ML training
+
+Check out the [PyHEP 2025 talk](https://indico.cern.ch/event/1566263/timetable/?view=standard#14-from-root-to-pytorch-seamle) for a good overview of what the library can do.
 
 ##  Setup
 
-### Install with PyTorch GPU
+The library comes without any PyTorch dependencies by default to allow flexible installations. You can install it with or without PyTorch GPU support depending on your needs.
+
+### Install with PyTorch for GPU
 
 ```shell
-pip install f9columnar[torch]
+pip install f9columnar
+pip install torch
 ```
 
-### Install with PyTorch CPU (recommended)
+### Install with PyTorch for CPU
 
 ```shell
 pip install f9columnar
 pip install torch --index-url https://download.pytorch.org/whl/cpu
 ```
 
-### Install without PyTorch
-
-```shell
-pip install f9columnar
-```
-
-## Examples
+## Library overview
 
 - [Aim of the library](#aim-of-the-library)
 - [Getting started](#getting-started)
+- [Basic data loading](#basic-data-loading)
 - [Using processors and histogramming](#using-processors-and-histogramming)
 - [Converting ROOT to HDF5](#converting-root-to-hdf5)
 - [Feature scaling](#feature-scaling)
@@ -62,29 +65,63 @@ The main goal of this library is to provide a simple and efficient way to proces
 
 ### Getting started
 
-The most basic usage of the library is to load data from ROOT files using the `get_root_dataloader` function. This function returns a PyTorch DataLoader that yields batches of events as Awkward Arrays.
+To illustrate the basic usage of the library, we need some ROOT files. We can create artificial ROOT files using the `AwkwardEventGenerator` utility. This utility allows us to define flat and jagged branches with different distributions.
+Let's create some artificial ROOT files with 100,000 events, containing electrons and muons with transverse momentum (pt), pseudorapidity (eta), and azimuthal angle (phi) distributions, and a flat weight distribution.
 
 ```python
+from f9columnar.utils.ak_events import AwkwardEventGenerator
+
+gen = AwkwardEventGenerator(n_events=100000, min_particles=0, max_particles=5)
+
+flat_spec = {"weight": {"dist_type": "normal", "params": {"mean": 1.0, "stddev": 0.1}}}
+
+jagged_spec = {
+    "el": {
+        "pt": {"dist_type": "pt", "params": {"pt_min": 2.0e4, "pt_max": 3.0e5, "n": 5.0}},
+        "eta": {"dist_type": "eta", "params": {}},
+        "phi": {"dist_type": "phi", "params": {}},
+    },
+    "mu": {
+        "pt": {"dist_type": "pt", "params": {"pt_min": 2.0e4, "pt_max": 5.0e5, "n": 5.0}},
+        "eta": {"dist_type": "eta", "params": {}},
+        "phi": {"dist_type": "phi", "params": {}},
+    },
+}
+
+arrays = gen.from_spec_to_dict(flat_spec=flat_spec, jagged_spec=jagged_spec)
+gen.to_root(arrays, file_path="data/simpleNTuple.root", tree_name="physics", n_splits=5)
+```
+
+This will create 5 ROOT files named `simpleNTuple_part<idx>.root` each having 20,000 events in the `data/` directory with artificial event data. We can now use the library to load and process this test data.
+
+### Basic data loading
+
+The most basic usage of the library is to load data from ROOT files using the `get_root_dataloader` function. This function returns a PyTorch DataLoader that yields batches of events as Awkward arrays.
+
+```python
+import glob
+
 from f9columnar.root_dataloader import get_root_dataloader
 
-def filter_branch(branch):
+def filter_branch(branch: str) -> bool:
     # select only these two branches
-    return branch == "tau_p4" or branch == "lephad_p4"
+    return branch == "el_pt" or branch == "mu_pt"
 
 # root_dataloader is an instance of a torch DataLoader that uses an IterableDataset
-root_dataloader, total = get_root_dataloader(
-    name="data", # name identifier
-    files=files, # root files
-    key="NOMINAL", # root file tree name
-    step_size=10**5, # number of events per array batch to read into memory
-    num_workers=12, # number of workers for parallel processing
-    processors=None, # arbitrary calculations on arrays
-    filter_name=filter_branch, # filter branches
+root_dataloader, total, _ = get_root_dataloader(
+    name="awkwardEvents",  # name identifier
+    files=glob.glob("data/simpleNTuple_part*.root"),  # root files
+    key="physics",  # root file tree name
+    step_size=1024,  # number of events per array batch to read into memory
+    num_workers=0,  # number of workers for parallel processing (single threaded if 0)
+    processors=None,  # arbitrary calculations on arrays
+    filter_name=filter_branch,  # filter branches
 )
 
 # loop over batches of events from .root file(s), each batch is an awkward array
 for events in root_dataloader:
-    arrays, report = events
+    arrays, reports = events  # reports includes useful information about the batch
+    el_pt, mu_pt = arrays["el_pt"], arrays["mu_pt"]  # awkward arrays of electron and muon pT
     # ... do something with the arrays
 ```
 
@@ -92,94 +129,174 @@ for events in root_dataloader:
 
 The following example demonstrates how to define variables, apply a cut, and create a histogram using processors.
 
-Calculations on arrays within worker processes can be performed using a `Processor`. Multiple processors can be linked together in a `ProcessorsGraph`, forming a directed acyclic graph (DAG). These processors are applied to arrays in the sequence determined by the DAG’s topological order.
+Calculations on arrays within worker processes can be performed using a `Processor`. Multiple processors can be linked together in a `ProcessorsGraph`, forming a directed acyclic graph (DAG). These processors are applied to arrays in the sequence determined by the DAG's topological order.
 
-Each worker executes the same processor graph on batches of event data and returns the results to the event loop once processing is complete. In the example above, 12 (`num_workers`) processor graphs would be running in parallel, each handling small batches of events. Below is an example demonstrating how to calculate the tau visible mass and apply a cut to this variable.
+Each worker executes the same processor graph on batches of event data and returns the results to the event loop once processing is complete.
+
+Lets make a simple analysis that performs a pT cut on leptons, selects a leading lepton (highest pT), and creates a histogram of the leading lepton pT.
+
+First, we define the processors:
 
 ```python
-from f9columnar.processors import ProcessorsGraph, CheckpointProcessor
-from f9columnar.object_collections import Variable, VariableCollection, Cut, CutCollection
-from f9columnar.histograms import HistogramProcessor
+import awkward as ak
 
-class VisibleMass(Variable): # Variable is a Processor
-    name = "vis_mass" # processor name
-    branch_name = "lephad_p4" # name of the branch in the .root file
+from f9columnar.processors import CheckpointProcessor, Processor, ProcessorsGraph
+from f9columnar.processors_collection import decorate_branches
 
-    def __init__(self):
-        super().__init__()
+@decorate_branches("el_pt", "el_eta", "el_phi", "mu_pt", "mu_eta", "mu_phi", "weight")
+class CutLeptons(Processor):
+    def __init__(self, name: str, pt_cut: float) -> None:
+        super().__init__(name)
+        self.pt_cut = pt_cut
 
-    def run(self, arrays): # each processor must implement a run method
-        lephad_p4 = arrays[self.branch_name] # branch_name is the name of the field in the ak array
-        v = get_kinematics_vector(lephad_p4) # use vector with px, py, pz and E
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        # apply pt cut particle mask on electrons and muons
+        mask_el, mask_mu = arrays["el_pt"] > self.pt_cut, arrays["mu_pt"] > self.pt_cut
 
-        arrays["tau_vis_mass"] = v.m # add a new field to the arrays
+        # mask arrays to keep only leptons passing the pt cut
+        for field in ["el_pt", "el_eta", "el_phi"]:
+            arrays[field] = arrays[field][mask_el]
 
-        return {"arrays": arrays} # return the arrays (can also return None if no changes are made)
+        for field in ["mu_pt", "mu_eta", "mu_phi"]:
+            arrays[field] = arrays[field][mask_mu]
 
-class CutVisibleMass(Cut): # Cut is a Processor
-    name = "vis_mass_cut"
-    branch_name = None # is not a branch in ntuples but was defined in the VisibleMass processor
+        # return must be a dictionary with key name for the argument of the next processor
+        return {"arrays": arrays}
 
-    def __init__(self, cut_lower, cut_upper): # argumnets of the processor
-        super().__init__()
-        self.cut_lower = cut_lower
-        self.cut_upper = cut_upper
-
-    def run(self, arrays):
-        mask = (arrays["tau_vis_mass"] > self.cut_lower) & (arrays["tau_vis_mass"] < self.cut_upper)
-        arrays = arrays[mask] # apply the cut
-
-        return {"arrays": arrays} # return must be a dictionary with key name for the argument of the next processor
-
-class Histograms(HistogramProcessor): # HistogramProcessor is a Processor
-    def __init__(self, name="histograms"):
+class LeadingLeptons(Processor):
+    def __init__(self, name: str) -> None:
         super().__init__(name)
 
-        self.make_hist1d("tau_vis_mass", 20, 80.0, 110.0) # make a histogram with 20 bins from 80 to 110 GeV
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        # get leading electron (highest pt)
+        el_pt_argmax = ak.argmax(arrays["el_pt"], axis=1, keepdims=True)
+        for field in ["el_pt", "el_eta", "el_phi"]:
+            arrays[field] = arrays[field][el_pt_argmax]
+            arrays[field] = ak.drop_none(arrays[field])
 
-    def run(self, arrays):
-        return super().run(arrays) # auto fills histograms if array names match histogram names
+        # get leading muon (highest pt)
+        mu_pt_argmax = ak.argmax(arrays["mu_pt"], axis=1, keepdims=True)
+        for field in ["mu_pt", "mu_eta", "mu_phi"]:
+            arrays[field] = arrays[field][mu_pt_argmax]
+            arrays[field] = ak.drop_none(arrays[field])
 
-var_collection = VariableCollection(VisibleMass, init=False) # will initialize later
-cut_collection = CutCollection(CutVisibleMass, init=False)
-
-collection = var_collection + cut_collection # add collections of objects together
-branch_filter = collection.branch_name_filter # defines the branches that the processors depend on
-
-graph = ProcessorsGraph() # graph has a fit method that gets called inside the root_dataloader
-
-# add nodes to the graph
-graph.add(
-    CheckpointProcessor("input"), # input node
-    var_collection["vis_mass"](), # initialize the processor
-    cut_collection["vis_mass_cut"](cut_lower=90.0, cut_upper=100.0),
-    CheckpointProcessor("output", save_arrays=True), # saves final arrays
-    Histograms(),
-)
-
-# build a processor graph
-graph.connect(
-    [
-        ("input", "vis_mass"),
-        ("vis_mass", "vis_mass_cut"),
-        ("vis_mass_cut", "output"),
-        ("output", "histograms"),
-    ]
-)
-
-# plot the graph
-graph.draw("graph.pdf")
-
-# ... pass into the root_dataloader with the processors argument (e.g. processors=graph)
-# in this case the dataloader will return a fitted graph
-for processed_graph in dataloader:
-    histograms = processed_graph["histograms"].hists
-    arrays = processed_graph["output"].arrays
-    # ... do something with the histograms and arrays
+        return {"arrays": arrays}
 ```
 
-A higher level of abstraction is also possible using the [`ColumnarEventLoop`](f9columnar/run.py) class. See benchmark [examples](benchmark/f9columnar_benchmark.py) for some more details.
+The `decorate_branches` decorator is used to specify the branches that the processor depends on. This allows the dataloader to only load the necessary branches from the ROOT files.
 
+Making a histogram processor is also straightforward:
+
+```python
+from f9columnar.histograms import HistogramProcessor
+
+class LeadingLeptonHistogram(HistogramProcessor):
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.make_hist1d("leading_el_pt", 50, 20.0, 300.0)  # num. bins, min, max
+        self.make_hist1d("leading_mu_pt", 50, 20.0, 500.0)  # num. bins, min, max
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        # fill histogram with leading lepton pT in GeV
+        leading_el_pt, leading_mu_pt = arrays["el_pt"] / 1e3, arrays["mu_pt"] / 1e3
+
+        non_empty_el = ak.num(leading_el_pt) > 0
+        leading_el_pt = ak.firsts(leading_el_pt[non_empty_el])
+        el_weight = arrays["weight"][non_empty_el]
+
+        # fill electron histogram with pt and weights
+        self.fill_hist1d("leading_el_pt", leading_el_pt, el_weight)
+
+        non_empty_mu = ak.num(leading_mu_pt) > 0
+        leading_mu_pt = ak.firsts(leading_mu_pt[non_empty_mu])
+        mu_weight = arrays["weight"][non_empty_mu]
+
+        # fill muon histogram with pt and weights
+        self.fill_hist1d("leading_mu_pt", leading_mu_pt, mu_weight)
+
+        return {"arrays": arrays}
+```
+
+We can now build the processor graph from the defined processors:
+
+```python
+from f9columnar.processors import CheckpointProcessor, ProcessorsGraph
+from f9columnar.processors_collection import ProcessorsCollection
+
+# define a collection of processors for bookkeeping
+analysis_collection = ProcessorsCollection("leptonCollection")
+
+# add processors to the collection
+analysis_collection += CutLeptons(name="cutLeptons", pt_cut=25.0)  # pt cut at 25 GeV
+analysis_collection += LeadingLeptons(name="leadingLeptons")
+analysis_collection += LeadingLeptonHistogram(name="leadingLeptonHistogram")
+
+# define the processor graph
+analysis_graph = ProcessorsGraph()
+
+# build a linear chain of processors
+analysis_graph.add(
+    CheckpointProcessor("input"),
+    *analysis_collection.as_list(),
+    CheckpointProcessor("output"),
+)
+
+# if the graph is a linear chain we can use chain() to connect the nodes
+# for more complex graphs use connect() method that defines edges explicitly
+analysis_graph.chain()
+
+# draw the graph with pygraphviz
+analysis_graph.draw("analysis_graph.pdf")
+```
+
+We now have a processor graph that can be passed into the `DataLoader` to process events. The graph will be executed in each worker process for each batch of events. Instead of using a simple `get_root_dataloader` function, we can create a `RootPhysicsDataset` and initialize the dataloader with the processor graph:
+
+```python
+from f9columnar.dataset_builder import RootPhysicsDataset
+
+# make one or more root datasets as a list of RootPhysicsDataset objects
+root_datasets = [
+    RootPhysicsDataset(
+        name="awkwardEvents",
+        root_files=glob.glob("data/simpleNTuple_part*.root"),
+        is_data=False,
+    )
+]
+
+# analysis collection provides the branch name filter automatically
+branch_name_filter = analysis_collection.branch_name_filter
+
+# setup dataloader configuration
+dataloader_config = {
+    "step_size": 1024,
+    "key": "physics",
+    "num_workers": 0,
+    "filter_name": branch_name_filter,
+}
+
+# setup and initialize the dataloader for the root dataset
+root_datasets[0].setup_dataloader(**dataloader_config)
+# runs get_root_dataloader() internally
+root_datasets[0].init_dataloader(analysis_graph)
+```
+
+We have build a processor graph (the actual calculations) and a dataloader that uses the graph to process events. We can now run the event loop over batches of events:
+
+```python
+from f9columnar.run import ColumnarEventLoop
+
+# define the event loop over the root datasets
+event_loop = ColumnarEventLoop(
+    mc_datasets=root_datasets,
+    data_datasets=None,
+    cut_flow=False,
+    save_path="results/",
+)
+# run it!
+event_loop.run(mc_only=True)
+```
+
+That's it! After running the event loop, the histograms will be saved in the `results/` directory as `awkwardEvents_mc_0_hists.p`.
 
 ### Converting ROOT to HDF5
 

@@ -461,10 +461,24 @@ class HistogramProcessor(Processor):
         self.hists_collection.save_hists(file_path)
 
 
-def combine_saved_hists(save_dir: str, process_name: str, is_data: bool = False) -> dict[str, dict[str, Hist]]:
-    hists_prefix = f"{process_name}_data" if is_data else f"{process_name}_mc"
+def combine_saved_hists(
+    files: list[str] | None = None,
+    process_name: str | None = None,
+    save_dir: str | None = None,
+    is_data: bool = False,
+) -> dict[str, dict[str, Hist]]:
+    if files is None:
+        if process_name is None:
+            raise ValueError("Provide process_name when using save_dir!")
 
-    files = glob.glob(os.path.join(save_dir, f"{hists_prefix}_*_hists.p"))
+        if save_dir is None:
+            raise ValueError("Provide save_dir when using process_name!")
+
+        hists_prefix = f"{process_name}_data" if is_data else f"{process_name}_mc"
+        files = glob.glob(os.path.join(save_dir, f"{hists_prefix}_*_hists.p"))
+
+    if files is None:
+        raise RuntimeError("Either save_dir or files must be provided!")
 
     merged_hists: dict[str, dict[str, Hist]] = {}
 

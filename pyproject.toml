@@ -41,6 +41,8 @@ dependencies = [
     "scikit-learn>=1.6.1,<2",
     "imbalanced-learn>=0.13.0,<1",
     "hist[plot]>=2.7.3,<3",
+    "dill>=0.4.1,<1",
+    "aiohttp>=3.13.3,<4",
     "act-client",
 ]
 
@@ -154,3 +156,6 @@ show_error_context = true
 warn_unreachable = true
 ignore_missing_imports = true
 disable_error_code = ["import-untyped"]
+
+[project.scripts]
+act_submit = "f9columnar.submit.act_submit:main"

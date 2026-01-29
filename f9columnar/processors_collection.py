@@ -3,7 +3,7 @@ from __future__ import annotations
 from functools import wraps
 from typing import Any, Callable, Type
 
-from f9columnar.analysis.utils import VALID_VARIATIONS
+from f9columnar.analysis.utils import VALID_VARIATIONS, VALID_VARIATIONS_SORTED
 from f9columnar.processors import Processor
 
 
@@ -147,7 +147,7 @@ class BranchFilter:
             suffix = branch[prefix_len:]
 
             variation_type = None
-            for v in VALID_VARIATIONS:
+            for v in VALID_VARIATIONS_SORTED:
                 if v in suffix:
                     variation_type = v
                     break

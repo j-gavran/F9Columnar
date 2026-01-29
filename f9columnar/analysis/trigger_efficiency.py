@@ -2,7 +2,7 @@ import awkward as ak
 import numba as nb
 import numpy as np
 
-from f9columnar.analysis.trigger_hiarchy import construct_trigger_hierarchies
+from f9columnar.analysis.trigger_hierarchy import construct_trigger_hierarchies
 from f9columnar.analysis.triggers import Trigger, TriggerProcessor
 from f9columnar.arrays import GroupArrays
 from f9columnar.processors import Processor
@@ -312,6 +312,13 @@ class TriggerEfficiencyProcessor(Processor):
 
         self.attach_branch(("weight_trigger_NOSYS", "weight_trigger"), is_varied=True, is_created=True)
 
+        self._branch_cache: dict[str, str] = {}
+
+    def _get_branch_cached(self, branch_name: str) -> str:
+        if branch_name not in self._branch_cache:
+            self._branch_cache[branch_name] = getattr(self, branch_name)
+        return self._branch_cache[branch_name]
+
     def _group_triggers_by_lepton(self, triggers: list[Trigger]) -> dict[tuple[int, int], dict[str, list[Trigger]]]:
         allowed = {"el", "mu", "el_el_sym", "mu_mu_sym", "el_el_asym", "mu_mu_asym", "el_mu_asym"}
         grouped: dict[str, list[Trigger]] = {}
@@ -453,24 +460,24 @@ class TriggerEfficiencyProcessor(Processor):
 
             if trigger.leg1_use_eff_sf and not trigger.leg2_use_eff_sf and eff_type == "data":
                 leg1_branch_sf, leg2_branch_data = trigger.get_di_trigger_eff(eff_type="data")  # actually SF branch
-                leg1_branch_mc, leg2_branch_mc = trigger.get_di_trigger_eff(eff_type="mc")
+                leg1_branch_mc, _ = trigger.get_di_trigger_eff(eff_type="mc")
 
-                leg1_sf = arrays[leptons[0], getattr(self, leg1_branch_sf)]
-                leg2_eff_data = arrays[leptons[1], getattr(self, leg2_branch_data)]
+                leg1_sf = arrays[leptons[0], self._get_branch_cached(leg1_branch_sf)]
+                leg2_eff_data = arrays[leptons[1], self._get_branch_cached(leg2_branch_data)]
 
-                leg1_eff_mc = arrays[leptons[0], getattr(self, leg1_branch_mc)]
+                leg1_eff_mc = arrays[leptons[0], self._get_branch_cached(leg1_branch_mc)]
 
                 lepton_effs[f"{leptons[0]}_leg1"] = leg1_sf * leg1_eff_mc
                 lepton_effs[f"{leptons[1]}_leg2"] = leg2_eff_data
 
             elif not trigger.leg1_use_eff_sf and trigger.leg2_use_eff_sf and eff_type == "data":
                 leg1_branch_data, leg2_branch_sf = trigger.get_di_trigger_eff(eff_type="data")  # actually SF branch
-                leg1_branch_mc, leg2_branch_mc = trigger.get_di_trigger_eff(eff_type="mc")
+                _, leg2_branch_mc = trigger.get_di_trigger_eff(eff_type="mc")
 
-                leg1_eff_data = arrays[leptons[0], getattr(self, leg1_branch_data)]
-                leg2_sf = arrays[leptons[1], getattr(self, leg2_branch_sf)]
+                leg1_eff_data = arrays[leptons[0], self._get_branch_cached(leg1_branch_data)]
+                leg2_sf = arrays[leptons[1], self._get_branch_cached(leg2_branch_sf)]
 
-                leg2_eff_mc = arrays[leptons[1], getattr(self, leg2_branch_mc)]
+                leg2_eff_mc = arrays[leptons[1], self._get_branch_cached(leg2_branch_mc)]
 
                 lepton_effs[f"{leptons[0]}_leg1"] = leg1_eff_data
                 lepton_effs[f"{leptons[1]}_leg2"] = leg2_sf * leg2_eff_mc
@@ -479,20 +486,19 @@ class TriggerEfficiencyProcessor(Processor):
                 leg1_branch_sf, leg2_branch_sf = trigger.get_di_trigger_eff(eff_type="data")  # actually SF branch
                 leg1_branch_mc, leg2_branch_mc = trigger.get_di_trigger_eff(eff_type="mc")
 
-                leg1_sf = arrays[leptons[0], getattr(self, leg1_branch_sf)]
-                leg2_sf = arrays[leptons[1], getattr(self, leg2_branch_sf)]
+                leg1_sf = arrays[leptons[0], self._get_branch_cached(leg1_branch_sf)]
+                leg2_sf = arrays[leptons[1], self._get_branch_cached(leg2_branch_sf)]
 
-                leg1_eff_mc = arrays[leptons[0], getattr(self, leg1_branch_mc)]
-                leg2_eff_mc = arrays[leptons[1], getattr(self, leg2_branch_mc)]
-
+                leg1_eff_mc = arrays[leptons[0], self._get_branch_cached(leg1_branch_mc)]
+                leg2_eff_mc = arrays[leptons[1], self._get_branch_cached(leg2_branch_mc)]
                 lepton_effs[f"{leptons[0]}_leg1"] = leg1_sf * leg1_eff_mc
                 lepton_effs[f"{leptons[1]}_leg2"] = leg2_sf * leg2_eff_mc
 
             else:
                 leg1_branch, leg2_branch = trigger.get_di_trigger_eff(eff_type=eff_type)
 
-                leg1_eff = arrays[leptons[0], getattr(self, leg1_branch)]
-                leg2_eff = arrays[leptons[1], getattr(self, leg2_branch)]
+                leg1_eff = arrays[leptons[0], self._get_branch_cached(leg1_branch)]
+                leg2_eff = arrays[leptons[1], self._get_branch_cached(leg2_branch)]
 
                 lepton_effs[f"{leptons[0]}_leg1"] = leg1_eff
                 lepton_effs[f"{leptons[1]}_leg2"] = leg2_eff
@@ -502,14 +508,14 @@ class TriggerEfficiencyProcessor(Processor):
                 eff_branch_sf = trigger.get_single_trigger_eff(eff_type="data")  # actually SF branch
                 eff_branch_mc = trigger.get_single_trigger_eff(eff_type="mc")
 
-                eff_sf = arrays[leptons[0], getattr(self, eff_branch_sf)]
-                eff_mc = arrays[leptons[0], getattr(self, eff_branch_mc)]
+                eff_sf = arrays[leptons[0], self._get_branch_cached(eff_branch_sf)]
+                eff_mc = arrays[leptons[0], self._get_branch_cached(eff_branch_mc)]
 
                 lepton_effs[leptons[0]] = eff_sf * eff_mc
             else:
                 eff_branch = trigger.get_single_trigger_eff(eff_type=eff_type)
 
-                eff = arrays[leptons[0], getattr(self, eff_branch)]
+                eff = arrays[leptons[0], self._get_branch_cached(eff_branch)]
                 lepton_effs[leptons[0]] = eff
 
         # apply run range mask

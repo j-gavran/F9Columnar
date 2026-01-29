@@ -1,25 +1,28 @@
 import glob
 import logging
 import os
+import subprocess
+from typing import Any, Self
 
+from f9columnar.dataset_builder import NtupleDatasetBuilder, NtuplePhysicsDataset
+from f9columnar.processors import PostprocessorsGraph, ProcessorsGraph
 from f9columnar.run import ColumnarEventLoop
-from f9columnar.utils.helpers import dump_pickle, get_act_run, load_pickle, make_tar_file
+from f9columnar.utils.helpers import create_tar_file, dump_pickle, load_pickle
 
 
 def job_template(
-    executable,
-    arguments,
-    input_files,
-    output_files,
-    job_name,
-    cpu_time=30,
-    wall_time=30,
-    memory=2000,
-    thread_count=1,
-):
+    executable: str,
+    input_files: str,
+    output_files: str,
+    job_name: str,
+    cpu_time: int = 20,
+    wall_time: int = 20,
+    memory: int = 4096,
+    thread_count: int = 1,
+) -> str:
     return f"""&
 (executable="{executable}")
-(arguments="{arguments}")
+(executables="{executable}")
 (inputFiles={input_files})
 (outputFiles={output_files})
 (jobName="{job_name}")
@@ -30,189 +33,233 @@ def job_template(
 (wallTime="{wall_time}")
 (memory="{memory}")
 (count="{thread_count}")
-(runtimeenvironment="ENV/SINGULARITY" "/cvmfs/atlas.cern.ch/repo/containers/fs/singularity/x86_64-almalinux9")"""
+(runtimeenvironment="ENV/SINGULARITY" "f9columnar.sif")"""
 
 
 class ActBatchHandler:
     def __init__(
         self,
-        dataset_builder,
-        run_name=None,
-        processors=None,
-        postprocessors=None,
-        input_files=None,
-        output_files=None,
-        working_dir=".",
-        executable_path=".",
-        tar_name="source.tar",
-        venv_version="v0.1.10",
-        arccp_tar=False,
-        output_datasets=False,
-        **job_kwargs,
-    ):
-        """Class for preparing batch submission for ARC. Makes .xrsl files for submission and pickles datasets.
+        submit_dir: str,
+        code_dir: str,
+        dataset_builder: NtupleDatasetBuilder,
+        processors: ProcessorsGraph,
+        dcache_user: str,
+        job_name: str | None = None,
+        postprocessors: PostprocessorsGraph | None = None,
+        input_files: list[str] | None = None,
+        output_files: list[str] | None = None,
+        job_spec: dict[str, Any] | None = None,
+    ) -> None:
+        """Prepare and configure ARC batch job submissions for columnar analysis.
 
-        Note
-        ----
-        - Both processors and postprocessors get patched into the dataset objects for pickling.
-        - Output files are set from the save_path of the postprocessors.
+        This class handles the entire preparation workflow for submitting jobs to ARC
+        computing resources. It creates xRSL job description files, packages code and
+        dependencies, configures input/output files, and manages dataset serialization
+        for distributed processing of physics data.
+
+        Parameters
+        ----------
+        submit_dir : str
+            Base directory where submission files will be created. A subdirectory named
+            after `job_name` will be created within this directory.
+        code_dir : str
+            Path to the source code directory to be packaged and transferred to compute
+            nodes. This directory will be tarred and extracted on the worker nodes.
+        dataset_builder : NtupleDatasetBuilder
+            Dataset builder containing MC and data datasets to be processed. Datasets
+            will be serialized and transferred to compute nodes.
+        processors : ProcessorsGraph
+            Graph of processors to be applied to the datasets. These will be embedded
+            into the serialized datasets.
+        dcache_user : str
+            dCache user identifier for transferring files from dCache storage.
+        job_name : str, optional
+            Name identifier for this batch submission. Used for organizing submission
+            files and job naming. If None, defaults to "f9columnar" with a warning.
+        postprocessors : PostprocessorsGraph, optional
+            Graph of postprocessors to be applied after dataset processing. If provided,
+            these will be embedded into the serialized datasets. Default is None.
+        input_files : list of str, optional
+            Additional input files to transfer to compute nodes, specified as xRSL tuples
+            in the format '("destination" "source")'. Default is None (empty list).
+        output_files : list of str, optional
+            Additional output files to retrieve from compute nodes, specified as xRSL
+            tuples in the format '("source" "destination")'. Default is None (empty list).
+        job_spec : dict, optional
+            Additional job specifications to customize resource requests. Default is None.
+            It can include keys: 'cpu_time', 'wall_time', 'memory', and 'thread_count'.
+
+        Attributes
+        ----------
+        submit_job_dir : str
+            Full path to the job-specific submission directory where all submission
+            files are stored.
+        tar_file : str
+            Path to the source code tarball that will be transferred to compute nodes.
+        executable_file : str
+            Path to the shell script that will be executed on compute nodes.
+
+        Notes
+        -----
+        - The class automatically handles Rucio files
+        - Processors and postprocessors are serialized (pickled) into dataset objects
+          to ensure consistency between submission and execution environments.
+        - Output files are collected in an 'out/' directory on compute nodes and
+          retrieved after job completion.
+        - The prepare() method must be called to finalize submission file creation.
 
         References
         ----------
-        [1] - https://doc.vega.izum.si/arc/
+        .. [1] Advanced Resource Connector (ARC): https://www.nordugrid.org/arc/arc6/
+        .. [2] Nordugrid ARC job submission and management: https://doc.vega.izum.si/arc/
 
         """
+        self.code_dir = code_dir
         self.dataset_builder = dataset_builder
         self.processors = processors
+        self.dcache_user = dcache_user
         self.postprocessors = postprocessors
 
-        if run_name is None:
-            run_name = "run_0"
-            logging.warning(f"Run name is not provided, using default: {run_name}")
+        self.job_spec = {} if job_spec is None else job_spec
 
-        self.run_name = run_name
-        self.batch_dir = f"batch/{run_name}"
+        self.code_folder = os.path.basename(code_dir)
 
-        os.makedirs(self.batch_dir, exist_ok=True)
+        self.input_files = [] if input_files is None else input_files
+        self.output_files = [] if output_files is None else output_files
 
-        if input_files is None:
-            self.input_files = []
-        else:
-            self.input_files = input_files
+        if job_name is None:
+            job_name = "f9columnar"
+            logging.warning(f"Job name is not provided, using default: {job_name}")
 
-        if output_files is None:
-            self.output_files = []
-        else:
-            self.output_files = output_files
+        self.job_name = job_name
+        self.submit_job_dir = os.path.join(submit_dir, job_name)
 
-        self.executable_path = executable_path
-        self.executable = os.path.join(self.executable_path, "act_run.sh")
+        os.makedirs(self.submit_job_dir, exist_ok=True)
 
-        self.output_datasets = output_datasets
+        self._tar_name = "source.tar.gz"
+        self._script_name = "act_run.sh"
 
-        self.job_kwargs = job_kwargs
+        self.tar_file = os.path.join(self.submit_job_dir, self._tar_name)
+        self.executable_file = os.path.join(self.submit_job_dir, self._script_name)
 
-        self.tar_name = tar_name
-        self.arccp_tar = arccp_tar
+        self.input_files.append(f'("{self._tar_name}" "{self._dcache_path(self._tar_name)}" "cache=check")')
+        self.input_files.append(f'("{self._script_name}" "{self.executable_file}")')
+        self.input_files.append(f'("f9columnar.sif" "{self._dcache_path("f9columnar.sif", False)}" "cache=invariant")')
 
-        if self.arccp_tar:
-            self.input_files.append(f'("{tar_name}" "davs://dcache.sling.si:2880/atlas/jang/{tar_name}" "cache=renew")')
-        else:
-            self.input_files.append(f'("out/{tar_name}" "")')
+        self.output_files.append('("out.tar.gz" "")')
 
-        assert "v" in venv_version, "Please provide the version of the venv in the format 'v0.1.10'"
-        venv_version = "".join(venv_version.split("."))
-        venv_tar = f"f9columnar_{venv_version}_venv.tar.gz"
+    def _dcache_path(self, file_name: str, is_user: bool = True) -> str:
+        if is_user:
+            return os.path.join("davs://dcache.sling.si:2880/atlas", self.dcache_user, file_name)
 
-        self.input_files += [
-            f'("{venv_tar}" "davs://dcache.sling.si:2880/atlas/jang/{venv_tar}" "cache=invariant")',
-            f'("{self.executable}" "")',
-        ]
+        return os.path.join("davs://dcache.sling.si:2880/atlas/columnar", file_name)
 
-        self.output_files += self._get_output_files()
+    def _add_processor_input_files(self) -> None:
+        for processor in self.processors.processors.values():
+            for input_file in processor.input_files:
+                self.input_files.append(f'("processor_inputs/{os.path.basename(input_file)}" "{input_file}")')
 
-        _export_dct = {
-            "RUN_NAME": self.run_name,
-            "TAR_NAME": self.tar_name,
-            "VENV_TAR": venv_tar,
-            "THREAD_COUNT": self.job_kwargs.get("thread_count", 1),
-            "CURRENT_DIR": os.path.basename(os.getcwd()),
-            "WORKING_DIR": working_dir,
-            "EXECUTABLE_PATH": self.executable_path,
-            "BATCH_DIR": self.batch_dir,
-        }
-        self._make_submission_scripts(_export_dct)
+        if self.postprocessors is not None:
+            for postprocessor in self.postprocessors.processors.values():
+                for input_file in postprocessor.input_files:
+                    self.input_files.append(f'("postprocessor_inputs/{os.path.basename(input_file)}" "{input_file}")')
 
-    def _get_output_files(self):
-        output_files = []
-        for proc in self.postprocessors.processors.values():
-            f = proc.save_path
+    def _make_submission_script(self, export_dct: dict[str, Any]) -> None:
+        logging.info("Making act run file.")
 
-            if f is not None:
-                output_files.append(os.path.basename(f))
+        file_path = f"{os.path.dirname(os.path.abspath(__file__))}/{self._script_name}"
 
-        xrsl_output_files = "".join([f'("{f}" "")' for f in output_files])
+        result = subprocess.run(
+            ["cp", file_path, self.submit_job_dir],
+            capture_output=True,
+            text=True,
+        )
 
-        return [xrsl_output_files]
+        if result.returncode != 0:
+            raise RuntimeError(f"Failed to copy script file: {result.stderr}")
 
-    def _make_submission_scripts(self, export_dct):
-        logging.info("Making act_run.sh and act_run.py files.")
-        get_act_run()
-
-        envs = ""
+        envs = "#!/bin/bash\n"
+        envs += "set -e\n\n"
         for k, v in export_dct.items():
             envs += f'export {k}="{v}"\n'
 
         envs += "\n"
 
-        with open("act_run.sh", "r") as f:
+        with open(f"{self.submit_job_dir}/{self._script_name}", "r") as f:
             data = f.read()
 
-        with open("act_run.sh", "w") as f:
+        with open(f"{self.submit_job_dir}/{self._script_name}", "w") as f:
             f.write(envs + data)
 
-        os.system(f"mv act_run.sh {self.executable_path}")
-        os.system(f"mv act_run.py {self.executable_path}")
+    def _dump(self, file_name: str, obj: Any) -> None:
+        dump_pickle(file_name, obj, recurse=True)
 
-    def _dump(self, file_name, obj):
-        dump_pickle(file_name, obj)
-
-    def configure_rucio_files(self, prefix="../"):
+    def _configure_rucio_files(self) -> dict[str, list[list[str]]]:
         logging.info("Configuring rucio files.")
 
         datasets = self.dataset_builder.mc_datasets + self.dataset_builder.data_datasets
-        input_files = {"mc": [], "data": []}
+        input_files: dict[str, list[list[str]]] = {"mc": [], "data": []}
 
         for dataset in datasets:
             root_files, dataset_input_files = [], []
 
-            for rucio_root_file in dataset.dataset_selection["root_file"].tolist():
+            for rucio_root_file in dataset.dataset_selection["root_file"].tolist():  # type: ignore[call-overload]
                 root_file = os.path.basename(rucio_root_file)
 
                 root_files.append(root_file)
-                dataset_input_files.append(f'("{root_file}" "{rucio_root_file}" "cache=invariant")')
+                dataset_input_files.append(f'("rucio_inputs/{root_file}" "{rucio_root_file}" "cache=invariant")')
 
             if dataset.is_data:
                 input_files["data"].append(dataset_input_files)
             else:
                 input_files["mc"].append(dataset_input_files)
 
-            dataset.dataset_selection["root_file"] = [f"{prefix}{f}" for f in root_files]
+            dataset.dataset_selection["root_file"] = root_files  # type: ignore[call-overload]
 
         return input_files
 
-    def save_datasets(self):
-        logging.info(f"Saving datasets to {self.batch_dir}.")
+    def _save_datasets(self) -> dict[str, list[str]]:
+        logging.info(f"Saving datasets to {self.submit_job_dir}.")
+
+        os.makedirs(f"{self.submit_job_dir}/datasets", exist_ok=True)
 
         datasets = self.dataset_builder.mc_datasets + self.dataset_builder.data_datasets
-        saved_datasets = {"mc": [], "data": []}
+        saved_datasets: dict[str, list[str]] = {"mc": [], "data": []}
 
         data_count, mc_count = 0, 0
         for dataset in datasets:
-            dataset.processors, dataset.postprocessors = self.processors, self.postprocessors
+            # patch processors and postprocessors into dataset for pickling
+            dataset.processors, dataset.postprocessors = self.processors, self.postprocessors  # type: ignore[union-attr]
 
             if dataset.is_data:
-                name = f"{dataset.name}_{self.run_name}_{data_count}"
+                name = f"{dataset.name}_{self.job_name}_{data_count}"
                 data_count += 1
             else:
-                name = f"{dataset.name}_{self.run_name}_{mc_count}"
+                name = f"{dataset.name}_{self.job_name}_{mc_count}"
                 mc_count += 1
 
-            self._dump(f"{self.batch_dir}/{name}_dataset.p", dataset)
+            ds_name = f"{name}_ds.p"
+            ds_path = f"{self.submit_job_dir}/datasets/{ds_name}"
+
+            self._dump(ds_path, dataset)
 
             if dataset.is_data:
-                saved_datasets["data"].append(f'("{self.batch_dir}/{name}_dataset.p" "")')
+                saved_datasets["data"].append(f'("datasets/{ds_name}" "{ds_path}")')
             else:
-                saved_datasets["mc"].append(f'("{self.batch_dir}/{name}_dataset.p" "")')
+                saved_datasets["mc"].append(f'("datasets/{ds_name}" "{ds_path}")')
 
         return saved_datasets
 
-    def _save_job(self, job_name, job_str):
-        with open(f"{self.batch_dir}/{job_name}.xrsl", "w") as f:
+    def _save_job(self, job_name: str, job_str: str) -> None:
+        with open(f"{self.submit_job_dir}/jobs/{job_name}.xrsl", "w") as f:
             f.write(job_str)
 
-    def make_submission_xrsl(self, input_files, saved_datasets):
+    def _make_submission_xrsl(
+        self, input_files: dict[str, list[list[str]]], saved_datasets: dict[str, list[str]]
+    ) -> Self:
         logging.info("Making submission xrsl files.")
+
+        os.makedirs(f"{self.submit_job_dir}/jobs", exist_ok=True)
 
         for i, (mc_input_files, mc_saved_dataset) in enumerate(zip(input_files["mc"], saved_datasets["mc"])):
             mc_dataset = self.dataset_builder.mc_datasets[i]
@@ -220,16 +267,19 @@ class ActBatchHandler:
             job_input_files = "".join(self.input_files) + mc_saved_dataset + "".join(mc_input_files)
             job_output_files = "".join(self.output_files)
 
-            if self.output_datasets:
-                job_output_files += f'("{mc_saved_dataset.split("/")[-1]}'
-
-            job_name = f"{mc_dataset.name}_{self.run_name}_{i}"
+            job_name = f"f9col_{mc_dataset.name}_{self.job_name}_{i}"
 
             job = job_template(
-                self.executable, self.run_name, job_input_files, job_output_files, job_name, **self.job_kwargs
+                self._script_name,
+                job_input_files,
+                job_output_files,
+                job_name,
+                **self.job_spec,
             )
 
             self._save_job(job_name, job)
+
+        logging.info(f"Created {len(input_files['mc'])} MC jobs.")
 
         for i, (data_input_files, data_saved_dataset) in enumerate(zip(input_files["data"], saved_datasets["data"])):
             data_dataset = self.dataset_builder.data_datasets[i]
@@ -237,90 +287,137 @@ class ActBatchHandler:
             job_input_files = "".join(self.input_files) + data_saved_dataset + "".join(data_input_files)
             job_output_files = "".join(self.output_files)
 
-            if self.output_datasets:
-                job_output_files += f'("{data_saved_dataset.split("/")[-1]}'
-
-            job_name = f"{data_dataset.name}_{self.run_name}_{i}"
+            job_name = f"f9col_{data_dataset.name}_{self.job_name}_{i}"
 
             job = job_template(
-                self.executable, self.run_name, job_input_files, job_output_files, job_name, **self.job_kwargs
+                self._script_name,
+                job_input_files,
+                job_output_files,
+                job_name,
+                **self.job_spec,
             )
 
             self._save_job(job_name, job)
 
+        logging.info(f"Created {len(input_files['data'])} data jobs.")
+
         return self
 
-    def make_code_tar(self, exclude, include):
-        logging.info(f"Making {self.tar_name} file.")
-        make_tar_file(tar_name=self.tar_name, exclude=exclude, include=include)
+    def _make_code_tar(self) -> None:
+        logging.info(f"Making {self._tar_name} file.")
+        create_tar_file(
+            source_dir=self.code_dir,
+            output_tar=self.tar_file,
+            exclude=[
+                "__pycache__",
+                ".git",
+                ".mypy_cache",
+                ".pytest_cache",
+                ".ipynb_checkpoints",
+                "*.pyc",
+                "docs",
+                "tests",
+            ],
+        )
 
-        if self.arccp_tar:
-            logging.info("Copying tar file to dCache.")
-            os.system(f"arccp -f out/{self.tar_name} davs://dcache.sling.si:2880/atlas/jang/")
-        else:
-            logging.info("Using local tar file.")
+        logging.info("Copying tar file to dCache.")
 
-        os.makedirs("out", exist_ok=True)
-        os.system(f"mv {self.tar_name} out/")
+        result = subprocess.run(
+            ["arccp", "-f", self.tar_file, self._dcache_path(self._tar_name)],
+            capture_output=True,
+            text=True,
+        )
 
-    def prepare(self, exclude=None, include=None):
+        if result.returncode != 0:
+            raise RuntimeError(f"Failed to copy tar file to dCache: {result.stderr}")
+
+    def prepare(self) -> None:
         logging.info("[red][bold]Preparing batch submission![/bold][/red]")
 
-        input_files = self.configure_rucio_files()
-        saved_datasets = self.save_datasets()
-        self.make_submission_xrsl(input_files, saved_datasets)
-        self.make_code_tar(exclude, include)
+        self._add_processor_input_files()
 
-    def __call__(self, *args, **kwargs):
-        self.prepare(*args, **kwargs)
+        self._make_submission_script(
+            export_dct={
+                "JOB_NAME": self.job_name,
+                "TAR_NAME": self._tar_name,
+                "THREAD_COUNT": str(self.job_spec.get("thread_count", 1)),
+                "CODE_FOLDER": self.code_folder,
+            }
+        )
+
+        input_files = self._configure_rucio_files()
+        saved_datasets = self._save_datasets()
+
+        self._make_submission_xrsl(input_files, saved_datasets)
+        self._make_code_tar()
+
+        logging.info("[green][bold]Batch submission prepared! Use act_submit to submit the jobs.[/bold][/green]")
 
 
 class ActBatchRunner:
-    def __init__(self, run_name, save_dir="out"):
-        """Class for running batch jobs on clusters. Runs the ColumnarEventLoop using pickled datasets.
+    def __init__(self, job_name: str, data_dir: str = ".", save_path: str = "out") -> None:
+        """Class for running batch jobs. Runs ColumnarEventLoop using pickled datasets.
 
         Parameters
         ----------
-        run_name : str
-            Name of the current run.
-        save_dir : str, optional
+        job_name : str
+            Name of the current job.
+        data_dir : str, optional
+            Directory where data files are located, by default ".".
+        save_path : str, optional
             Name of the directory with outputs, by default "out".
         """
-        self.run_name = run_name
-        os.makedirs(save_dir, exist_ok=True)
-        self.save_dir = save_dir
+        self.job_name = job_name
+        self.data_dir = data_dir
+        self.save_path = save_path
 
-        self.mc_datasets, self.data_datasets = [], []
-        self.postprocessors, self.event_loop = None, None
+        self.mc_datasets: list[NtuplePhysicsDataset] = []
+        self.data_datasets: list[NtuplePhysicsDataset] = []
 
-    def _load(self, file_name):
+    def _load(self, file_name: str) -> NtuplePhysicsDataset:
         return load_pickle(file_name)
 
-    def init(self, prefix="../"):
-        dataset_files = glob.glob(f"{prefix}batch/{self.run_name}/*_dataset.p")
+    def init(self) -> Self:
+        dataset_files = glob.glob(f"{self.data_dir}/datasets/*_ds.p")
 
-        assert len(dataset_files) > 0, "No datasets found!"
+        if len(dataset_files) == 0:
+            raise FileNotFoundError(f"No dataset files found in {self.data_dir} for job: {self.job_name}")
 
         for dataset_file in dataset_files:
             dataset = self._load(dataset_file)
-            dataset.init_dataloader(processors=dataset.processors)
+
+            dataset.set_root_files_path(f"{self.data_dir}/rucio_inputs")
+            dataset.init_dataloader(processors=dataset.processors)  # type: ignore[attr-defined]
+
+            for proc in dataset.processors.processors.values():  # type: ignore[attr-defined]
+                proc.set_input_files_path(f"{self.data_dir}/processor_inputs")
 
             if dataset.is_data:
                 self.data_datasets.append(dataset)
             else:
                 self.mc_datasets.append(dataset)
 
-        self.postprocessors = dataset.postprocessors
+        self.postprocessors = dataset.postprocessors  # type: ignore[attr-defined]
+
+        if self.postprocessors is not None:
+            for proc in self.postprocessors.processors.values():  # type: ignore[attr-defined]
+                proc.set_input_files_path(f"{self.data_dir}/postprocessor_inputs")
 
         return self
 
-    def run(self):
-        self.event_loop = ColumnarEventLoop(
-            mc_datasets=self.mc_datasets,
-            data_datasets=self.data_datasets,
+    def run(self) -> Self:
+        event_loop = ColumnarEventLoop(
+            mc_datasets=self.mc_datasets if len(self.mc_datasets) > 0 else None,
+            data_datasets=self.data_datasets if len(self.data_datasets) > 0 else None,
             postprocessors_graph=self.postprocessors,
-            fit_postprocessors=True,
+            fit_postprocessors=True if self.postprocessors is not None else False,
+            save_path=self.save_path,
+            no_plot_cut_flow=True,
+            disable_rich=True,
         )
+
+        if len(self.mc_datasets) == 0 and len(self.data_datasets) == 0:
+            raise ValueError("No datasets available to process")
 
         if len(self.mc_datasets) == 0:
             data_only = True
@@ -332,6 +429,6 @@ class ActBatchRunner:
         else:
             mc_only = False
 
-        self.event_loop.run(mc_only=mc_only, data_only=data_only)
+        event_loop.run(mc_only=mc_only, data_only=data_only)
 
         return self

@@ -59,72 +59,78 @@ class TriggerHierarchy:
 
         """
         n = len(pt)
+        n_legs = len(candidate_legs)
+
+        # pre-filter legs by threshold (vectorized)
+        valid_mask = np.ones((n, n_legs), dtype=bool)
+        for i, leg in enumerate(candidate_legs):
+            if leg in self.thresholds:
+                valid_mask[:, i] = pt >= self.thresholds[leg]
+
+        # build pairwise comparison matrix
+        # counts[i, j] = how many legs are tighter than leg j for event i
+        counts = np.zeros((n, n_legs), dtype=np.int32)
+
+        # track which leg pairs have been compared for each event
+        # compared[event_idx, leg_i, leg_j] = True if we've found a rule for this pair
+        compared = np.zeros((n, n_legs, n_legs), dtype=bool)
+
+        # process rules in order (critical for "first match" behavior)
+        for rule in self.rules:
+            # find events in this rule's pt range
+            in_range = rule.pt_range.contains(pt)
+            if not np.any(in_range):
+                continue
+
+            # for each pair of candidate legs, check if both are in this rule
+            for i, leg_i in enumerate(candidate_legs):
+                pos_i = rule.index(leg_i)
+                if pos_i is None:
+                    continue
+
+                for j in range(i + 1, n_legs):
+                    leg_j = candidate_legs[j]
+                    pos_j = rule.index(leg_j)
+                    if pos_j is None:
+                        continue
+
+                    # only process events where:
+                    # 1. This rule applies (in_range)
+                    # 2. This pair hasn't been compared yet (~compared[:, i, j])
+                    needs_comparison = in_range & ~compared[:, i, j]
+
+                    if not np.any(needs_comparison):
+                        continue
+
+                    # mark as compared for these events (symmetric)
+                    compared[needs_comparison, i, j] = True
+                    compared[needs_comparison, j, i] = True
+
+                    # update counts based on positions in this rule
+                    # earlier position = tighter leg
+                    if pos_i > pos_j:  # leg_i is looser (later in rule)
+                        counts[needs_comparison, i] += 1
+                    else:  # leg_j is looser
+                        counts[needs_comparison, j] += 1
+
+        # mask out invalid legs by setting their counts to sentinel values
+        counts = np.where(valid_mask, counts, -999)
+
+        # select based on counts
+        if select_loosest:
+            # loosest leg = highest count (most legs are tighter than it)
+            selected_idx = np.argmax(counts, axis=1)
+        else:
+            # tightest leg = lowest count (fewest legs are tighter than it)
+            # set invalid legs to high value so they won't be selected
+            counts_tightest = np.where(valid_mask, counts, 999)
+            selected_idx = np.argmin(counts_tightest, axis=1)
+
+        # build result array, handling cases with no valid legs
+        has_valid = np.any(valid_mask, axis=1)
         result = np.empty(n, dtype=object)
         result[:] = None
-
-        # process each pt value
-        for i in range(n):
-            pt_val = pt[i]
-
-            # find valid legs (those above threshold)
-            valid_legs = []
-            for leg in candidate_legs:
-                if leg in self.thresholds:
-                    if pt_val >= self.thresholds[leg]:
-                        valid_legs.append(leg)
-                else:
-                    valid_legs.append(leg)
-
-            if not valid_legs:
-                continue
-
-            if len(valid_legs) == 1:
-                result[i] = valid_legs[0]
-                continue
-
-            # build ranking using pairwise comparisons (same as official tool)
-            n_legs = len(valid_legs)
-            counts = [0] * n_legs  # counts[j] = number of legs tighter than valid_legs[j]
-
-            for idx_i in range(n_legs):
-                leg_i = valid_legs[idx_i]
-                for idx_j in range(idx_i + 1, n_legs):
-                    leg_j = valid_legs[idx_j]
-
-                    # find first rule that contains both legs and applies to this pt
-                    for rule in self.rules:
-                        if not rule.pt_range.contains(np.array([pt_val]))[0]:
-                            continue
-
-                        pos_i = rule.index(leg_i)
-                        pos_j = rule.index(leg_j)
-
-                        if pos_i is None or pos_j is None:
-                            continue
-
-                        # found a rule containing both legs
-                        # earlier position in rule = tighter leg
-                        if pos_i > pos_j:
-                            # leg_i is looser (later in rule), so leg_j is tighter
-                            counts[idx_i] += 1
-                        else:
-                            # leg_j is looser, so leg_i is tighter
-                            counts[idx_j] += 1
-                        break
-
-            # find the leg with the desired rank
-            if select_loosest:
-                # loosest leg = highest count (most legs are tighter than it)
-                target_count = max(counts)
-            else:
-                # tightest leg = lowest count (fewest legs are tighter than it)
-                target_count = min(counts)
-
-            # find the leg with this count
-            for idx, count in enumerate(counts):
-                if count == target_count:
-                    result[i] = valid_legs[idx]
-                    break
+        result[has_valid] = [candidate_legs[idx] for idx in selected_idx[has_valid]]
 
         return result
 

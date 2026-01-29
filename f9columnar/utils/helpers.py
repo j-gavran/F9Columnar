@@ -1,17 +1,15 @@
 import datetime
-import itertools
 import json
 import logging
 import os
-import pickle
-import subprocess
 import tarfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Literal
 
+import dill
+import hist
 import numpy as np
-import pandas as pd
 import requests
 import uproot
 import yaml
@@ -23,14 +21,16 @@ from uproot.exceptions import KeyInFileError
 
 def load_pickle(name: str) -> Any:
     with open(name, "rb") as f:
-        data = pickle.load(f)
+        data = dill.load(f)
     return data
 
 
-def dump_pickle(name: str, data: Any) -> bool:
+def dump_pickle(name: str, data: Any, recurse: bool = False) -> None:
+    if recurse:
+        dill.settings["recurse"] = True
+
     with open(name, "wb") as f:
-        pickle.dump(data, f)
-    return True
+        dill.dump(data, f)
 
 
 def load_json(path: str) -> dict:
@@ -44,7 +44,7 @@ def dump_json(dct: dict, path: str, indent: int = 2) -> None:
         json.dump(dct, f, indent=indent)
 
 
-def load_yaml(file_path: str) -> dict:
+def load_yaml(file_path: str) -> dict[str, Any]:
     with open(file_path, "r") as f:
         try:
             dct = yaml.safe_load(f)
@@ -55,9 +55,13 @@ def load_yaml(file_path: str) -> dict:
     return dct
 
 
-def dump_yaml(dct: dict, file_path: str, indent: int = 2) -> None:
+def dump_yaml(dct: dict, file_path: str, indent: int = 2, **kwargs: Any) -> None:
+    class CustomDumper(yaml.Dumper):
+        def increase_indent(self, flow: bool = False, indentless: bool = False) -> None:
+            return super().increase_indent(flow, False)
+
     with open(file_path, "w") as f:
-        yaml.dump(dct, f, default_flow_style=False, indent=indent)
+        yaml.dump(dct, f, Dumper=CustomDumper, default_flow_style=False, indent=indent, **kwargs)
 
 
 def get_ms_time() -> int:
@@ -69,8 +73,8 @@ def get_ms_datetime() -> datetime.datetime:
     return datetime.datetime.fromtimestamp(int(ms_time) // 1000)
 
 
-def get_file_size(f, convert_to="gb"):
-    byte_size = os.path.getsize(f)
+def get_file_size(file_path: str, convert_to: str = "gb") -> float:
+    byte_size = os.path.getsize(file_path)
 
     if convert_to.lower() == "gb":
         return byte_size / 1024 / 1024 / 1024
@@ -82,41 +86,7 @@ def get_file_size(f, convert_to="gb"):
         return byte_size
 
 
-def set_df_print(max_rows=None, max_cols=None, width=None, max_colwidth=None):
-    pd.set_option("display.max_rows", max_rows)
-    pd.set_option("display.max_columns", max_cols)
-    pd.set_option("display.width", width)
-    pd.set_option("max_colwidth", max_colwidth)
-
-
-def flatten_list(lst):
-    return list(itertools.chain(*lst))
-
-
-def load_luminosity(json_path=None):
-    if json_path is None:
-        json_path = f"{os.path.dirname(os.path.abspath(__file__))}/../data/luminosity.json"
-
-    lumi_dct = load_json(json_path)
-
-    lumi = {int(k): float(v) for k, v in lumi_dct["lumi"].items()}
-    lumi_scale = {int(k): float(v) for k, v in lumi_dct["lumi_scale"].items()}
-
-    return {"lumi": lumi, "lumi_scale": lumi_scale}
-
-
-def load_periods(json_path=None):
-    if json_path is None:
-        json_path = f"{os.path.dirname(os.path.abspath(__file__))}/../data/periods.json"
-
-    periods_dct = load_json(json_path)
-
-    periods = {int(k): v for k, v in periods_dct["periods"].items()}
-
-    return periods
-
-
-def get_act_run():
+def get_act_run() -> None:
     run_file_names = ["act_run.py", "act_run.sh"]
 
     for run_file in run_file_names:
@@ -124,10 +94,9 @@ def get_act_run():
         os.system(f"cp {file_path} .")
 
 
-def open_root_file(file_path, branches=None, to_arrays=True, key="physics"):
-    if branches is not None:
-        assert type(branches) is list
-
+def open_root_file(
+    file_path: str, key: str = "physics", branches: list[str] | None = None, to_arrays: bool = True
+) -> Any:
     with uproot.open(file_path) as f:
         f_data = f[key]
 
@@ -137,22 +106,28 @@ def open_root_file(file_path, branches=None, to_arrays=True, key="physics"):
         return f_data
 
 
-def get_num_entries(file_path, key="physics"):
+def get_num_entries(file_path: str, key: str = "physics") -> int:
     try:
         with uproot.open(file_path) as f:
             f_data = f[key]
             num_entries = f_data.num_entries
         return num_entries
     except KeyInFileError:
-        logging.error(f"Key {key} not found in file {file_path}.")
+        logging.error(f"Key {key} not found in file {file_path}!")
         return 0
 
 
-def hist_to_unumpy(h, flatten=False, zero_to_nan=False, std=True):
+def hist_to_unumpy(h: hist.Hist, std: bool = True, flatten: bool = False, zero_to_nan: bool = False) -> unumpy.uarray:
     if flatten:
-        values, err = h.values().flatten(), h.variances().flatten()
+        values, err = h.values().flatten(), h.variances()
     else:
         values, err = h.values(), h.variances()
+
+    if err is None:
+        err = np.zeros_like(values)
+
+    if flatten:
+        err = err.flatten()
 
     if zero_to_nan:
         values[np.where(values == 0.0)[0]] = np.nan
@@ -164,10 +139,22 @@ def hist_to_unumpy(h, flatten=False, zero_to_nan=False, std=True):
     return unumpy.uarray(values, err)
 
 
-def handle_plot_exception(func):
+def split_by_chunk(total: int, chunk_size: int) -> list[int]:
+    """Split a number into chunks of a given size."""
+    n_full_chunks = total // chunk_size
+    remainder = total % chunk_size
+
+    result = [chunk_size] * n_full_chunks
+    if remainder > 0:
+        result.append(remainder)
+
+    return result
+
+
+def handle_plot_exception(func: Callable[..., Any]) -> Callable[..., Any | None]:
     """Decorator to handle all exceptions in plotting functions."""
 
-    def wrapper(*args, **kwargs):
+    def wrapper(*args: Any, **kwargs: Any) -> Any | None:
         try:
             return func(*args, **kwargs)
         except Exception as e:
@@ -177,12 +164,12 @@ def handle_plot_exception(func):
     return wrapper
 
 
-def set_default_font_family():
+def set_default_font_family() -> None:
     """Set the matplotlib default font family to Latin Modern sans."""
     rc("font", **{"family": "serif", "serif": ["Latin Modern sans"]})
 
 
-def url_download(url, data_dir, fname=None, chunk_size=1024):
+def url_download(url: str, data_dir: str, fname: str | None = None, chunk_size: int = 1024) -> str:
     """Downloads file from url to data_dir.
 
     Parameters
@@ -196,13 +183,13 @@ def url_download(url, data_dir, fname=None, chunk_size=1024):
     chunk_size : int, optional
         Chunk size for downloading, by default 1024
 
-    References
-    [1] - https://gist.github.com/yanqd0/c13ed29e29432e3cf3e7c38467f42f51
-
     Returns
     -------
-    str
-        File name.
+    File name of downloaded file.
+
+    References
+    ----------
+    [1] - https://gist.github.com/yanqd0/c13ed29e29432e3cf3e7c38467f42f51
 
     """
     if not os.path.exists(data_dir):
@@ -232,57 +219,66 @@ def url_download(url, data_dir, fname=None, chunk_size=1024):
     return fname
 
 
-def make_tar_file(base_path=None, tar_name=None, exclude=None, include=None):
-    current_dir = os.getcwd()
+def create_tar_file(
+    source_dir: str | Path,
+    output_tar: str | Path,
+    exclude: list[str] | None = None,
+    compression: Literal["", "gz", "bz2", "xz"] = "gz",
+) -> None:
+    """Create a tar archive from a directory, excluding specified files/directories.
 
-    if base_path is None:
-        base_path = os.path.basename(current_dir)
+    Parameters
+    ----------
+    source_dir : str or Path
+        Path to the directory to archive.
+    output_tar : str or Path
+        Path for the output tar file. If compression is specified, appropriate
+        extension (.tar.gz, .tar.bz2, .tar.xz) should be included.
+    exclude : list of str, optional
+        List of file or directory names to exclude from the archive. Names are
+        matched against any part of the relative path. For example, if
+        "__pycache__" is in the exclude list, all __pycache__ directories at
+        any level will be excluded. Default is None (no exclusions).
+    compression : {"", "gz", "bz2", "xz"}, default "gz"
+        Compression algorithm to use.
 
-    if tar_name is None:
-        tar_name = f"{base_path}.tar"
+    Notes
+    -----
+    The exclusion mechanism checks each component of a file's path. If any
+    component matches a name in the exclude list, the entire path is excluded.
+    This means that specifying "temp" will exclude:
+        - A file named "temp" in the root directory
+        - A directory named "temp" anywhere in the tree
+        - All contents within any "temp" directory
 
-    try:
-        os.remove(tar_name)
-    except FileNotFoundError:
-        pass
+    Returns
+    -------
+    None
 
-    if exclude is None:
-        exclude = []
+    """
+    source_path = Path(source_dir)
+    output_path = Path(output_tar)
 
-    if include is None:
-        include = []
+    exclude_set = set(exclude or [])
 
-    include += subprocess.check_output("git ls-files", shell=True).splitlines()
-    include += subprocess.check_output("git ls-files --others --exclude-standard", shell=True).splitlines()
+    mode: Literal["w", "w:gz", "w:bz2", "w:xz"]
+    if compression == "":
+        mode = "w"
+    elif compression == "gz":
+        mode = "w:gz"
+    elif compression == "bz2":
+        mode = "w:bz2"
+    else:
+        mode = "w:xz"
 
-    include = list(set(include))
+    def filter_func(tarinfo: tarfile.TarInfo) -> tarfile.TarInfo | None:
+        rel_path = Path(tarinfo.name).relative_to(source_path.name)
 
-    for i, inc in enumerate(include):
-        try:
-            include[i] = str(inc, "utf-8")
-        except TypeError:
-            pass
+        for part in rel_path.parts:
+            if part in exclude_set:
+                return None
 
-        include[i] = f"{base_path}/{include[i]}"
+        return tarinfo
 
-    os.chdir("..")
-
-    with tarfile.open(tar_name, "w") as tar:
-        for file in include:
-            skip_file = False
-
-            for exclude_dir in exclude:
-                if exclude_dir in file:
-                    skip_file = True
-                    break
-
-            if not skip_file:
-                try:
-                    tar.add(file)
-                except FileNotFoundError:
-                    logging.warning(f"File {file} not found.")
-            else:
-                skip_file = False
-
-    os.system(f"mv {tar_name} {base_path}/")
-    os.chdir(current_dir)
+    with tarfile.open(str(output_path), mode) as tar:
+        tar.add(str(source_path), arcname=source_path.name, filter=filter_func)

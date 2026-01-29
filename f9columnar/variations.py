@@ -305,7 +305,7 @@ def _run_vary_func(
     variation: str = "nominal",
 ) -> None:
     # before processing, record event counts
-    if varied_arrays.count_events:
+    if varied_arrays.count_events and not obj._skip_auto_count:
         start_event_n = len(group_arrays)
         start_groups_n = group_arrays.count_group_particles()
 
@@ -313,7 +313,7 @@ def _run_vary_func(
     result = func(obj, group_arrays)
 
     # after processing, record event counts
-    if varied_arrays.count_events:
+    if varied_arrays.count_events and not obj._skip_auto_count:
         obj.set_event_count(start_event_n, len(result[return_key]), group="event")
         end_groups_n = result[return_key].count_group_particles()
 
@@ -395,11 +395,8 @@ def vary(
         def wrapper(obj: Processor, arrays: VariedArrays | GroupArrays) -> dict[str, VariedArrays]:
             variation_map: VariationMap | None = obj.variation_map
 
-            if obj.name == "PCFTbJetVeto":
-                pass
-
             if variation_map is None or obj.disable_variations:
-                return count_events(func, disable=disable_count_events)(obj, arrays)
+                return count_events(func, disable=disable_count_events or obj._skip_auto_count)(obj, arrays)
             elif isinstance(arrays, GroupArrays):
                 varied_arrays = _build_varied_arrays(arrays, nominal_only=obj.nominal_only)
                 is_setup = True
@@ -459,6 +456,7 @@ def vary(
 
             return {return_key: varied_arrays}
 
+        wrapper._applied_vary_decorator = True  # type: ignore[attr-defined]
         return wrapper
 
     return decorator

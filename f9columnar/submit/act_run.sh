@@ -1,53 +1,43 @@
+export OMP_NUM_THREADS=$THREAD_COUNT
+export UV_CACHE_DIR="/tmp/uv-cache"
+export CURRENT_DIR=$(pwd)
+
 START_TIME=$(date -u +%s)
-echo
 
 echo "Input files:"
 ls -a
-
-echo
-echo "Preparing..."
 echo
 
-mkdir venv
-tar -xzf $VENV_TAR -C venv
-source venv/bin/activate
-conda-unpack
+echo "Extracting code..."
+tar -xf $TAR_NAME
+cd $CODE_FOLDER
 
-export NUMEXPR_NUM_THREADS=$THREAD_COUNT
-export NUMEXPR_MAX_THREADS=$THREAD_COUNT
-export OMP_NUM_THREADS=$THREAD_COUNT
-export MKL_NUM_THREADS=$THREAD_COUNT
-export OPENBLAS_NUM_THREADS=$THREAD_COUNT
-export VECLIB_MAXIMUM_THREADS=$THREAD_COUNT
+echo "Activating virtual environment..."
+source /app/.venv/bin/activate
 
-tar -xf out/$TAR_NAME
-cd $CURRENT_DIR
+echo "Installing F9Columnar..."
+uv pip install ./F9Columnar --no-deps --target=/tmp/site-packages
 
-export PYTHONPATH="$WORKING_DIR:$PYTHONPATH"
+echo "Installing external analysis..."
+uv pip install . --no-deps --target=/tmp/site-packages
+
+export PYTHONPATH=/tmp/site-packages:$PYTHONPATH
 
 echo "Running..."
-echo
+python -m f9columnar.submit.act_run --job_name $JOB_NAME --data_dir $CURRENT_DIR --save_path $CURRENT_DIR/out
 
-python3 $EXECUTABLE_PATH/act_run.py --run_name $RUN_NAME
-
-if [ $? != 0 ]; then
-    exit 1
-fi
-
-echo
 echo "Done running!"
-echo
-
 cd ..
 
-mv $CURRENT_DIR/out/* .
+echo "Creating output archive..."
+tar -czf out.tar.gz out/
 
 echo "Output files:"
-ls -a
-
+ls -a out/
+ls -lh out.tar.gz
 echo
+
 END_TIME=$(date -u +%s)
 ELAPSED=$(($END_TIME - $START_TIME))
 echo "Total execution time: $ELAPSED seconds."
-echo
 echo "Finished!"

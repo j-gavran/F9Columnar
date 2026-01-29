@@ -1,94 +1,107 @@
 import glob
 import logging
 import os
+import re
+import tarfile
+from dataclasses import dataclass
 
-from f9columnar.utils.helpers import dump_pickle, load_pickle
+import hist
+
+from f9columnar.histograms import combine_saved_hists
+from f9columnar.utils.helpers import dump_pickle
+
+
+@dataclass
+class ProcessDirectory:
+    process_name: str
+
+    def __post_init__(self) -> None:
+        self._files: list[str] = []
+
+    def add_files(self, files_path: str) -> None:
+        extracted_files = glob.glob(f"{files_path}/out/*")
+        self._files.extend(extracted_files)
+
+    def get_hists(self) -> list[str]:
+        return [f for f in self._files if f.endswith("_hists.p")]
+
+    def get_json_files(self) -> list[str]:
+        return [f for f in self._files if f.endswith(".json")]
+
+    def get_cut_flow(self) -> tuple[list[str], list[str]]:
+        json_files = self.get_json_files()
+
+        cut_flow_files, time_flow_files = [], []
+        for f in json_files:
+            if os.path.basename(f).startswith("cut_flow_"):
+                cut_flow_files.append(f)
+            elif os.path.basename(f).startswith("time_flow_"):
+                time_flow_files.append(f)
+            else:
+                continue
+
+        return cut_flow_files, time_flow_files
 
 
 class ActMerger:
-    def __init__(self, run_name, save=True):
-        self.run_name = run_name
-        self.save = save
+    def __init__(self, submit_dir: str, job_name: str) -> None:
+        job_submit_dir = os.path.join(submit_dir, job_name)
 
-    def merge(self):
-        out_dir = f"out/{self.run_name}"
+        self.jobs_dir = os.path.join(job_submit_dir, "jobs")
+        self.job_name = "seesaw_validation"
 
-        dirs = [f.path for f in os.scandir(out_dir) if f.is_dir()]
+        self.output_dir = os.path.join(job_submit_dir, "out")
+
+        self.merged_dir = os.path.join(job_submit_dir, "merged")
+        os.makedirs(self.merged_dir, exist_ok=True)
+
+        if not os.path.exists(self.output_dir):
+            raise ValueError(f"Output directory {self.output_dir} does not exist!")
+
+    def _extract_tar(self, file_path: str, output_dir: str) -> None:
+        with tarfile.open(file_path, "r:gz") as tar:
+            tar.extractall(path=output_dir)
+
+    def _search_process_name(self, dir_name: str) -> str:
+        match = re.search(rf"f9col_(.*?)_{self.job_name}", dir_name)
+        if match:
+            result = match.group(1)
+            return result
+        else:
+            raise ValueError(f"Could not find job name in directory name {dir_name}!")
+
+    def merge(self) -> None:
+        dirs = [f.path for f in os.scandir(self.output_dir) if f.is_dir()]
+
+        if len(dirs) == 0:
+            raise ValueError(f"No output directories found in {self.output_dir}!")
+
         logging.info(f"Found {len(dirs)} output directories.")
 
-        output_pickles = []
-        for d in dirs:
-            p_files = glob.glob(f"{d}/*.p")
+        grouped_by_process: dict[str, ProcessDirectory] = {}
 
-            if len(p_files) == 0:
-                logging.warning(f"No output pickles found in {d}!")
+        for out_dir in dirs:
+            tar_file = os.path.join(out_dir, "out.tar.gz")
+            self._extract_tar(tar_file, out_dir)
 
-            output_pickles.append(p_files)
+            process_name = self._search_process_name(out_dir)
 
-        assert len(dirs) == len(output_pickles), "Number of directories and pickles do not match!"
+            if process_name not in grouped_by_process:
+                grouped_by_process[process_name] = ProcessDirectory(process_name)
 
-        merged_outputs = {}
+            grouped_by_process[process_name].add_files(out_dir)
 
-        for output_pickles_lst in output_pickles:
-            for f_name in output_pickles_lst:
-                key = os.path.basename(f_name)[:-2]
-                if key not in merged_outputs:
-                    merged_outputs[key] = []
-
-                merged_outputs[key].append(load_pickle(f_name))
-
-        for k in merged_outputs.keys():
-            logging.info(f"Found {len(merged_outputs[k])} outputs for {k}.")
-
-        if self.save:
-            logging.info(f"Saving merged outputs to {out_dir}/merged_outputs.p.")
-            dump_pickle(f"{out_dir}/merged_outputs.p", {"outputs": merged_outputs})
-
-        return merged_outputs
-
-
-def merge_batch_histograms(merged_pickle, output_key, return_data=True):
-    """Merge output histograms from act_merge.
-
-    Parameters
-    ----------
-    merged_pickle : str
-        Path to the merged pickle file.
-    output_key : str
-        Key of the output histograms (i.e. "el_histograms").
-    return_data : bool, optional
-        If True pop data key from merged and return it, by default True.
-
-    Returns
-    -------
-    dict or (dict, dict)
-        Merged (summed) histograms for each variable in each histogram name.
-    """
-    merged = load_pickle(merged_pickle)
-
-    outputs = merged["outputs"]
-    hists = outputs[output_key]
-
-    merge_hist_dct = {}
-    for hs in hists:
-        for hist_name, hist_dct in hs.items():
-            if len(hist_dct) == 0:
+        merged_hists_by_process: dict[str, dict[str, dict[str, hist.Hist]]] = {}
+        for process_name, process_dir in grouped_by_process.items():
+            hists_files = process_dir.get_hists()
+            if len(hists_files) == 0:
                 continue
 
-            if hist_name not in merge_hist_dct:
-                merge_hist_dct[hist_name] = {}
+            merged_hists_by_process[process_name] = combine_saved_hists(files=hists_files)
 
-            for var_name, var_hist in hist_dct.items():
-                if var_name not in merge_hist_dct[hist_name]:
-                    merge_hist_dct[hist_name][var_name] = []
-
-                merge_hist_dct[hist_name][var_name].append(var_hist)
-
-    for hist_name, var_dct in merge_hist_dct.items():
-        for var_name, var_hist_lst in var_dct.items():
-            merge_hist_dct[hist_name][var_name] = sum(var_hist_lst)
-
-    if return_data:
-        return merge_hist_dct, merge_hist_dct.pop("Data")
-    else:
-        return merge_hist_dct
+        if len(merged_hists_by_process) == 0:
+            logging.warning("No histograms found to merge.")
+        else:
+            merged_hists_path = os.path.join(self.merged_dir, f"{self.job_name}_merged_hists.p")
+            dump_pickle(merged_hists_path, merged_hists_by_process)
+            logging.info(f"Merged histograms saved to {merged_hists_path}.")

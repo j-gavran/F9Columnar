@@ -1,15 +1,19 @@
+from __future__ import annotations
+
 import copy
 import glob
 import logging
 import os
+import subprocess
 import time
+from io import StringIO
 
 import pandas as pd
 
-CLUSTERS = {
+ACT_CLUSTERS = {
     "pikolit": "https://pikolit.ijs.si/batch",
     "rebula": "https://rebula.ijs.si/batch",
-    "nsc": " https://nsc.ijs.si/gridlong",
+    "nsc": "https://nsc.ijs.si/gridlong",
     "arnes": "https://hpc.arnes.si/all",
     "vega01": "https://arc01.vega.izum.si/cpu",
     "vega02": "https://arc02.vega.izum.si/cpu",
@@ -17,19 +21,19 @@ CLUSTERS = {
 
 
 class ActInterface:
-    def __init__(self, jobs_dir):
-        self.jobs_dir = jobs_dir
-        self.run_name = jobs_dir.split("/")[-1]
+    def __init__(self, submit_dir: str, job_name: str) -> None:
+        job_submit_dir = os.path.join(submit_dir, job_name)
 
-        self.output_dir = f"out/{self.run_name}"
+        self.jobs_dir = os.path.join(job_submit_dir, "jobs")
+        self.job_name = job_name
+
+        self.output_dir = os.path.join(job_submit_dir, "out")
         os.makedirs(self.output_dir, exist_ok=True)
 
-        self.state = None
-
-    def get_jobs(self):
+    def get_jobs(self) -> list[str]:
         return glob.glob(f"{self.jobs_dir}/*.xrsl")
 
-    def get_downloaded(self, basename=False):
+    def get_downloaded(self, basename: bool = False) -> list[str]:
         downloaded_dirs = glob.glob(f"{self.output_dir}/*")
 
         if basename:
@@ -37,33 +41,54 @@ class ActInterface:
 
         return downloaded_dirs
 
-    def read_state(self):
-        os.system(f"act stat -a > {self.output_dir}/act_stat.txt")
-
+    def read_state(self) -> pd.DataFrame | str:
         try:
-            self.state = pd.read_csv(f"{self.output_dir}/act_stat.txt", delimiter=r"\s+").iloc[1:]
+            result = subprocess.run(
+                ["act", "stat", "-a"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+
+            if result.returncode != 0:
+                logging.info(f"act stat failed with return code: {result.returncode}")
+                logging.info(f"stderr: {result.stderr}")
+                return "error"
+
+            state = pd.read_csv(StringIO(result.stdout), delimiter=r"\s+").iloc[1:]
+            state = state[state["jobname"].str.contains(rf"{self.job_name}_\d+", regex=True)]
+
+        except subprocess.TimeoutExpired:
+            logging.info("act stat timed out.")
+            return "error"
         except pd.errors.EmptyDataError:
-            self.state = None
+            return "valid"
+        except Exception as e:
+            logging.info(f"Unexpected error in act stat: {e}.")
+            return "error"
 
-        os.system(f"rm -f {self.output_dir}/act_stat.txt")
-
-        return self.state
+        return state
 
 
 class ActBatchSubmitter(ActInterface):
-    def __init__(self, jobs_dir, cluster_names=None):
-        super().__init__(jobs_dir)
+    def __init__(self, submit_dir: str, job_name: str, cluster_names: list[str] | None = None) -> None:
+        super().__init__(submit_dir, job_name)
 
         if cluster_names is None:
-            cluster_names = list(CLUSTERS.keys())
+            cluster_names = list(ACT_CLUSTERS.keys())
 
-        cluster_lst = [CLUSTERS[cluster_name] for cluster_name in cluster_names]
+        cluster_lst = [ACT_CLUSTERS[cluster_name] for cluster_name in cluster_names]
 
         logging.info(f"Submitting to clusters: {', '.join(cluster_names)}")
 
         self.cluster_lst = ",".join(cluster_lst) if cluster_lst is not None else None
 
-    def submit(self, jobs_lst=None, exclude_downloaded=True, exclude_jobs_lst=None):
+    def submit(
+        self,
+        jobs_lst: list[str] | None = None,
+        exclude_downloaded: bool = False,
+        exclude_jobs_lst: list[str] | None = None,
+    ) -> ActBatchSubmitter | None:
         if jobs_lst is None:
             jobs_lst = self.get_jobs()
 
@@ -85,15 +110,17 @@ class ActBatchSubmitter(ActInterface):
 
 
 class ActBatchGetter(ActInterface):
-    def __init__(self, jobs_dir):
-        super().__init__(jobs_dir)
+    def __init__(self, submit_dir: str, job_name: str) -> None:
+        super().__init__(submit_dir, job_name)
 
-    def get(self, ids_lst=None, clean=False):
+    def get(self, ids_lst: list[str] | None = None, clean: bool = False) -> ActBatchGetter | None:
         if ids_lst is None:
             df = self.read_state()
+
+            if isinstance(df, str):
+                return None
+
             ids_lst = df[(df["State"] == "Finished") & (df["arcstate"] == "done")]["id"].values.tolist()
-        else:
-            assert type(ids_lst) is list
 
         if len(ids_lst) == 0:
             return None
@@ -115,22 +142,29 @@ class ActBatchGetter(ActInterface):
 
 
 class ActDriver(ActInterface):
-    def __init__(self, jobs_dir, cluster_names=None, max_resub=3, refresh_time=5.0):
-        super().__init__(jobs_dir)
-        logging.info(f"[green][bold]Activating act driver for {self.run_name}![/bold][/green]")
+    def __init__(
+        self,
+        submit_dir: str,
+        job_name: str,
+        cluster_names: list[str] | None = None,
+        max_resub: int = 3,
+        refresh_time: int = 5,
+    ) -> None:
+        super().__init__(submit_dir, job_name)
+        logging.info(f"[green][bold]Activating act driver for {self.job_name}![/bold][/green]")
 
         self.max_resub = max_resub
         self.refresh_time = refresh_time
 
-        self.submitter = ActBatchSubmitter(jobs_dir, cluster_names)
-        self.getter = ActBatchGetter(jobs_dir)
+        self.submitter = ActBatchSubmitter(submit_dir, job_name, cluster_names)
+        self.getter = ActBatchGetter(submit_dir, job_name)
 
         self.all_jobs = self.get_jobs()
         self.all_jobs_dct = {".".join(os.path.basename(job).split(".")[:-1]): job for job in self.all_jobs}
 
         self.max_resub_dct = {job: 0 for job in self.all_jobs_dct.keys()}
 
-    def _get_missing(self, remove=False):
+    def _get_missing(self, remove: bool = False) -> list[str]:
         downloaded_dirs = self.get_downloaded()
 
         missing = []
@@ -161,7 +195,7 @@ class ActDriver(ActInterface):
 
         return missing
 
-    def _resub_mising(self, missing):
+    def _resub_missing(self, missing: list[str]) -> ActDriver:
         resub_missing = copy.deepcopy(missing)
 
         for m in missing:
@@ -179,7 +213,7 @@ class ActDriver(ActInterface):
 
         return self
 
-    def _get(self, df):
+    def _get(self, df: pd.DataFrame) -> ActDriver:
         done_df = df[(df["State"] == "Finished") & (df["arcstate"] == "done")]
         done_ids, done_names = done_df["id"], done_df["jobname"]
 
@@ -195,7 +229,7 @@ class ActDriver(ActInterface):
 
         return self
 
-    def _get_failed(self, df):
+    def _get_failed(self, df: pd.DataFrame) -> pd.DataFrame | None:
         failed_df = df[(df["State"] == "Failed") & (df["arcstate"] == "failed")]
         failed_names = failed_df["jobname"].values.tolist()
 
@@ -205,7 +239,7 @@ class ActDriver(ActInterface):
 
         return None
 
-    def _submit(self, df):
+    def _submit(self, df: pd.DataFrame) -> ActDriver:
         job_names = list(self.all_jobs_dct.keys())
         present_job_names = list(set(df["jobname"].values.tolist()))
 
@@ -218,18 +252,15 @@ class ActDriver(ActInterface):
 
         return self
 
-    def _get_states(self, run_df, as_dict=False):
+    def _get_states(self, run_df: pd.DataFrame) -> tuple[str, str]:
         state, arc_state = run_df["State"].value_counts().to_dict(), run_df["arcstate"].value_counts().to_dict()
-
-        if as_dict:
-            return state, arc_state
 
         state_str = ", ".join([f"{k.lower()}: {v}" for k, v in state.items()])
         arc_state_str = ", ".join([f"{k.lower()}: {v}" for k, v in arc_state.items()])
 
         return state_str, arc_state_str
 
-    def _run(self, run_df):
+    def _run(self, run_df: pd.DataFrame) -> ActDriver | None:
         self._submit(run_df)
 
         self._get(run_df)
@@ -240,41 +271,48 @@ class ActDriver(ActInterface):
             return None
 
         missing = self._get_missing(remove=True)
-        self._resub_mising(missing)
+        self._resub_missing(missing)
 
         return self
 
-    def run(self):
-        logging.info(f"Starting act driver for {self.run_name}!")
+    def run(self) -> ActDriver:
+        logging.info(f"Starting act driver for {self.job_name}!")
 
         n_all_jobs, n_steps = len(self.all_jobs), 0
 
         while True:
-            df = self.read_state()
+            state = self.read_state()
+            is_str_state = isinstance(state, str)
 
-            if df is None and n_steps == 0:
+            if is_str_state and n_steps == 0:
                 self.submitter.submit(exclude_downloaded=True)
                 n_steps += 1
                 continue
 
-            if df is None and n_steps != 0:
+            if is_str_state and state == "valid" and n_steps != 0:
                 logging.info("[green][bold]Done with all jobs![/bold][/green]")
                 break
 
-            run_df = df[df["jobname"].str.contains(self.run_name)]
+            if is_str_state and state == "error":
+                time.sleep(self.refresh_time)
+                n_steps += 1
+                continue
 
-            if len(run_df) == 0 and n_steps != 0:
+            if not isinstance(state, pd.DataFrame):
+                raise RuntimeError("Unexpected state type returned from read_state()!")
+
+            if len(state) == 0 and n_steps != 0:
                 logging.info("[green][bold]Done with all jobs![/bold][/green]")
                 break
 
-            state_str, arc_state_str = self._get_states(run_df)
+            state_str, arc_state_str = self._get_states(state)
             logging.info(f"[bold]State[/bold] - {state_str} | [bold]Arcstate[/bold] - {arc_state_str}")
 
             if n_steps != 0:
-                finished_jobs = n_all_jobs - len(run_df)
+                finished_jobs = n_all_jobs - len(state)
                 logging.info(f"[bold]Progress:[/bold] {finished_jobs}/{n_all_jobs} | {finished_jobs / n_all_jobs:.2%}")
 
-            run_return = self._run(run_df)
+            run_return = self._run(state)
 
             if run_return is None:
                 break

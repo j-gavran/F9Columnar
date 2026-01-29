@@ -1,21 +1,23 @@
 from __future__ import annotations
 
 import copy
+import glob
 import logging
 import os
 from abc import ABC, abstractmethod
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from torch.utils.data import DataLoader
 
+from f9columnar.analysis.config import SamplesConfig, XsecConfig, apply_sample_config_selection
+from f9columnar.analysis.rucio import RucioDB, make_rucio_url
+from f9columnar.analysis.utils import get_luminosity, get_year_from_campaign
 from f9columnar.hdf5_dataloader import get_hdf5_dataloader
 from f9columnar.processors import ProcessorsGraph
 from f9columnar.root_dataloader import get_root_dataloader
-from f9columnar.utils.config_utils import apply_config_to_db
-from f9columnar.utils.rucio_db import RucioDB
-from f9columnar.utils.rucio_utils import make_rucio_url
-from f9columnar.utils.xsec_db import XsecDB
+from f9columnar.utils.helpers import dump_pickle, load_pickle, split_by_chunk
 
 
 class PhysicsDataset(ABC):
@@ -175,23 +177,76 @@ class Hdf5PhysicsDataset(PhysicsDataset):
 
 
 class NtuplePhysicsDataset(PhysicsDataset):
-    def __init__(self, name: str, is_data: bool, dataset_selection: pd.DataFrame) -> None:
+    def __init__(self, name: str, is_data: bool, dataset_selection: pd.DataFrame, use_weights: bool = False) -> None:
         super().__init__(name, is_data=is_data)
         self.dataset_selection = dataset_selection
 
+        self.use_weights = use_weights
+        self.sample_weights: dict[str, float] | None = None
+
+    def _to_base_root_file(self, root_file: str) -> str:
+        return os.path.basename(root_file).replace(".tree.root", "").replace(".tree_metadata.root", "")
+
     def _setup_file_desc_dct(self) -> dict[str, Any]:
-        pop_attrs = ["dataloader", "num_entries", "file_desc_dct", "dataset_selection"]
-        file_desc_dct = {}
+        pop_attrs = [
+            "dataloader",
+            "dataloader_config",
+            "sample_weights",
+            "num_entries",
+            "file_desc_dct",
+            "dataset_selection",
+        ]
 
         root_files = self.dataset_selection["root_file"]
 
+        file_desc_dct = {}
         for root_file in root_files:
             dct = copy.deepcopy(self.__dict__)
+
+            base_root_file = self._to_base_root_file(root_file)
+            file_info_row = self.dataset_selection[self.dataset_selection["full_file_name"] == base_root_file]
+
+            if len(file_info_row) == 0:
+                raise ValueError(f"No matching entry in dataset selection for file {base_root_file}!")
 
             for attr in pop_attrs:
                 dct.pop(attr, None)
 
-            file_desc_dct[os.path.basename(root_file)] = dct
+            year = file_info_row["year"].values[0]
+            if pd.isna(year):
+                year = None
+
+            dsid = file_info_row["dsid"].values[0]
+            if pd.isna(dsid):
+                dsid = None
+            else:
+                dsid = int(dsid)
+
+            campaign = file_info_row["campaign"].values[0]
+            if pd.isna(campaign):
+                campaign = None
+
+            user = file_info_row["user"].values[0]
+            if pd.isna(user):
+                user = None
+
+            if year is None:
+                year = get_year_from_campaign(campaign)
+
+            extra_info = {
+                "year": year,
+                "dsid": dsid,
+                "campaign": campaign,
+                "user": user,
+                "is_ntuples": True,
+            }
+
+            if self.sample_weights is not None:
+                extra_info["sample_weight"] = self.sample_weights[base_root_file]
+
+            dct = dct | extra_info
+
+            file_desc_dct[base_root_file] = dct
 
         return file_desc_dct
 
@@ -206,8 +261,21 @@ class NtuplePhysicsDataset(PhysicsDataset):
 
         return self
 
+    def set_root_files_path(self, base_file_path: str) -> None:
+        root_files = self.dataset_selection["root_file"].tolist()
+        new_root_files = [os.path.join(base_file_path, os.path.basename(f)) for f in root_files]
+        self.dataset_selection["root_file"] = new_root_files
+
     def init_dataloader(self, processors: ProcessorsGraph | None = None) -> NtuplePhysicsDataset:
         root_files = self.dataset_selection["root_file"].tolist()
+
+        column_values = self.dataset_selection.columns.values.tolist()
+        if "start" in column_values and "stop" in column_values:
+            root_file_ranges = {
+                row["root_file"]: (row["start"], row["stop"]) for _, row in self.dataset_selection.iterrows()
+            }
+        else:
+            root_file_ranges = None
 
         self.dataloader, self.num_entries, _ = get_root_dataloader(
             self.name,
@@ -219,6 +287,7 @@ class NtuplePhysicsDataset(PhysicsDataset):
             filter_name=self.dataloader_config.pop("filter_name", None),
             root_files_desc_dct=self.file_desc_dct,
             partition_size=self.dataloader_config.pop("partition_size", None),
+            file_entry_ranges=root_file_ranges,
             **self.dataloader_config,
         )
 
@@ -226,24 +295,24 @@ class NtuplePhysicsDataset(PhysicsDataset):
 
 
 class NtupleMCDataset(NtuplePhysicsDataset):
-    def __init__(self, name: str, dataset_selection: pd.DataFrame, use_weights: bool = True) -> None:
-        super().__init__(name=name, dataset_selection=dataset_selection, is_data=False)
-        self.use_weights = use_weights
-
-        self.sample_weights: dict[str, float] | None = None
-
-        if use_weights:
+    def __init__(self, name: str, dataset_selection: pd.DataFrame, use_weights: bool = False) -> None:
+        super().__init__(name=name, dataset_selection=dataset_selection, is_data=False, use_weights=use_weights)
+        if self.use_weights:
             self.sample_weights = self._setup_weights()
 
     def _setup_weights(self) -> dict[str, float]:
         root_files = self.dataset_selection["root_file"]
+        campaigns = self.dataset_selection["campaign"]
 
         eff_xsecs = self.dataset_selection["eff_xsec"]
         sows = self.dataset_selection["initial_sow"]
 
-        sample_weights = {}
-        for root_file, eff_xsec, sow in zip(root_files, eff_xsecs, sows):
-            sample_weights[os.path.basename(root_file)] = eff_xsec / sow
+        sample_weights: dict[str, float] = {}
+        for root_file, campaign, eff_xsec, sow in zip(root_files, campaigns, eff_xsecs, sows):
+            base_root_file = self._to_base_root_file(root_file)
+
+            luminosity = get_luminosity(campaign)
+            sample_weights[base_root_file] = luminosity * eff_xsec / sow
 
         return sample_weights
 
@@ -316,14 +385,6 @@ class DatasetBuilder(ABC):
     def __init__(self, data_path: str | None = None) -> None:
         self.data_path = data_path
 
-        if self.data_path is not None:
-            self.data_path = data_path
-        else:
-            self.data_path = os.environ.get("DATA_PATH", None)
-
-        if self.data_path is None:
-            raise ValueError("DATA_PATH not set!")
-
     @abstractmethod
     def build_mc_datasets(self):
         """Build MC datasets. Returns a list of MCDataset instances."""
@@ -350,7 +411,7 @@ class DatasetBuilder(ABC):
         pass
 
     @abstractmethod
-    def init(self, processors: ProcessorsGraph | None = None):
+    def init(self, processors: ProcessorsGraph | None = None) -> tuple[list[NtupleMCDataset], list[NtupleDataDataset]]:
         """Initialize dataloaders."""
         pass
 
@@ -358,32 +419,78 @@ class DatasetBuilder(ABC):
 class NtupleDatasetBuilder(DatasetBuilder):
     def __init__(
         self,
-        config_name: str | None = None,
+        samples_config: SamplesConfig | None = None,
+        xsec_config: XsecConfig | None = None,
         data_path: str | None = None,
         ntuple_location: str | None = None,
-        max_root_files: int | None = None,
-        pmg_mc: str = "mc16",
-        df_id: str = "hist",
+        events_per_job: int | None = None,
+        df_id: str = "hists",
+        pickle_path: str | None = None,
     ) -> None:
-        super().__init__(data_path=data_path)
+        super().__init__(data_path)
         self.ntuple_location = ntuple_location
+        self.events_per_job = events_per_job
+        self.df_id = df_id
+        self.pickle_path = pickle_path
 
-        if self.ntuple_location is not None:
-            self.ntuple_location = ntuple_location
+        build_mode = False
+        if samples_config is not None and xsec_config is not None:
+            build_mode = True
+
+        if build_mode:
+            logging.info("DatasetBuilder initialized in build mode.")
+
+            if samples_config is None:
+                raise ValueError("samples_config should be provided in build mode!")
+
+            if xsec_config is None:
+                raise ValueError("xsec_config should be provided in build mode!")
+
+            self._build_obj(samples_config, xsec_config)
         else:
-            self.ntuple_location = os.environ.get("NTUPLE_LOCATION", None)
+            logging.info("DatasetBuilder initialized in load mode.")
 
-        self.rucio_db: pd.DataFrame = RucioDB(data_path=self.data_path)(df_id)
+    def _build_obj(self, samples_config: SamplesConfig, xsec_config: XsecConfig) -> None:
+        if self.ntuple_location is None:
+            env_ntuple_location = os.environ.get("COLUMNAR_NTUPLE_LOCATION", None)
 
-        if config_name:
-            self.rucio_db = apply_config_to_db(config_name, self.rucio_db)
+            if env_ntuple_location is None:
+                raise ValueError("COLUMNAR_NTUPLE_LOCATION environment variable not set!")
 
-        self.max_root_files = max_root_files
+            self.ntuple_location = env_ntuple_location
 
-        self.xsec_db: pd.DataFrame = XsecDB(pmg_mc)()
+        rucio_df = RucioDB(self.data_path).to_dataframe(self.df_id)
+        self.rucio_df = apply_sample_config_selection(samples_config, rucio_df)
+
+        self.xsec_config = xsec_config
 
         self.mc_datasets: list[NtupleMCDataset] | list[NtupleMergedPhysicsDataset] = []
         self.data_datasets: list[NtupleDataDataset] | list[NtupleMergedPhysicsDataset] = []
+
+        self._merged: bool = False
+
+        if self.pickle_path is not None:
+            logging.info("Saving DatasetBuilder object to pickle file.")
+            pickle_dct = {
+                "rucio_df": self.rucio_df,
+                "xsec_config": self.xsec_config.to_dict(),
+                "ntuple_location": self.ntuple_location,
+                "max_root_files": self.max_root_files,
+                "df_id": self.df_id,
+            }
+            dump_pickle(self.pickle_path, pickle_dct)
+
+    def load(self, pickle_path: str, data_path: str | None = None) -> NtupleDatasetBuilder:
+        pickle_dct = load_pickle(pickle_path)
+
+        self.rucio_df = pickle_dct["rucio_df"]
+        self.xsec_config = XsecConfig().from_dict(pickle_dct["xsec_config"])
+        self.ntuple_location = pickle_dct["ntuple_location"]
+        self.max_root_files = pickle_dct["max_root_files"]
+        self.df_id = pickle_dct["df_id"]
+        self.data_path = data_path
+
+        return self
 
     def _make_root_files(
         self,
@@ -402,7 +509,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
                 root_files.append(make_rucio_url(user, root_file))
         else:
             if self.ntuple_location is None:
-                raise ValueError("NTUPLE_LOCATION not set!")
+                raise ValueError("ntuple_location should be set!")
 
             root_files = [os.path.join(self.ntuple_location, root_file) for root_file in root_base_files]
 
@@ -411,29 +518,94 @@ class NtupleDatasetBuilder(DatasetBuilder):
         else:
             return root_files
 
-    def _split_for_max_root_files(self, df: pd.DataFrame) -> list[pd.DataFrame]:
-        if self.max_root_files is None:
-            raise ValueError("max_root_files should be set!")
+    def _split_events_per_job(self, df: pd.DataFrame) -> list[pd.DataFrame]:
+        if self.events_per_job is None:
+            raise ValueError("events_per_job is not set!")
 
-        split_df = []
+        total_events = int(df["n_events"].sum())
+        parts = split_by_chunk(total_events, self.events_per_job)
+        parts_ranges = list(zip([0] + np.cumsum(parts[:-1]).tolist(), np.cumsum(parts).tolist()))
 
-        for i in range(len(df) // self.max_root_files + 1):
-            split = df[i * self.max_root_files : (i + 1) * self.max_root_files]
-            if len(split) != 0:
-                split_df.append(split)
+        result_dfs = []
+        current_part_idx = 0
+        current_part_start, current_part_end = parts_ranges[current_part_idx]
+        current_df_rows = []
+        cumulative_events = 0
 
-        return split_df
+        for _, row in df.iterrows():
+            row_events = int(row["n_events"])
+            row_start = cumulative_events
+            row_end = cumulative_events + row_events
+
+            # check if this row spans multiple parts
+            while row_end > current_part_end and current_part_idx < len(parts_ranges):
+                # calculate how many events fit in current part
+                events_in_current_part = current_part_end - max(row_start, current_part_start)
+
+                if events_in_current_part > 0:
+                    # add portion of this row to current part with start/stop
+                    row_copy = row.copy()
+                    row_copy["start"] = max(0, current_part_start - row_start)
+                    row_copy["stop"] = row_copy["start"] + events_in_current_part
+                    current_df_rows.append(row_copy)
+
+                # save current part
+                if current_df_rows:
+                    result_dfs.append(pd.DataFrame(current_df_rows))
+                    current_df_rows = []
+
+                # move to next part
+                current_part_idx += 1
+                if current_part_idx < len(parts_ranges):
+                    current_part_start, current_part_end = parts_ranges[current_part_idx]
+                else:
+                    break
+
+            # add row to current part if it fits or partially fits
+            if current_part_idx < len(parts_ranges):
+                if row_end <= current_part_end:
+                    # entire row fits in current part
+                    row_copy = row.copy()
+                    row_copy["start"] = max(0, current_part_start - row_start)
+                    row_copy["stop"] = row_events
+                    current_df_rows.append(row_copy)
+                else:
+                    # remaining portion of row
+                    row_copy = row.copy()
+                    row_copy["start"] = max(0, current_part_start - row_start)
+                    row_copy["stop"] = row_copy["start"] + (current_part_end - max(row_start, current_part_start))
+                    current_df_rows.append(row_copy)
+
+            cumulative_events += row_events
+
+        # add remaining rows
+        if current_df_rows:
+            result_dfs.append(pd.DataFrame(current_df_rows))
+
+        return result_dfs if result_dfs else [df]
 
     def build_mc_datasets(self) -> list[NtupleMCDataset]:
         logging.info("[green]Building MC datasets![/green]")
 
-        mc_df = self.rucio_db[self.rucio_db["is_data"] == False]
+        mc_df = self.rucio_df[self.rucio_df["is_data"] == False]
 
         dataset_names = mc_df["dataset_name"].unique()
+
+        filter_local = False
+        if self.ntuple_location != "rucio":
+            filter_local = True
+            local_files = glob.glob(f"{self.ntuple_location}/*.tree.root")
+            present_base_files = {os.path.basename(f).replace(".tree.root", "") for f in local_files}
 
         mc_datasets = []
         for dataset_name in dataset_names:
             dataset_selection = mc_df[mc_df["dataset_name"] == dataset_name].copy()
+
+            if filter_local:
+                dataset_selection = dataset_selection[
+                    dataset_selection["full_file_name"].apply(lambda x: x in present_base_files)
+                ]
+                logging.info(f"{len(dataset_selection)} files found for dataset {dataset_name}.")
 
             full_file_names = dataset_selection["full_file_name"]
             users = dataset_selection["user"]
@@ -441,16 +613,19 @@ class NtupleDatasetBuilder(DatasetBuilder):
             dataset_selection["root_file"] = self._make_root_files(full_file_names, users)
 
             dsids = dataset_selection["dsid"].astype(int).tolist()
-            eff_xsecs = []
+            campaigns = dataset_selection["campaign"].astype(str).tolist()
 
-            for dsid in dsids:
-                eff_xsec = self.xsec_db[self.xsec_db["dataset_number"] == dsid]["effectiveCrossSection"]
-                eff_xsecs.append(eff_xsec.values[0])
+            eff_xsecs = []
+            for dsid, campaign in zip(dsids, campaigns):
+                run_period = "Run3" if "mc23" in campaign.lower() else "Run2"
+
+                eff_xsec = self.xsec_config.get(run_period, dsid)
+                eff_xsecs.append(eff_xsec)
 
             dataset_selection["eff_xsec"] = eff_xsecs
 
-            if self.max_root_files is not None:
-                dataset_selection = self._split_for_max_root_files(dataset_selection)
+            if self.events_per_job is not None:
+                dataset_selection = self._split_events_per_job(dataset_selection)
             else:
                 dataset_selection = [dataset_selection]
 
@@ -462,7 +637,13 @@ class NtupleDatasetBuilder(DatasetBuilder):
     def build_data_datasets(self) -> list[NtupleDataDataset]:
         logging.info("[green]Building data datasets![/green]")
 
-        data_df = self.rucio_db[self.rucio_db["is_data"] == True]
+        data_df = self.rucio_df[self.rucio_df["is_data"] == True]
+
+        filter_local = False
+        if self.ntuple_location != "rucio":
+            filter_local = True
+            local_files = glob.glob(f"{self.ntuple_location}/*.tree.root")
+            present_base_files = {os.path.basename(f).replace(".tree.root", "") for f in local_files}
 
         dataset_names = data_df["dataset_name"].unique()
 
@@ -470,13 +651,19 @@ class NtupleDatasetBuilder(DatasetBuilder):
         for dataset_name in dataset_names:
             dataset_selection = data_df[data_df["dataset_name"] == dataset_name].copy()
 
+            if filter_local:
+                dataset_selection = dataset_selection[
+                    dataset_selection["full_file_name"].apply(lambda x: x in present_base_files)
+                ]
+                logging.info(f"{len(dataset_selection)} files found for dataset {dataset_name}.")
+
             full_file_names = dataset_selection["full_file_name"]
             users = dataset_selection["user"]
 
             dataset_selection["root_file"] = self._make_root_files(full_file_names, users)
 
-            if self.max_root_files is not None:
-                dataset_selection = self._split_for_max_root_files(dataset_selection)
+            if self.events_per_job is not None:
+                dataset_selection = self._split_events_per_job(dataset_selection)
             else:
                 dataset_selection = [dataset_selection]
 
@@ -510,13 +697,15 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
         return self
 
-    def build(self, dataloader_config: dict[str, Any] | None = None, merge: bool = False) -> NtupleDatasetBuilder:
+    def _build(self, dataloader_config: dict[str, Any] | None = None, merge: bool = False) -> NtupleDatasetBuilder:
         self.mc_datasets = self.build_mc_datasets()
         self.data_datasets = self.build_data_datasets()
 
         self.setup_dataloaders(dataloader_config)
 
         if merge:
+            self._merged = True
+
             if len(self.mc_datasets) != 0:
                 self.mc_datasets = [NtupleMergedPhysicsDataset("MC", self.mc_datasets, is_data=False).merge()]
             else:
@@ -529,11 +718,35 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
         return self
 
-    def init(
+    def build_merged(self, dataloader_config: dict[str, Any] | None = None) -> NtupleDatasetBuilder:
+        return self._build(dataloader_config=dataloader_config, merge=True)
+
+    def build(self, dataloader_config: dict[str, Any] | None = None) -> NtupleDatasetBuilder:
+        return self._build(dataloader_config=dataloader_config, merge=False)
+
+    def init_merged(
         self, processors: ProcessorsGraph | None = None
-    ) -> tuple[
-        list[NtupleMCDataset] | list[NtupleMergedPhysicsDataset],
-        list[NtupleDataDataset] | list[NtupleMergedPhysicsDataset],
-    ]:
+    ) -> tuple[list[NtupleMergedPhysicsDataset], list[NtupleMergedPhysicsDataset]]:
+        if not self._merged:
+            raise ValueError("Datasets are not merged! Call build_merged() before init_merged()!")
+
         self.init_dataloaders(processors=processors)
-        return self.mc_datasets, self.data_datasets
+
+        if len(self.mc_datasets) > 0 and not isinstance(self.mc_datasets[0], NtupleMergedPhysicsDataset):
+            raise TypeError("MC datasets are not merged!")
+
+        if len(self.data_datasets) > 0 and not isinstance(self.data_datasets[0], NtupleMergedPhysicsDataset):
+            raise TypeError("Data datasets are not merged!")
+
+        return self.mc_datasets, self.data_datasets  # type: ignore[return-value]
+
+    def init(self, processors: ProcessorsGraph | None = None) -> tuple[list[NtupleMCDataset], list[NtupleDataDataset]]:
+        self.init_dataloaders(processors=processors)
+
+        if len(self.mc_datasets) > 0 and not isinstance(self.mc_datasets[0], NtupleMCDataset):
+            raise TypeError("MC datasets are not NtupleMCDataset!")
+
+        if len(self.data_datasets) > 0 and not isinstance(self.data_datasets[0], NtupleDataDataset):
+            raise TypeError("Data datasets are not NtupleDataDataset!")
+
+        return self.mc_datasets, self.data_datasets  # type: ignore[return-value]

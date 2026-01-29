@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
 
 from f9columnar.processors import Processor
+from f9columnar.utils.helpers import dump_json
 
 
 class TimeFlow:
@@ -47,7 +48,7 @@ class TimeFlow:
 
         return self
 
-    def _plot(self, is_data: bool, pdf: PdfPages) -> None:
+    def _plot(self, is_data: bool, pdf: PdfPages, n_events: int, combined_time: float) -> None:
         acc_dct = self.data_counts if is_data else self.mc_counts
         label = "Data" if is_data else "MC"
 
@@ -71,14 +72,28 @@ class TimeFlow:
             ax.text(i, t, f"{t:.3f}", ha="center", va="bottom", fontsize=7)
 
         total_time = sum(times)
+
+        events_per_second = n_events / (total_time * self._n_updates)
+        combined_per_second = n_events / combined_time
+
         ax.text(
             0.98,
             0.95,
-            f"Average time: {total_time:.2f} s",
+            f"Per worker processing time: {total_time:.2f} s, {events_per_second:.2f} ev/s",
             transform=ax.transAxes,
             ha="right",
             va="top",
-            fontsize=9,
+            fontsize=10,
+            color="red",
+        )
+        ax.text(
+            0.98,
+            0.90,
+            f"All workers total time (processing + I/O): {combined_time:.2f} s, {combined_per_second:.2f} ev/s",
+            transform=ax.transAxes,
+            ha="right",
+            va="top",
+            fontsize=10,
             color="red",
         )
 
@@ -92,14 +107,29 @@ class TimeFlow:
 
         plt.close(fig)
 
-    def plot(self, is_data: bool, dataset_name: str) -> Self:
+    def plot(
+        self, is_data: bool, dataset_name: str, n_events: int, combined_time: float, only_dump: bool = False
+    ) -> Self:
         label = "Data" if is_data else "MC"
-        logging.info(f"Plotting time flow for {dataset_name} {label}...")
+
+        logging.info(f"Dumping time flow for {dataset_name} {label}...")
+        dump_json(
+            {
+                "n_events": n_events,
+                "combined_time": combined_time,
+                "time_flow": self.data_counts if is_data else self.mc_counts,
+            },
+            os.path.join(self.save_path, f"time_flow_{dataset_name}_{label.lower()}.json"),
+        )
+
+        if only_dump:
+            return self
 
         save_path = os.path.join(self.save_path, f"time_flow_{dataset_name}_{label.lower()}.pdf")
 
+        logging.info(f"Plotting time flow for {dataset_name} {label}...")
         with PdfPages(save_path) as pdf:
-            self._plot(is_data, pdf)
+            self._plot(is_data, pdf, n_events, combined_time)
 
         return self
 
@@ -132,6 +162,8 @@ class CutFlow:
                     acc_dct[group] = {}
 
                 for variation, (start_n, end_n) in var_dict.items():
+                    start_n, end_n = int(start_n), int(end_n)
+
                     if variation not in acc_dct[group]:
                         acc_dct[group][variation] = {}
 
@@ -310,14 +342,22 @@ class CutFlow:
                 pdf.savefig(fig)
                 plt.close(fig)
 
-    def plot(self, is_data: bool, dataset_name: str) -> Self:
+    def plot(self, is_data: bool, dataset_name: str, only_dump: bool = False) -> Self:
         label = "Data" if is_data else "MC"
 
-        logging.info(f"Plotting cut flow for {dataset_name} {label}...")
+        logging.info(f"Dumping cut flow for {dataset_name} {label}...")
+        dump_json(
+            {"cut_flow": self.data_counts if is_data else self.mc_counts},
+            os.path.join(self.save_path, f"cut_flow_{dataset_name}_{label.lower()}.json"),
+        )
+
+        if only_dump:
+            return self
 
         variation_save_path = os.path.join(self.save_path, f"cut_flow_by_variation_{dataset_name}_{label.lower()}.pdf")
         processor_save_path = os.path.join(self.save_path, f"cut_flow_by_processor_{dataset_name}_{label.lower()}.pdf")
 
+        logging.info(f"Plotting cut flow for {dataset_name} {label}...")
         with PdfPages(processor_save_path) as pdf:
             self._plot_by_processor(is_data, pdf)
 

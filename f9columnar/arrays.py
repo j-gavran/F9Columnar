@@ -723,6 +723,10 @@ class ArraysHandler:
             all_group_fields += group_fields
 
             group_arrays = arrays[group_fields]
+
+            if len(group_fields) == 0:
+                continue
+
             group_arrays_dct[group] = self.make_arrays(group_arrays)
 
         non_group_fields = list(set(fields) - set(all_group_fields))

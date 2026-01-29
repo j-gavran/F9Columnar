@@ -3,10 +3,9 @@ from __future__ import annotations
 import copy
 import logging
 import os
-from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable, Iterator
 
 import awkward as ak
 import numpy as np
@@ -18,6 +17,7 @@ from rich.panel import Panel
 from rich.table import Table
 from torch import multiprocessing
 from torch.utils.data import DataLoader, IterableDataset
+from uproot.exceptions import KeyInFileError
 
 from f9columnar.processors import ProcessorsGraph
 from f9columnar.utils.helpers import get_file_size
@@ -60,11 +60,13 @@ class RootFile:
 class RootFiles:
     file_names: list[str]
     key: str | list[str]
+    file_entry_ranges: dict[str, tuple[int, int]] | None = None
 
     files_dct: dict[str, RootFile] = field(default_factory=dict)
 
     file_size_dct: dict[str, float] = field(default_factory=dict)
     num_entries_dct: dict[str, int] = field(default_factory=dict)
+    entry_ranges_dct: dict[str, tuple[int, int]] = field(default_factory=dict)
 
     total_file_size: float = 0.0
     total_num_entries: int = 0
@@ -78,22 +80,52 @@ class RootFiles:
             else:
                 raise ValueError(f"Key {self.key} is not a valid type.")
 
-            root_file = root_file.open()
+            try:
+                root_file = root_file.open()
+            except KeyInFileError:
+                logging.warning(f"Key {self.key} not found in file {os.path.basename(file_name)}. Skipping...")
+                continue
 
             self.files_dct[file_name] = root_file
             self.file_size_dct[file_name] = root_file.file_size
 
-            num_entries = root_file.num_entries
+            total_entries = root_file.num_entries
+
+            # apply custom entry ranges if specified
+            if self.file_entry_ranges is not None and file_name in self.file_entry_ranges:
+                start, stop = self.file_entry_ranges[file_name]
+
+                # validate file entry ranges
+                if stop > total_entries:
+                    raise ValueError(
+                        f"Stop entry {stop} for file {os.path.basename(file_name)} exceeds "
+                        f"total entries ({total_entries})."
+                    )
+                if start >= stop:
+                    raise ValueError(
+                        f"Start entry {start} must be less than stop entry {stop} "
+                        f"for file {os.path.basename(file_name)}."
+                    )
+
+                num_entries = stop - start
+                self.entry_ranges_dct[file_name] = (start, stop)
+            else:
+                num_entries = total_entries
+                self.entry_ranges_dct[file_name] = (0, total_entries)
 
             root_file.close()
 
             if num_entries == 0:
+                logging.warning(f"File {os.path.basename(file_name)} has zero entries. Skipping...")
                 continue
 
             self.num_entries_dct[file_name] = num_entries
 
             self.total_file_size += root_file.file_size
             self.total_num_entries += num_entries
+
+        if self.total_num_entries == 0:
+            raise RuntimeError("No valid ROOT files with entries found!")
 
         return self
 
@@ -110,11 +142,13 @@ class UprootIteratorsDfMaker:
         step_size: int,
         num_workers: int,
         prepare_num_workers: int | None = None,
+        file_entry_ranges: dict[str, tuple[int, int]] | None = None,
     ) -> None:
         self.name = name
         self.files, self.key = files, key
         self.num_workers = num_workers
         self.step_size = step_size
+        self.file_entry_ranges = file_entry_ranges
 
         if prepare_num_workers is None:
             self.prepare_num_workers = min(len(files), num_workers)
@@ -123,6 +157,7 @@ class UprootIteratorsDfMaker:
 
         self.total_num_entries = 0
         self.all_num_entries_dct: dict[str, int] = {}
+        self.entry_ranges_dct: dict[str, tuple[int, int]] = {}
 
     def _log_info(self, total_files_size: float, total_num_entries: int) -> None:
         console = Console()
@@ -141,11 +176,16 @@ class UprootIteratorsDfMaker:
         console.print(panel)
 
     @staticmethod
-    def _run_get_root_files(files_lst: list[str], key: str | list[str]) -> RootFiles:
-        return RootFiles(files_lst, key).load()
+    def _run_get_root_files(
+        files_lst: list[str],
+        key: str | list[str],
+        file_entry_ranges: dict[str, tuple[int, int]] | None = None,
+    ) -> RootFiles:
+        return RootFiles(files_lst, key, file_entry_ranges=file_entry_ranges).load()
 
     def _join_root_files(self, root_files: list[RootFiles]) -> RootFiles:
         combined_files, combined_file_size_dct, combined_num_entries_dct = {}, {}, {}
+        combined_entry_ranges_dct = {}
 
         total_file_size, total_num_entries = 0.0, 0
 
@@ -153,6 +193,7 @@ class UprootIteratorsDfMaker:
             combined_files.update(root_file.files_dct)
             combined_file_size_dct.update(root_file.file_size_dct)
             combined_num_entries_dct.update(root_file.num_entries_dct)
+            combined_entry_ranges_dct.update(root_file.entry_ranges_dct)
 
             total_file_size += root_file.total_file_size
             total_num_entries += root_file.total_num_entries
@@ -160,9 +201,11 @@ class UprootIteratorsDfMaker:
         return RootFiles(
             list(combined_files.keys()),
             key=self.key,
+            file_entry_ranges=self.file_entry_ranges,
             files_dct=combined_files,
             file_size_dct=combined_file_size_dct,
             num_entries_dct=combined_num_entries_dct,
+            entry_ranges_dct=combined_entry_ranges_dct,
             total_file_size=total_file_size,
             total_num_entries=total_num_entries,
         )
@@ -176,7 +219,7 @@ class UprootIteratorsDfMaker:
             futures = []
             for job_idx in jobs_idx_split:
                 files_lst = [self.files[i] for i in job_idx]
-                futures.append(executor.submit(self._run_get_root_files, files_lst, self.key))
+                futures.append(executor.submit(self._run_get_root_files, files_lst, self.key, self.file_entry_ranges))
 
         root_files_results = []
         for future in futures:
@@ -188,6 +231,7 @@ class UprootIteratorsDfMaker:
 
         total_num_entries = root_files.total_num_entries
         self.total_num_entries = total_num_entries
+        self.entry_ranges_dct = root_files.entry_ranges_dct
 
         # how many entries each worker will process
         splits = [total_num_entries // self.num_workers] * self.num_workers
@@ -208,12 +252,20 @@ class UprootIteratorsDfMaker:
                 if root_file in done:
                     continue
 
-                entry_start = root_files_start_dct[root_file]
+                # get the relative start within the custom range
+                entry_start_relative = root_files_start_dct[root_file]
+
+                # get the absolute start from the custom range
+                absolute_range_start = self.entry_ranges_dct[root_file][0]
+
+                # calculate absolute entry positions
+                entry_start_absolute = absolute_range_start + entry_start_relative
 
                 total += num_entries
 
                 if total <= split:
-                    split_result[i][root_file] = [entry_start, self.all_num_entries_dct[root_file]]
+                    entry_stop_absolute = self.entry_ranges_dct[root_file][1]
+                    split_result[i][root_file] = [entry_start_absolute, entry_stop_absolute]
                     done.append(root_file)
 
                     if total == split:
@@ -223,7 +275,8 @@ class UprootIteratorsDfMaker:
 
                 if total > split:
                     delta = num_entries - (total - split)
-                    split_result[i][root_file] = [entry_start, entry_start + delta]
+                    entry_stop_absolute = entry_start_absolute + delta
+                    split_result[i][root_file] = [entry_start_absolute, entry_stop_absolute]
                     root_files_start_dct[root_file] += delta
                     num_entries_dct[root_file] -= delta
                     break
@@ -242,7 +295,9 @@ class UprootIteratorsDfMaker:
                 check_total += entry_stop - entry_start
 
                 delta_entry = entry_stop - entry_start
-                num_entries = self.all_num_entries_dct[root_file]
+
+                range_start, range_stop = self.entry_ranges_dct[root_file]
+                num_entries = range_stop - range_start
 
                 if self.step_size > delta_entry:
                     step_size = delta_entry
@@ -337,7 +392,8 @@ class RootLoaderIterator:
         }
 
         if self.root_files_desc_dct is not None:
-            reports = reports | self.root_files_desc_dct[file_name]
+            base_root_file = file_name.replace(".tree.root", "").replace(".tree_metadata.root", "")
+            reports = reports | self.root_files_desc_dct[base_root_file]
 
         return reports
 
@@ -415,20 +471,119 @@ def get_root_dataloader(
     root_files_desc_dct: dict[str, dict[str, Any]] | None = None,
     partition_size: int | None = None,
     cached_worker_iterators_df: pd.DataFrame | None = None,
+    file_entry_ranges: dict[str, tuple[int, int]] | None = None,
     dataloader_kwargs: dict[str, Any] | None = None,
 ) -> tuple[DataLoader, int, pd.DataFrame]:
+    """Create a PyTorch DataLoader for reading ROOT files with parallel processing.
+
+    This function sets up an efficient data loading pipeline for ROOT files using
+    uproot iterators and PyTorch's DataLoader. It automatically distributes the
+    workload across multiple workers, handles file splitting, and supports custom
+    data processing pipelines.
+
+    Parameters
+    ----------
+    name : str
+        Name identifier for the dataset. Used for logging and identification in
+        metadata reports.
+    files : list of str
+        List of ROOT file paths to load. Files must exist and end with '.root'.
+    key : str
+        Name of the TTree within the ROOT files to read (e.g., 'Events', 'Tree').
+    step_size : int
+        Number of entries to load per iteration batch. Larger values use more
+        memory but may be more efficient. This is the chunk size for uproot's
+        iterate() method.
+    num_workers : int
+        Number of parallel worker processes for data loading. Use -1 to
+        automatically use all available CPU cores, 0 for single-threaded mode
+        (useful for debugging), or a positive integer for a specific number of
+        workers.
+    processors : list of callable or ProcessorsGraph, optional
+        Data processing pipeline to apply to each batch. Can be either:
+        - A list of functions with signature: (ak.Array, dict) -> (ak.Array, dict)
+        - A ProcessorsGraph object for more complex processing workflows
+        Default is None (no processing).
+    filter_name : callable, optional
+        Function to filter which branches/columns to load from the ROOT file.
+        Signature: (str) -> bool. Should return True to include a branch.
+        Default is None (load all branches).
+    root_files_desc_dct : dict, optional
+        Dictionary mapping base file names (without extensions) to metadata
+        dictionaries. This metadata is merged into the reports for each batch.
+        Useful for storing per-file metadata. Default is None.
+    partition_size : int, optional
+        If specified, splits the dataset into this many uniform partitions and
+        assigns them round-robin to workers. Must be a multiple of num_workers.
+        Useful for finer-grained parallelism or to ensure more uniform batch
+        sizes. Default is None (standard splitting).
+    cached_worker_iterators_df : pd.DataFrame, optional
+        Pre-computed DataFrame specifying worker assignments and file ranges.
+        If provided, skips the file preparation phase. Useful for running the
+        same configuration multiple times. Default is None (compute from scratch).
+    file_entry_ranges : dict[str, tuple[int, int]], optional
+        Dictionary mapping file paths to (start, stop) entry ranges to load only
+        specific portions of files. Ranges are inclusive of start, exclusive of
+        stop (Python slice convention). Files not in this dictionary will be
+        loaded entirely. Example: {"file1.root": (0, 1000), "file2.root": (500, 1500)}
+        Default is None (load entire files).
+    dataloader_kwargs : dict, optional
+        Additional keyword arguments to pass to PyTorch's DataLoader constructor.
+        Common options include 'prefetch_factor', etc.
+        Default is None (use DataLoader defaults).
+
+    Returns
+    -------
+    dataloader : torch.utils.data.DataLoader
+        Configured PyTorch DataLoader that yields batches of (arrays, metadata)
+        tuples or ProcessorsGraph objects (if processors are used).
+    total_num_entries : int
+        Total number of entries across all files (within specified ranges if
+        file_entry_ranges is provided). Returns -1 if cached_worker_iterators_df
+        is used.
+    worker_iterators_df : pd.DataFrame
+        DataFrame describing the work distribution across workers. Columns include:
+        - 'worker_id': Worker process identifier
+        - 'file': Full file path with key
+        - 'start': Starting entry index
+        - 'stop': Stopping entry index
+        - 'step_size': Chunk size for this file segment
+
+    Notes
+    -----
+    - The function uses ProcessPoolExecutor for parallel file metadata extraction
+      during initialization, which can take some time for large file sets.
+    - Files with zero entries (or zero entries in the specified range) are
+      automatically skipped with a warning.
+    - When num_workers=0, the DataLoader runs in single-threaded mode for easier
+      debugging.
+    - The persistent_workers flag is automatically set based on num_workers to
+      avoid recreating worker processes between epochs.
+
+    """
     if num_workers == -1:
         num_workers = multiprocessing.cpu_count()
+
+    if num_workers == 0:
+        single_threaded = True
+        num_workers = 1
+    else:
+        single_threaded = False
 
     if partition_size is not None:
         original_num_workers = num_workers
         num_workers = 1
 
-    if dataloader_kwargs is None:
-        dataloader_kwargs = {}
-
     if cached_worker_iterators_df is None:
-        df_maker = UprootIteratorsDfMaker(name, files, key, step_size, num_workers, prepare_num_workers=None)
+        df_maker = UprootIteratorsDfMaker(
+            name,
+            files,
+            key,
+            step_size,
+            num_workers,
+            prepare_num_workers=None,
+            file_entry_ranges=file_entry_ranges,
+        )
         worker_iterators_df = df_maker.make()
     else:
         df_maker = None
@@ -488,13 +643,26 @@ def get_root_dataloader(
         root_files_desc_dct=root_files_desc_dct,
     )
 
+    if dataloader_kwargs is None:
+        dataloader_kwargs = {}
+
     prefetch_factor = dataloader_kwargs.get("prefetch_factor", None)
+
+    if partition_size is None:
+        dl_workers = num_workers
+    else:
+        dl_workers = original_num_workers
+
+    if single_threaded:
+        dl_workers = 0
+        logging.info(f"Using single-threaded DataLoader, setting num_workers to {dl_workers}.")
 
     root_dataloader = DataLoader(
         root_iterable_dataset,
         batch_size=None,
-        num_workers=num_workers if partition_size is None else original_num_workers,
+        num_workers=dl_workers,
         prefetch_factor=prefetch_factor,
+        persistent_workers=True if dl_workers > 0 else False,
         **dataloader_kwargs,
     )
 

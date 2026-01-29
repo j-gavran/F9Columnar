@@ -17,6 +17,8 @@ build-image:
     - buildah push $DOCKER_IMAGE_TAG
     - buildah push $DOCKER_IMAGE
   rules:
+    - if: '$CI_PROJECT_NAMESPACE != "ijs-f9-ljubljana"'
+      when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request"'
       changes:
         - Dockerfile

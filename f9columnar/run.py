@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import TypeVar
+import time
+from typing import Sequence
 
 from torch.utils.data import DataLoader
 
@@ -11,39 +12,67 @@ from f9columnar.processors import PostprocessorsGraph, Processor, ProcessorsGrap
 from f9columnar.utils.cut_flow import CutFlow, TimeFlow
 from f9columnar.utils.loggers import Progress, get_progress, timeit
 
-PhysicsDatasetType = TypeVar("PhysicsDatasetType", bound=PhysicsDataset, covariant=True)
-
 
 class ColumnarEventLoop:
     def __init__(
         self,
-        mc_datasets: list[PhysicsDatasetType] | None = None,
-        data_datasets: list[PhysicsDatasetType] | None = None,
+        mc_datasets: Sequence[PhysicsDataset] | None = None,
+        data_datasets: Sequence[PhysicsDataset] | None = None,
         postprocessors_graph: PostprocessorsGraph | None = None,
-        fit_postprocessors: bool = True,
+        fit_postprocessors: bool = False,
         cut_flow: bool = False,
+        no_plot_cut_flow: bool = False,
         disable_rich: bool = False,
         save_path: str | None = None,
     ) -> None:
-        """Loop over MC and data datasets using root dataloader and run postprocessors.
+        """Event processing pipeline for physics datasets with fitted processors and postprocessors.
+
+        The event loop processes datasets in parallel using PyTorch DataLoaders, applies transformations
+        through processor graphs, and can optionally track performance metrics and selection efficiency.
+        Results can be saved to disk for later analysis or visualization.
 
         Parameters
         ----------
-        mc_datasets : list[PhysicsDataset]
-            List of MC datasets.
-        data_datasets : list[PhysicsDataset]
-            List of data datasets.
-        postprocessors_graph : PostprocessorsGraph
-            Graph of postprocessors to run.
-        fit_postprocessors : bool
-            Fit postprocessors flag.
-        cut_flow : bool
-            Cut flow flag. If True will log cut (only for Cut type) and time (all) flow of processors.
-        disable_rich : bool
-            Disable rich progress bar if True.
-        save_path : str
-            Path to save fitted postprocessors, if None will not save.
+        mc_datasets : Sequence[PhysicsDataset] | None, optional
+            MC datasets to process. Each dataset should contain a configured DataLoader
+            and metadata. Default is None.
+        data_datasets : Sequence[PhysicsDataset] | None, optional
+            Data datasets to process. Each dataset should contain a configured DataLoader
+            and metadata. Default is None.
+        postprocessors_graph : PostprocessorsGraph | None, optional
+            Graph of postprocessors to fit and execute after processing. Runs single threaded.
+            Default is None.
+        fit_postprocessors : bool, optional
+            Whether to fit postprocessors during event loop execution. If False, the loop returns
+            fitted processors for MC and data separately without running postprocessors. Default is False.
+        cut_flow : bool, optional
+            Enable cut flow and time flow monitoring. When True, tracks the number of events passing
+            each selection cut and the execution time of each processor. Can be globally disabled
+            via the COLUMNAR_DISABLE_CUT_FLOW environment variable. Default is False.
+        no_plot_cut_flow : bool, optional
+            Suppress automatic cut flow plotting after each dataset while still updating internal
+            state. Useful for batch processing where plots are only needed at the end. Default is False.
+        disable_rich : bool, optional
+            Disable the rich progress bar visualization. Useful for non-interactive environments
+            or logging to files. Default is False.
+        save_path : str | None, optional
+            Directory path where fitted processors and postprocessor results will be saved.
+            If None, no results are saved to disk. The directory will be created if it doesn't exist.
+            Default is None.
 
+        Attributes
+        ----------
+        use_cut_flow : bool
+            Internal flag indicating whether cut/time flow tracking is active.
+        cut_flow : CutFlow
+            Cut flow tracker instance (only if use_cut_flow is True).
+        time_flow : TimeFlow
+            Time flow tracker instance (only if use_cut_flow is True).
+
+        Methods
+        -------
+        run(mc_only=False, data_only=False)
+            Execute the event loop on configured datasets.
         """
         self.mc_datasets = mc_datasets
         self.data_datasets = data_datasets
@@ -58,6 +87,7 @@ class ColumnarEventLoop:
         else:
             self.use_cut_flow = False
 
+        self.no_plot_cut_flow = no_plot_cut_flow
         self.disable_rich = disable_rich
 
     def _fit_postprocessors(self, fitted_processors: dict[str, Processor], is_data: bool) -> None:
@@ -126,7 +156,7 @@ class ColumnarEventLoop:
 
         return total
 
-    def _iterate_dataloaders(self, datasets: list[PhysicsDatasetType], is_data: bool) -> ColumnarEventLoop:
+    def _iterate_dataloaders(self, datasets: Sequence[PhysicsDataset], is_data: bool) -> ColumnarEventLoop:
         if not self.disable_rich:
             progress = get_progress()
             progress.start()
@@ -137,15 +167,19 @@ class ColumnarEventLoop:
         iter_total = 0
 
         for dataset in datasets:
+            start_time = time.time()
             total = self._iterate_processors(dataset.dataloader, dataset.num_entries, is_data, dataset.name, progress)
+
+            total_time = time.time() - start_time
             iter_total += total
 
             if progress is not None:
                 progress.update(ds_bar, advance=1)
 
             if self.use_cut_flow:
-                self.cut_flow.plot(is_data, dataset.name).reset()
-                self.time_flow.plot(is_data, dataset.name).reset(update_only=True)
+                only_dump = self.no_plot_cut_flow
+                self.time_flow.plot(is_data, dataset.name, total, total_time, only_dump).reset(update_only=True)
+                self.cut_flow.plot(is_data, dataset.name, only_dump).reset()
 
         if progress is not None:
             progress.stop()

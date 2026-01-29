@@ -3,6 +3,7 @@ from typing import Any
 
 import awkward as ak
 
+from f9columnar.analysis.utils import get_year_from_campaign
 from f9columnar.arrays import GroupArrays
 from f9columnar.processors import Processor
 from f9columnar.processors_collection import decorate_branches
@@ -27,9 +28,7 @@ class RunNumberProcessor(Processor):
         self.attach_branch(("tau_pt_NOSYS", "tau_pt"), is_varied=True)
 
     def _run_groups(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
-        if self.is_data:
-            del arrays["randomRunNumber"]
-        else:
+        if not self.is_data:
             run_number = arrays["randomRunNumber"]
             del arrays["randomRunNumber"]
             del arrays["runNumber"]
@@ -66,6 +65,17 @@ class SampleInfoProcessor(Processor):
             if self.reports is None:
                 raise RuntimeError("Reports data is not available for SampleInfoProcessor.")
 
+            if self.reports.get("is_ntuples", False):
+                self._sample_info = {
+                    "dsid": self.reports["dsid"],
+                    "campaign": self.reports["campaign"],
+                    "year": self.reports["year"],
+                    "user": self.reports["user"],
+                }
+                self._is_set = True
+
+                return {"arrays": arrays}
+
             file_name = os.path.basename(self.reports["file_path"])
 
             campaign = extract_campaign_from_file(file_name)
@@ -75,19 +85,7 @@ class SampleInfoProcessor(Processor):
                 if year is not None:
                     raise RuntimeError("Both campaign and year were extracted from the file name!")
 
-                match campaign:
-                    case "MC20a":
-                        year = 1516
-                    case "MC20d":
-                        year = 17
-                    case "MC20e":
-                        year = 18
-                    case "MC23a":
-                        year = 22
-                    case "MC23d":
-                        year = 23
-                    case _:
-                        raise RuntimeError(f"Unknown campaign extracted from file name: {campaign}!")
+                year = get_year_from_campaign(campaign)
 
             self._sample_info = {
                 "dsid": extract_dsid_from_file(file_name),
