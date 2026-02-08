@@ -423,12 +423,18 @@ class NtupleDatasetBuilder(DatasetBuilder):
         xsec_config: XsecConfig | None = None,
         data_path: str | None = None,
         ntuple_location: str | None = None,
+        max_root_files: int | None = None,
         events_per_job: int | None = None,
         df_id: str = "hists",
         pickle_path: str | None = None,
     ) -> None:
         super().__init__(data_path)
+
+        if max_root_files is not None and events_per_job is not None:
+            raise ValueError("Only one of max_root_files and events_per_job can be set!")
+
         self.ntuple_location = ntuple_location
+        self.max_root_files = max_root_files
         self.events_per_job = events_per_job
         self.df_id = df_id
         self.pickle_path = pickle_path
@@ -439,6 +445,12 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
         if build_mode:
             logging.info("DatasetBuilder initialized in build mode.")
+
+            if self.max_root_files is not None:
+                logging.info(f"Max root files per dataset set to {self.max_root_files}.")
+
+            if self.events_per_job is not None:
+                logging.info(f"Events per job set to {self.events_per_job}.")
 
             if samples_config is None:
                 raise ValueError("samples_config should be provided in build mode!")
@@ -517,6 +529,19 @@ class NtupleDatasetBuilder(DatasetBuilder):
             return root_files, root_base_files
         else:
             return root_files
+
+    def _split_for_max_root_files(self, df: pd.DataFrame) -> list[pd.DataFrame]:
+        if self.max_root_files is None:
+            raise ValueError("max_root_files should be set!")
+
+        split_df = []
+
+        for i in range(len(df) // self.max_root_files + 1):
+            split = df[i * self.max_root_files : (i + 1) * self.max_root_files]
+            if len(split) != 0:
+                split_df.append(split)
+
+        return split_df
 
     def _split_events_per_job(self, df: pd.DataFrame) -> list[pd.DataFrame]:
         if self.events_per_job is None:
@@ -624,7 +649,9 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
             dataset_selection["eff_xsec"] = eff_xsecs
 
-            if self.events_per_job is not None:
+            if self.max_root_files is not None:
+                dataset_selection = self._split_for_max_root_files(dataset_selection)
+            elif self.events_per_job is not None:
                 dataset_selection = self._split_events_per_job(dataset_selection)
             else:
                 dataset_selection = [dataset_selection]
@@ -662,7 +689,9 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
             dataset_selection["root_file"] = self._make_root_files(full_file_names, users)
 
-            if self.events_per_job is not None:
+            if self.max_root_files is not None:
+                dataset_selection = self._split_for_max_root_files(dataset_selection)
+            elif self.events_per_job is not None:
                 dataset_selection = self._split_events_per_job(dataset_selection)
             else:
                 dataset_selection = [dataset_selection]

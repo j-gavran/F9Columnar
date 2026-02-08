@@ -43,6 +43,7 @@ dependencies = [
     "hist[plot]>=2.7.3,<3",
     "dill>=0.4.1,<1",
     "aiohttp>=3.13.3,<4",
+    "flask>=3.1.2,<4",
     "act-client",
 ]
 
@@ -159,3 +160,4 @@ disable_error_code = ["import-untyped"]
 
 [project.scripts]
 act_submit = "f9columnar.submit.act_submit:main"
+act_monitor = "f9columnar.submit.act_monitor:main"

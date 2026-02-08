@@ -1,4 +1,5 @@
 import awkward as ak
+import numpy as np
 
 from f9columnar.arrays import GroupArrays
 from f9columnar.processors import Processor
@@ -6,15 +7,18 @@ from f9columnar.processors_collection import decorate_branches
 from f9columnar.variations import vary
 
 
+@decorate_branches("jet_eta")
 class JetSelectionProcessor(Processor):
     jet_selected: str
     jet_pt: str
+    jet_eta: str
 
     def __init__(
         self,
         sel_jet: bool = True,
         pt_cut: float | None = None,
         n_jet: int | tuple[int, int | str] | None = None,
+        forward_jets: bool = False,
         sel_tau: bool = False,
         prefix: str = "",
     ) -> None:
@@ -22,6 +26,7 @@ class JetSelectionProcessor(Processor):
         self.sel_jet = sel_jet
         self.pt_cut = pt_cut
         self.n_jet = self._normalize_multiplicity(n_jet) if n_jet is not None else None
+        self.forward_jets = forward_jets
 
         if not self.sel_jet and self.n_jet is None and self.pt_cut is None:
             raise ValueError("At least one of sel_jet, pt_cut, or n_jet must be specified!")
@@ -64,6 +69,10 @@ class JetSelectionProcessor(Processor):
 
     @vary("arrays")
     def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        if not self.forward_jets:
+            central_mask = np.abs(arrays["jet", self.jet_eta]) < 2.5
+            arrays["jet"] = arrays["jet"][central_mask]
+
         if self.sel_jet:
             selected = arrays["jet"][self.jet_selected] == 1
             arrays["jet"] = arrays["jet"][selected]
@@ -114,9 +123,13 @@ class JetScaleFactors(Processor):
     weight_effSF_JVT: str
     weight_effSF_fJVT: str
 
-    def __init__(self, enable_fjvt: bool = False, prefix: str = "") -> None:
+    def __init__(self, enable_fjvt: bool = False, save_weights: bool = False, prefix: str = "") -> None:
         super().__init__(name=f"{prefix}jetScaleFactors")
         self.enable_fjvt = enable_fjvt
+        self.save_weights = save_weights
+
+        if self.save_weights:
+            self.attach_branch(("jet_total_weight_NOSYS", "jet_total_weight"), is_varied=True, is_created=True)
 
     def post_init(self):
         if not self.enable_fjvt:
@@ -129,11 +142,7 @@ class JetScaleFactors(Processor):
 
         if self.jet_effSF_FTag in arrays.fields:
             jet_sf = arrays["jet", self.jet_effSF_FTag]
-
-            valid_jets = jet_sf != -1.0
-            arrays["jet"] = arrays["jet"][valid_jets]
-
-            weight_correction = ak.prod(jet_sf[valid_jets], axis=-1)
+            weight_correction = ak.prod(jet_sf, axis=-1)
         elif self.weight_effSF_FTag in arrays.fields:
             weight_correction = arrays[self.weight_effSF_FTag]
         else:
@@ -145,5 +154,13 @@ class JetScaleFactors(Processor):
             weight_correction = weight_correction * arrays[self.weight_effSF_fJVT]
 
         arrays["total_weight"] = arrays["total_weight"] * weight_correction
+
+        if self.save_weights:
+            arrays.add_varied_array(
+                weight_correction,
+                "jet_total_weight",
+                variation="nominal" if self.current_variation is None else self.current_variation,
+                variation_map=self.variation_map,
+            )
 
         return {"arrays": arrays}

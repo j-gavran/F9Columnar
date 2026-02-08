@@ -37,6 +37,17 @@ class TimeFlow:
 
         self._n_updates += 1
 
+    def update_from_dict(self, time_dct: dict[str, float], is_data: bool) -> None:
+        acc_dct = self.data_counts if is_data else self.mc_counts
+
+        for proc_name, delta_time in time_dct.items():
+            if proc_name not in acc_dct:
+                acc_dct[proc_name] = 0.0
+
+            acc_dct[proc_name] += delta_time
+
+        self._n_updates += 1
+
     def reset(self, update_only: bool = False) -> Self:
         self._n_updates = 0
 
@@ -108,22 +119,29 @@ class TimeFlow:
         plt.close(fig)
 
     def plot(
-        self, is_data: bool, dataset_name: str, n_events: int, combined_time: float, only_dump: bool = False
+        self,
+        is_data: bool,
+        dataset_name: str,
+        n_events: int,
+        combined_time: float,
+        only_dump: bool = False,
+        disable_dump: bool = False,
     ) -> Self:
         label = "Data" if is_data else "MC"
 
-        logging.info(f"Dumping time flow for {dataset_name} {label}...")
-        dump_json(
-            {
-                "n_events": n_events,
-                "combined_time": combined_time,
-                "time_flow": self.data_counts if is_data else self.mc_counts,
-            },
-            os.path.join(self.save_path, f"time_flow_{dataset_name}_{label.lower()}.json"),
-        )
+        if not disable_dump:
+            logging.info(f"Dumping time flow for {dataset_name} {label}...")
+            dump_json(
+                {
+                    "n_events": n_events,
+                    "combined_time": combined_time,
+                    "time_flow": self.data_counts if is_data else self.mc_counts,
+                },
+                os.path.join(self.save_path, f"time_flow_{dataset_name}_{label.lower()}.json"),
+            )
 
-        if only_dump:
-            return self
+            if only_dump:
+                return self
 
         save_path = os.path.join(self.save_path, f"time_flow_{dataset_name}_{label.lower()}.pdf")
 
@@ -166,6 +184,26 @@ class CutFlow:
 
                     if variation not in acc_dct[group]:
                         acc_dct[group][variation] = {}
+
+                    if proc_name not in acc_dct[group][variation]:
+                        acc_dct[group][variation][proc_name] = (0, 0)
+
+                    total_start, total_end = acc_dct[group][variation][proc_name]
+                    acc_dct[group][variation][proc_name] = (total_start + start_n, total_end + end_n)
+
+    def update_from_dict(self, cut_dct: dict[str, dict[str, dict[str, tuple[int, int]]]], is_data: bool) -> None:
+        acc_dct = self.data_counts if is_data else self.mc_counts
+
+        for group, var_dict in cut_dct.items():
+            if group not in acc_dct:
+                acc_dct[group] = {}
+
+            for variation, proc_dict in var_dict.items():
+                if variation not in acc_dct[group]:
+                    acc_dct[group][variation] = {}
+
+                for proc_name, (start_n, end_n) in proc_dict.items():
+                    start_n, end_n = int(start_n), int(end_n)
 
                     if proc_name not in acc_dct[group][variation]:
                         acc_dct[group][variation][proc_name] = (0, 0)
@@ -342,17 +380,18 @@ class CutFlow:
                 pdf.savefig(fig)
                 plt.close(fig)
 
-    def plot(self, is_data: bool, dataset_name: str, only_dump: bool = False) -> Self:
+    def plot(self, is_data: bool, dataset_name: str, only_dump: bool = False, disable_dump: bool = False) -> Self:
         label = "Data" if is_data else "MC"
 
-        logging.info(f"Dumping cut flow for {dataset_name} {label}...")
-        dump_json(
-            {"cut_flow": self.data_counts if is_data else self.mc_counts},
-            os.path.join(self.save_path, f"cut_flow_{dataset_name}_{label.lower()}.json"),
-        )
+        if not disable_dump:
+            logging.info(f"Dumping cut flow for {dataset_name} {label}...")
+            dump_json(
+                {"cut_flow": self.data_counts if is_data else self.mc_counts},
+                os.path.join(self.save_path, f"cut_flow_{dataset_name}_{label.lower()}.json"),
+            )
 
-        if only_dump:
-            return self
+            if only_dump:
+                return self
 
         variation_save_path = os.path.join(self.save_path, f"cut_flow_by_variation_{dataset_name}_{label.lower()}.pdf")
         processor_save_path = os.path.join(self.save_path, f"cut_flow_by_processor_{dataset_name}_{label.lower()}.pdf")

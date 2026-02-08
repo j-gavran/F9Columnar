@@ -49,8 +49,7 @@ def load_yaml(file_path: str) -> dict[str, Any]:
         try:
             dct = yaml.safe_load(f)
         except yaml.YAMLError as exc:
-            logging.error(f"Error reading yaml file: {exc}")
-            dct = None
+            raise RuntimeError(f"Error while loading yaml file {file_path}: {exc}")
 
     return dct
 

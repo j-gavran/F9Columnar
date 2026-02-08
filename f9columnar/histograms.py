@@ -244,6 +244,13 @@ class HistsCollection:
 
         return self
 
+    def reset(self) -> HistsCollection:
+        for variation_hists in self._hists_collection.values():
+            for h in variation_hists.values():
+                h.reset()
+
+        return self
+
     def get_hist(self, hist_name: str, variation: str = "nominal") -> Hist:
         return self._hists_collection[variation][hist_name]
 
@@ -459,6 +466,9 @@ class HistogramProcessor(Processor):
     def save(self, save_path: str, save_name: str) -> None:
         file_path = f"{save_path}/{save_name}_hists.p"
         self.hists_collection.save_hists(file_path)
+
+    def finalize(self) -> None:
+        self.hists_collection.reset()
 
 
 def combine_saved_hists(

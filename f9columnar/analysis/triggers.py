@@ -6,6 +6,7 @@ import awkward as ak
 import numpy as np
 
 from f9columnar.analysis.trigger_hierarchy import construct_trigger_hierarchies
+from f9columnar.analysis.trigger_lookup import TriggerLookup
 from f9columnar.analysis.utils import DATA_RUN_NUMBERS, TRIGGER_PT
 from f9columnar.arrays import GroupArrays
 from f9columnar.processors import Processor
@@ -107,6 +108,17 @@ class Trigger:
         self._set_run_range(year, run_range)
         self._set_leg_names()
 
+        trigger_lookup = TriggerLookup()
+
+        aliased_leg1 = trigger_lookup.leg_aliases.get(self.leg1_name, self.leg1_name)
+        self.leg1_id = trigger_lookup.get_id(aliased_leg1)
+
+        if self.leg2_name:
+            aliased_leg2 = trigger_lookup.leg_aliases.get(self.leg2_name, self.leg2_name)
+            self.leg2_id = trigger_lookup.get_id(aliased_leg2)
+        else:
+            self.leg2_id = trigger_lookup.get_id("")
+
         self._trigger_branches = (
             f"trigPassed_{self.name}",
             f"trigMatched_{self.name}.first",
@@ -129,10 +141,7 @@ class Trigger:
         else:
             raise TypeError("pt_high must be either float or str")
 
-        if low != 0.0 and high != np.inf:
-            self._has_pt_requirement = True
-        else:
-            self._has_pt_requirement = False
+        self._has_pt_requirement = low != 0.0 or high != np.inf
 
         self._pt_low, self._pt_high = low * 1e3, high * 1e3
 
@@ -209,11 +218,7 @@ class Trigger:
     def year(self) -> int:
         return self._year
 
-    def get_run_range(self, is_data: bool) -> tuple[int, int]:
-        if not is_data:
-            if self.year in {15, 16}:
-                return DATA_RUN_NUMBERS[1516]
-
+    def get_run_range(self) -> tuple[int, int]:
         return self._run_range
 
     @property
@@ -233,7 +238,7 @@ class Trigger:
         return branch
 
     def _get_eff_type(self, trig_obj: str, eff_type: str, n_leg: int) -> str:
-        if eff_type == "data" and (self.leg1_use_eff_sf and n_leg == 1) or (self.leg2_use_eff_sf and n_leg == 2):
+        if eff_type == "data" and ((self.leg1_use_eff_sf and n_leg == 1) or (self.leg2_use_eff_sf and n_leg == 2)):
             eff_str = f"{trig_obj}_effSF_Trig"
         elif eff_type == "data":
             eff_str = f"{trig_obj}_effData_Trig"
@@ -260,7 +265,7 @@ class Trigger:
             if self.leg2_eff is None:
                 raise ValueError("leg2_eff must be specified for the second electron leg!")
 
-            eff_str += f"{self.leg2_eff}"
+            eff_str += self.leg2_eff
         else:
             raise ValueError("n_leg must be either 1 or 2!")
 
@@ -270,8 +275,8 @@ class Trigger:
         if self.mu_reco is None:
             raise ValueError("mu_reco must be specified for muon triggers!")
 
-        if self.leg1_eff is None or self.leg2_eff is None:
-            raise ValueError(f"leg1_eff and leg2_eff must be specified for muon trigger: {self.name}!")
+        if self.leg1_eff is None:
+            raise ValueError("leg1_eff must be specified for muon triggers!")
 
         eff_str = self._get_eff_type("mu", eff_type, n_leg)
         eff_str += f"_{self.mu_reco}_"
@@ -304,7 +309,7 @@ class Trigger:
             if self.leg2_eff is None:
                 raise ValueError("leg2_eff must be specified for the second tau leg!")
 
-            eff_str += f"_{self.leg2_eff}"
+            eff_str += self.leg2_eff
         else:
             raise ValueError("n_leg must be either 1 or 2!")
 
@@ -394,14 +399,15 @@ class TriggerProcessor(Processor):
 
         self.triggers_by_year = self._group_triggers_by_year()
 
-        self.trigger_hierarchy = construct_trigger_hierarchies()
+        trigger_lookup = TriggerLookup()
+        self.trigger_hierarchy = construct_trigger_hierarchies(trigger_lookup)
 
     def _check_pt_requirements(self) -> None:
         """Validate pt requirements configuration. This should only be used with single lepton preselection.
 
         Allowed:
           - none or all triggers should have pt requirements
-          - allow only single-lepton triggers to have pt requirement (checked in _get_valid_trigger_mask)
+          - allow only single-lepton triggers to have pt requirement (checked in run_triggers at run time)
 
         """
         pt_reqs = []
@@ -525,188 +531,340 @@ class TriggerProcessor(Processor):
         else:
             raise RuntimeError("Invalid configuration for selecting pt branch!")
 
-    def _check_lepton_above_threshold(
-        self, arrays: GroupArrays, lepton_type: str, lepton_idx: ak.Array, pt_threshold: float
+    def _validate_all_single_leptons(
+        self, arrays: GroupArrays, trigger: Trigger, matched_indices: ak.Array
     ) -> ak.Array:
+        """Validate all matched leptons and return True if ANY passes.
+
+        For single-lepton triggers, multiple leptons may match the trigger object.
+        This method validates all matched leptons and accepts the event if ANY
+        of them passes the trigger threshold requirements.
+
+        Parameters
+        ----------
+        arrays : GroupArrays
+            GroupArrays containing lepton pT and other kinematic data.
+        trigger : Trigger
+            Trigger object containing trigger configuration and thresholds.
+        matched_indices : ak.Array
+            Jagged array of matched lepton indices per event, shape (n_events, var).
+            Examples:
+                [[0], [1, 2], [], [0, 1, 3]]
+                Event 0: 1 matched lepton at index 0
+                Event 1: 2 matched leptons at indices 1 and 2
+                Event 2: No matched leptons
+                Event 3: 3 matched leptons at indices 0, 1, and 3
+
+        Returns
+        -------
+        ak.Array
+            Boolean array of shape (n_events,) indicating whether ANY matched
+            lepton in each event passes validation. Returns False for events
+            with no matches.
+
+        """
+        lepton_type = trigger.trigger_info_dct["leptons"][0]
+        leg_name, _ = trigger.get_leg_names()
+
         pt_branch = self._select_pt_branch(lepton_type)
         pt_array = arrays[lepton_type, pt_branch]
 
-        lepton_idx_np = ak.to_numpy(lepton_idx)
-
-        valid_idx = lepton_idx_np >= 0
-        counts = ak.to_numpy(ak.num(pt_array, axis=-1))
-        idx_in_bounds = lepton_idx_np < counts
-        valid_mask = valid_idx & idx_in_bounds
-
-        offsets = np.zeros(len(counts) + 1, dtype=np.int64)
-        offsets[1:] = np.cumsum(counts)
-
-        pt_flat = ak.to_numpy(ak.flatten(pt_array))
-
-        global_idx = offsets[:-1] + lepton_idx_np
-
-        result = np.zeros(len(lepton_idx_np), dtype=bool)
-        result[valid_mask] = pt_flat[global_idx[valid_mask]] >= pt_threshold
-
-        return ak.Array(result)
-
-    def _validate_single_lepton_trigger(
-        self,
-        arrays: GroupArrays,
-        trigger: Trigger,
-        matched_idx: ak.Array,
-    ) -> ak.Array:
-        lepton_type = trigger.trigger_info_dct["leptons"][0]
-        leg_name, _ = trigger.get_leg_names()
-
         if leg_name in self.trigger_hierarchy.thresholds:
             threshold = self.trigger_hierarchy.thresholds[leg_name]
-            return self._check_lepton_above_threshold(arrays, lepton_type, matched_idx, threshold)
-        else:
-            # no threshold defined, just check index is valid
-            return matched_idx >= 0
 
-    def _validate_symmetric_dilepton_trigger(
-        self,
-        arrays: GroupArrays,
-        trigger: Trigger,
-        first_idx: ak.Array,
-        second_idx: ak.Array,
+            # matched_indices has shape (n_events, var), pt_array has shape (n_events, var)
+            # need to handle cases where indices might be out of bounds or -1
+
+            # get number of leptons per event
+            n_leptons = ak.num(pt_array, axis=-1)
+
+            # mask invalid indices: must be >= 0 AND < n_leptons
+            valid_mask = (matched_indices >= 0) & (matched_indices < n_leptons)
+
+            # use ak.mask to mark invalid indices as None (awkward can handle None in indexing)
+            masked_indices = ak.mask(matched_indices, valid_mask)
+
+            # get pT values - None indices will produce None pT values
+            matched_pt = pt_array[masked_indices]
+
+            # check if pT passes threshold (None values will be False after comparison)
+            passes_per_event = ak.fill_none(matched_pt >= threshold, False)
+        else:
+            # no threshold defined, just check indices are valid
+            n_leptons = ak.num(pt_array, axis=-1)
+            passes_per_event = (matched_indices >= 0) & (matched_indices < n_leptons)
+
+        # check if ANY lepton in each event passes
+        any_passes = ak.any(passes_per_event, axis=-1)
+
+        # handle events with no matches (empty arrays)
+        return ak.fill_none(any_passes, False)
+
+    def _validate_all_trigger_pairs(
+        self, arrays: GroupArrays, trigger: Trigger, first_indices: ak.Array, second_indices: ak.Array
     ) -> ak.Array:
-        lepton_type = trigger.trigger_info_dct["leptons"][0]
-        leg_name, _ = trigger.get_leg_names()
+        """Validate all trigger pairs and return True if ANY pair passes.
 
-        if leg_name in self.trigger_hierarchy.thresholds:
-            threshold = self.trigger_hierarchy.thresholds[leg_name]
-            first_passes = self._check_lepton_above_threshold(arrays, lepton_type, first_idx, threshold)
-            second_passes = self._check_lepton_above_threshold(arrays, lepton_type, second_idx, threshold)
-        else:
-            first_passes = first_idx >= 0
-            second_passes = second_idx >= 0
+        For dilepton triggers, the trigger matching stores all possible lepton pairs
+        that could have fired the trigger. This method validates ALL pairs and accepts
+        the event if ANY valid pair exists. This ensures no efficiency loss from
+        arbitrary pair ordering in the trigger matching output.
 
-        # must be different leptons
-        different_leptons = first_idx != second_idx
+        Parameters
+        ----------
+        arrays : GroupArrays
+            GroupArrays containing lepton pT and other kinematic data.
+        trigger : Trigger
+            Trigger object containing trigger configuration and thresholds.
+        first_indices : ak.Array
+            Jagged array of first leg lepton indices per event, shape (n_events, var).
+            Example: [[0, 0, 1]] represents 3 pairs with first legs at indices 0, 0, 1.
+        second_indices : ak.Array
+            Jagged array of second leg lepton indices per event, shape (n_events, var).
+            Example: [[1, 2, 2]] represents 3 pairs with second legs at indices 1, 2, 2.
+            Together with first_indices, this represents pairs: (0,1), (0,2), (1,2).
 
-        return first_passes & second_passes & different_leptons
+        Returns
+        -------
+        ak.Array
+            Boolean array of shape (n_events,) indicating whether ANY lepton pair
+            in each event passes validation. Returns False for events with no matches.
 
-    def _validate_asymmetric_dilepton_trigger(
-        self,
-        arrays: GroupArrays,
-        trigger: Trigger,
-        first_idx: ak.Array,
-        second_idx: ak.Array,
-    ) -> ak.Array:
-        leptons = trigger.trigger_info_dct["leptons"]
-        leg1_name, leg2_name = trigger.get_leg_names()
+        Notes
+        -----
+        - For symmetric dileptons: validates both legs pass same threshold AND
+          ensures first_idx != second_idx (prevents same lepton matching both legs)
+        - For asymmetric dileptons: validates each leg against its own threshold,
+          checks first_idx != second_idx if same lepton flavor
+        - For mixed-flavor dileptons (e-mu, e-tau, mu-tau): leptons come from
+          different collections so automatically different
+        - Returns True if ANY pair in an event passes all validation criteria
 
-        if len(leptons) == 1:
-            raise RuntimeError("Asymmetric dilepton triggers must have two lepton types!")
+        Examples
+        --------
+        Event with 3 electrons at pT = [25, 28, 32] GeV, trigger HLT_2e12 (threshold 27 GeV):
 
-        first_type = leptons[0]
-        second_type = leptons[1]
+        first_indices  = [[0, 0, 1]]  # 3 possible pairs
+        second_indices = [[1, 2, 2]]
 
-        if leg1_name in self.trigger_hierarchy.thresholds:
-            threshold1 = self.trigger_hierarchy.thresholds[leg1_name]
-            first_passes = self._check_lepton_above_threshold(arrays, first_type, first_idx, threshold1)
-        else:
-            first_passes = first_idx >= 0
+        Pairs and validation:
+        - (0, 1): pT=(25, 28) GeV, fails (25 < 27)
+        - (0, 2): pT=(25, 32) GeV, fails (25 < 27)
+        - (1, 2): pT=(28, 32) GeV, passes (28 >= 27)
 
-        if leg2_name in self.trigger_hierarchy.thresholds:
-            threshold2 = self.trigger_hierarchy.thresholds[leg2_name]
-            second_passes = self._check_lepton_above_threshold(arrays, second_type, second_idx, threshold2)
-        else:
-            second_passes = second_idx >= 0
+        Result: Event accepted because at least one pair passes
 
-        return first_passes & second_passes
-
-    def _validate_trigger_matching(
-        self, arrays: GroupArrays, trigger: Trigger, first_idx: ak.Array, second_idx: ak.Array
-    ) -> ak.Array:
-        is_dilepton = trigger.trigger_info_dct["dilepton"]
+        """
         is_symmetric = trigger.trigger_info_dct["symmetric"]
 
-        if not is_dilepton:
-            return self._validate_single_lepton_trigger(arrays, trigger, first_idx)
-        elif is_symmetric:
-            return self._validate_symmetric_dilepton_trigger(arrays, trigger, first_idx, second_idx)
+        if is_symmetric:
+            # symmetric dilepton: same lepton type, same threshold for both legs
+            lepton_type = trigger.trigger_info_dct["leptons"][0]
+            leg_name, _ = trigger.get_leg_names()
+
+            pt_branch = self._select_pt_branch(lepton_type)
+            pt_array = arrays[lepton_type, pt_branch]
+
+            # check threshold for both legs
+            if leg_name in self.trigger_hierarchy.thresholds:
+                threshold = self.trigger_hierarchy.thresholds[leg_name]
+
+                # get number of leptons per event
+                n_leptons = ak.num(pt_array, axis=-1)
+
+                # mask invalid indices: must be >= 0 AND < n_leptons
+                first_valid = (first_indices >= 0) & (first_indices < n_leptons)
+                second_valid = (second_indices >= 0) & (second_indices < n_leptons)
+
+                # use ak.mask to mark invalid indices as None
+                masked_first = ak.mask(first_indices, first_valid)
+                masked_second = ak.mask(second_indices, second_valid)
+
+                # get pT values (None indices produce None pT values)
+                first_pt = pt_array[masked_first]
+                second_pt = pt_array[masked_second]
+
+                # check if pT passes threshold (None values become False)
+                first_passes = ak.fill_none(first_pt >= threshold, False)
+                second_passes = ak.fill_none(second_pt >= threshold, False)
+            else:
+                n_leptons = ak.num(pt_array, axis=-1)
+                first_passes = (first_indices >= 0) & (first_indices < n_leptons)
+                second_passes = (second_indices >= 0) & (second_indices < n_leptons)
+
+            # check that leptons are different (prevent same lepton matching both legs)
+            different_leptons = first_indices != second_indices
+
+            # pair passes if both legs pass AND leptons are different
+            pair_passes_per_event = first_passes & second_passes & different_leptons
+
         else:
-            return self._validate_asymmetric_dilepton_trigger(arrays, trigger, first_idx, second_idx)
+            # asymmetric dilepton: different thresholds or lepton types
+            leptons = trigger.trigger_info_dct["leptons"]
+            leg1_name, leg2_name = trigger.get_leg_names()
+
+            if len(leptons) == 1:
+                raise RuntimeError("Asymmetric dilepton triggers must have two lepton types!")
+
+            first_type = leptons[0]
+            second_type = leptons[1]
+
+            # get pT arrays for both lepton types
+            first_pt_branch = self._select_pt_branch(first_type)
+            first_pt_array = arrays[first_type, first_pt_branch]
+
+            second_pt_branch = self._select_pt_branch(second_type)
+            second_pt_array = arrays[second_type, second_pt_branch]
+
+            # validate first leg
+            if leg1_name in self.trigger_hierarchy.thresholds:
+                threshold1 = self.trigger_hierarchy.thresholds[leg1_name]
+
+                n_first_leptons = ak.num(first_pt_array, axis=-1)
+                first_valid = (first_indices >= 0) & (first_indices < n_first_leptons)
+
+                # use ak.mask to mark invalid indices as None
+                masked_first = ak.mask(first_indices, first_valid)
+                first_pt = first_pt_array[masked_first]
+
+                # check if pT passes threshold (None values become False)
+                first_passes = ak.fill_none(first_pt >= threshold1, False)
+            else:
+                n_first_leptons = ak.num(first_pt_array, axis=-1)
+                first_passes = (first_indices >= 0) & (first_indices < n_first_leptons)
+
+            # validate second leg
+            if leg2_name in self.trigger_hierarchy.thresholds:
+                threshold2 = self.trigger_hierarchy.thresholds[leg2_name]
+
+                n_second_leptons = ak.num(second_pt_array, axis=-1)
+                second_valid = (second_indices >= 0) & (second_indices < n_second_leptons)
+
+                masked_second = ak.mask(second_indices, second_valid)
+                second_pt = second_pt_array[masked_second]
+
+                second_passes = ak.fill_none(second_pt >= threshold2, False)
+            else:
+                n_second_leptons = ak.num(second_pt_array, axis=-1)
+                second_passes = (second_indices >= 0) & (second_indices < n_second_leptons)
+
+            # for mixed-flavor, leptons are from different collections so automatically different
+            # but check anyway for safety (in case of same-flavor asymmetric triggers)
+            if first_type == second_type:
+                different_leptons = first_indices != second_indices
+                pair_passes_per_event = first_passes & second_passes & different_leptons
+            else:
+                pair_passes_per_event = first_passes & second_passes
+
+        # check if ANY pair in each event passes
+        any_pair_passes = ak.any(pair_passes_per_event, axis=-1)
+
+        # handle events with no pairs (empty arrays)
+        return ak.fill_none(any_pair_passes, False)
+
+    def _validate_single_lepton_pt_no_matching(self, arrays: GroupArrays, trigger: Trigger) -> ak.Array:
+        lepton_type = trigger.trigger_info_dct["leptons"][0]
+        leg_name, _ = trigger.get_leg_names()
+
+        pt_branch = self._select_pt_branch(lepton_type)
+        pt_array = arrays[lepton_type, pt_branch]
+
+        if leg_name in self.trigger_hierarchy.thresholds:
+            threshold = self.trigger_hierarchy.thresholds[leg_name]
+
+            # check if ANY lepton passes threshold
+            passes_threshold = pt_array >= threshold
+            any_passes = ak.any(passes_threshold, axis=-1)
+
+            return ak.fill_none(any_passes, False)
+        else:
+            return ak.ones_like(ak.num(pt_array, axis=-1), dtype=bool)
+
+    def _validate_dilepton_pt_no_matching(self, arrays: GroupArrays, trigger: Trigger) -> ak.Array:
+        is_symmetric = trigger.trigger_info_dct["symmetric"]
+
+        if is_symmetric:
+            lepton_type = trigger.trigger_info_dct["leptons"][0]
+            leg_name, _ = trigger.get_leg_names()
+
+            pt_branch = self._select_pt_branch(lepton_type)
+            pt_array = arrays[lepton_type, pt_branch]
+
+            if leg_name in self.trigger_hierarchy.thresholds:
+                threshold = self.trigger_hierarchy.thresholds[leg_name]
+
+                passes_threshold = pt_array >= threshold
+                n_passing = ak.sum(passes_threshold, axis=-1)
+
+                return n_passing >= 2
+            else:
+                return ak.num(pt_array, axis=-1) >= 2
+        else:
+            leptons = trigger.trigger_info_dct["leptons"]
+            leg1_name, leg2_name = trigger.get_leg_names()
+
+            if len(leptons) == 1:
+                raise RuntimeError("Asymmetric dilepton triggers must have two lepton types!")
+
+            first_type = leptons[0]
+            second_type = leptons[1]
+
+            first_pt_branch = self._select_pt_branch(first_type)
+            first_pt_array = arrays[first_type, first_pt_branch]
+
+            second_pt_branch = self._select_pt_branch(second_type)
+            second_pt_array = arrays[second_type, second_pt_branch]
+
+            if leg1_name in self.trigger_hierarchy.thresholds:
+                threshold1 = self.trigger_hierarchy.thresholds[leg1_name]
+                first_has_passing = ak.any(first_pt_array >= threshold1, axis=-1)
+            else:
+                first_has_passing = ak.num(first_pt_array, axis=-1) >= 1
+
+            if leg2_name in self.trigger_hierarchy.thresholds:
+                threshold2 = self.trigger_hierarchy.thresholds[leg2_name]
+                second_has_passing = ak.any(second_pt_array >= threshold2, axis=-1)
+            else:
+                second_has_passing = ak.num(second_pt_array, axis=-1) >= 1
+
+            # need at least one lepton passing threshold for each leg
+            return ak.fill_none(first_has_passing & second_has_passing, False)
 
     def _get_trigger_decision_mask(self, arrays: GroupArrays, trigger: Trigger) -> ak.Array:
         return arrays["other", trigger.trigger_branches[0]]
 
-    def _get_valid_trigger_mask(self, arrays: GroupArrays, trigger: Trigger) -> dict[str, ak.Array]:
-        run_number: ak.Array = arrays["other", "runNumber"]
-        run_range = trigger.get_run_range(is_data=self.is_data)
+    def _get_valid_trigger_mask(self, arrays: GroupArrays, trigger: Trigger) -> ak.Array:
+        run_number = arrays["other", "runNumber"]
+        run_range = trigger.get_run_range()
 
         # event-level masks
         run_mask = (run_number >= run_range[0]) & (run_number < run_range[1])
         decision_mask = self._get_trigger_decision_mask(arrays, trigger)
         event_mask = run_mask & decision_mask
 
-        group_valid_masks: dict[str, ak.Array] = {}
-
         # apply trigger matching if enabled
         if self.trigger_match:
             _, first_match_branch, second_match_branch = trigger.trigger_branches
 
-            first_match: ak.Array = arrays["other", first_match_branch]
-            second_match: ak.Array = arrays["other", second_match_branch]
-
-            # check if matching succeeded (list is not empty)
-            first_matched = ak.num(first_match, axis=-1) > 0
-
-            # extract matched lepton indices (-1 if no match)
-            first_idx = ak.fill_none(ak.firsts(first_match, axis=-1), -1)
+            first_match = arrays["other", first_match_branch]
+            second_match = arrays["other", second_match_branch]
 
             if trigger.trigger_info_dct["dilepton"]:
-                # for dilepton: both legs must be matched
-                second_matched = ak.num(second_match, axis=-1) > 0
-                second_idx = ak.fill_none(ak.firsts(second_match, axis=-1), -1)
-
-                match_mask = first_matched & second_matched
+                # check if ANY pair passes validation
+                validation_mask = self._validate_all_trigger_pairs(arrays, trigger, first_match, second_match)
             else:
-                # single lepton: only first leg, set second to -1
-                second_idx = ak.full_like(first_idx, -1)
-                match_mask = first_matched
-
-            # validate that matched leptons meet trigger requirements
-            validation_mask = self._validate_trigger_matching(arrays, trigger, first_idx, second_idx)
-
-            event_mask = event_mask & match_mask & validation_mask
-
-        leptons = trigger.trigger_info_dct["leptons"]
-
-        for lep in leptons:
-            if trigger.has_pt_requirement:
-                if len(leptons) > 1:
-                    raise RuntimeError("Same flavor dilepton required for pt cut!")
-
-                pt_branch = self._select_pt_branch(lep)
-                pt_ak_array: ak.Array = arrays[lep, pt_branch]
-
-                # check if all events are single lepton
-                if not ak.all(ak.num(pt_ak_array, axis=-1) <= 1):
-                    raise RuntimeError("pt cut only supports single-lepton events!")
-
-                # per-lepton pT mask
-                pt_mask = (pt_ak_array >= trigger.pt_low) & (pt_ak_array < trigger.pt_high)
-
-                # assumption: one lepton per event for pt mask!
-                # check if ANY lepton in pT range
-                # reduce to event-level: at least one lepton in pT range
-                # ak.any() reduces (events, leptons) -> (events,)
-                any_lep_in_pt_range = ak.any(pt_mask, axis=-1)
-
-                # combine: event passes AND at least one lepton in range
-                mask = event_mask & any_lep_in_pt_range
+                # validate all matched leptons, check if ANY passes
+                validation_mask = self._validate_all_single_leptons(arrays, trigger, first_match)
+        else:
+            # no trigger matching - validate pT thresholds without requiring specific matched indices
+            if trigger.trigger_info_dct["dilepton"]:
+                validation_mask = self._validate_dilepton_pt_no_matching(arrays, trigger)
             else:
-                # no pT requirement, just event-level mask
-                mask = event_mask
+                validation_mask = self._validate_single_lepton_pt_no_matching(arrays, trigger)
 
-            group_valid_masks[lep] = mask
+        event_mask = event_mask & validation_mask
 
-        return group_valid_masks
+        return event_mask
 
     def _get_matching_triggers(self) -> list[Trigger]:
         processor_year = self.sample_info.get("year", None) if self.sample_info is not None else None
@@ -719,7 +877,6 @@ class TriggerProcessor(Processor):
         for year, triggers in self.triggers_by_year.items():
             if processor_year == year or (processor_year == 1516 and year in {15, 16}):
                 matching_triggers.extend(triggers)
-                break
 
         return matching_triggers
 
@@ -729,9 +886,8 @@ class TriggerProcessor(Processor):
         This method:
           1. Identifies triggers matching the sample year
           2. Collects all valid trigger masks (considering pt, run ranges and trigger matching if enabled)
-          3. OR-combines masks per lepton group
-          4. OR-combines across lepton groups
-          5. Applies final mask to arrays
+          3. OR-combines masks across triggers
+          4. Applies final mask to arrays
 
         Returns:
             Filtered GroupArrays containing only events passing trigger selection.
@@ -744,45 +900,38 @@ class TriggerProcessor(Processor):
             return arrays
 
         # collect all individual trigger masks organized by lepton type
-        lepton_masks: dict[str, list[ak.Array]] = {}
+        trigger_masks: list[ak.Array] = []
 
-        for single_trigger in matching_triggers:
-            group_valid_masks = self._get_valid_trigger_mask(arrays, single_trigger)
+        for trigger in matching_triggers:
+            event_mask = self._get_valid_trigger_mask(arrays, trigger)
 
-            # append each lepton group's mask to the collection
-            for lep, mask in group_valid_masks.items():
-                if lep not in lepton_masks:
-                    lepton_masks[lep] = []
-                lepton_masks[lep].append(mask)
+            if trigger.has_pt_requirement:
+                leptons = trigger.trigger_info_dct["leptons"]
+                if len(leptons) > 1:
+                    raise RuntimeError("Only single lepton triggers support pt requirement!")
 
-        # OR-combine all masks for each lepton group
-        combined_lepton_masks: dict[str, ak.Array] = {}
-        for lep, mask_list in lepton_masks.items():
-            if len(mask_list) == 1:
-                combined_lepton_masks[lep] = mask_list[0]
+                pt_branch = self._select_pt_branch(leptons[0])
+                pt_array = arrays[leptons[0], pt_branch]
+
+                # leading lepton pT determines the trigger regime
+                leading_pt = ak.max(pt_array, axis=-1)
+                in_pt_range = (leading_pt >= trigger.pt_low) & (leading_pt < trigger.pt_high)
+
+                # combine: event passes AND leading lepton in pt range
+                mask = event_mask & in_pt_range
             else:
-                # OR multiple masks
-                combined_mask = mask_list[0]
-                for mask in mask_list[1:]:
-                    combined_mask = combined_mask | mask
-                combined_lepton_masks[lep] = combined_mask
+                # no pT requirement, just event-level mask
+                mask = event_mask
 
-        # OR-combine across all lepton groups to get final event-level mask
-        if not combined_lepton_masks:
-            # no valid masks found, return arrays unchanged
-            return arrays
+            trigger_masks.append(mask)
 
-        lepton_mask_list = list(combined_lepton_masks.values())
-        if len(lepton_mask_list) == 1:
-            final_mask = lepton_mask_list[0]
-        else:
-            # OR multiple masks
-            final_mask = lepton_mask_list[0]
-            for mask in lepton_mask_list[1:]:
-                final_mask = final_mask | mask
+        # OR multiple masks
+        combined_mask = trigger_masks[0]
+        for mask in trigger_masks[1:]:
+            combined_mask = combined_mask | mask
 
         # apply the final mask
-        arrays = arrays[None, final_mask]  # type: ignore[index, assignment]
+        arrays = arrays[None, combined_mask]
 
         return arrays
 

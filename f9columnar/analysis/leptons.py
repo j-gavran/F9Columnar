@@ -1,10 +1,12 @@
 from typing import Any
 
 import awkward as ak
+import numpy as np
 
 from f9columnar.analysis.utils import ELECTRON_PDGID, MUON_PDGID, TAU_PDGID
 from f9columnar.arrays import GroupArrays
 from f9columnar.processors import Processor
+from f9columnar.processors_collection import decorate_branches
 from f9columnar.variations import vary
 
 
@@ -50,9 +52,12 @@ class SelectionProcessor(Processor):
         return {"arrays": arrays}
 
 
+@decorate_branches("el_eta", "mu_eta")
 class LeptonSelectionProcessor(SelectionProcessor):
     el_pt: str
+    el_eta: str
     mu_pt: str
+    mu_eta: str
     tau_pt: str
 
     def __init__(
@@ -63,12 +68,14 @@ class LeptonSelectionProcessor(SelectionProcessor):
         el_pt_cut: float | None = None,
         mu_pt_cut: float | None = None,
         tau_pt_cut: float | None = None,
+        crack_veto: bool = True,
         prefix: str = "",
     ) -> None:
         super().__init__(name=f"{prefix}leptonSelection")
 
         self.sel_el, self.sel_mu, self.sel_tau = sel_el, sel_mu, sel_tau
         self.el_pt_cut, self.mu_pt_cut, self.tau_pt_cut = el_pt_cut, mu_pt_cut, tau_pt_cut
+        self.crack_veto = crack_veto
 
         if self.sel_el and el_pt_cut is not None:
             self.attach_branch(("el_pt_NOSYS", "el_pt"), is_varied=True)
@@ -88,6 +95,13 @@ class LeptonSelectionProcessor(SelectionProcessor):
             mask = el[self.el_selected] == 1
             if self.el_pt_cut is not None:
                 mask = mask & (el[self.el_pt] >= self.el_pt_cut)
+
+            abs_el_eta = np.abs(el[self.el_eta])
+            mask = mask & (abs_el_eta <= 2.47)
+
+            if self.crack_veto:
+                mask = mask & ~((abs_el_eta > 1.37) & (abs_el_eta < 1.52))
+
             arrays["el"] = el[mask]
 
         if self.sel_mu:
@@ -95,6 +109,8 @@ class LeptonSelectionProcessor(SelectionProcessor):
             mask = mu[self.mu_selected] == 1
             if self.mu_pt_cut is not None:
                 mask = mask & (mu[self.mu_pt] >= self.mu_pt_cut)
+
+            mask = mask & (np.abs(mu[self.mu_eta]) <= 2.5)
             arrays["mu"] = mu[mask]
 
         if self.sel_tau:
@@ -234,8 +250,11 @@ class ElectronScaleFactors(Processor):
     iso_sf: str
     pid_sf: str
     reco_sf: str
+    charge_flip_sf: str
 
-    def __init__(self, lh_wp: str, iso_wp: str, prefix: str = "") -> None:
+    def __init__(
+        self, lh_wp: str, iso_wp: str, charge_flip: bool = False, save_weights: bool = False, prefix: str = ""
+    ) -> None:
         super().__init__(name=f"{prefix}electronScaleFactor")
         if lh_wp not in {"Medium", "Tight"}:
             raise ValueError(f"Unknown likelihood WP: {lh_wp}.")
@@ -247,6 +266,15 @@ class ElectronScaleFactors(Processor):
         self.attach_branch((f"el_effSF_PID_{lh_wp}_NOSYS", "pid_sf"), is_varied=True)
         self.attach_branch(("el_effSF_Reco_NOSYS", "reco_sf"), is_varied=True)
 
+        self.charge_flip = charge_flip
+        self.save_weights = save_weights
+
+        if self.charge_flip:
+            self.attach_branch((f"el_effSF_Chflip_{lh_wp}_{iso_wp}_NOSYS", "charge_flip_sf"), is_varied=True)
+
+        if self.save_weights:
+            self.attach_branch(("el_total_weight_NOSYS", "el_total_weight"), is_varied=True, is_created=True)
+
     @vary("arrays")
     def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
         if self.is_data:
@@ -256,9 +284,21 @@ class ElectronScaleFactors(Processor):
         sf_pid = arrays["el", self.pid_sf]
         sf_reco = arrays["el", self.reco_sf]
 
-        total_sf = ak.prod(sf_iso * sf_pid * sf_reco, axis=-1)
+        if self.charge_flip:
+            sf_charge_flip = arrays["el", self.charge_flip_sf]
+            total_sf = ak.prod(sf_iso * sf_pid * sf_reco * sf_charge_flip, axis=-1)
+        else:
+            total_sf = ak.prod(sf_iso * sf_pid * sf_reco, axis=-1)
 
         arrays["total_weight"] = arrays["total_weight"] * total_sf
+
+        if self.save_weights:
+            arrays.add_varied_array(
+                total_sf,
+                "el_total_weight",
+                variation="nominal" if self.current_variation is None else self.current_variation,
+                variation_map=self.variation_map,
+            )
 
         return {"arrays": arrays}
 
@@ -270,7 +310,7 @@ class MuonScaleFactors(Processor):
     iso_sf: str
     ttva_sf: str
 
-    def __init__(self, quality_wp: str, iso_wp: str, prefix: str = "") -> None:
+    def __init__(self, quality_wp: str, iso_wp: str, save_weights: bool = False, prefix: str = "") -> None:
         super().__init__(name=f"{prefix}muonScaleFactor")
         if quality_wp not in {"Medium", "HighPt"}:
             raise ValueError(f"Unknown quality WP: {quality_wp}.")
@@ -286,8 +326,13 @@ class MuonScaleFactors(Processor):
             self.attach_branch((f"mu_effSF_Reco_{quality_wp}_NOSYS", "reco_sf"), is_varied=True)
             self.is_high_pt = False
 
+        self.save_weights = save_weights
+
         self.attach_branch((f"mu_effSF_Isol_{iso_wp}_NOSYS", "iso_sf"), is_varied=True)
         self.attach_branch(("mu_effSF_TTVA_NOSYS", "ttva_sf"), is_varied=True)
+
+        if self.save_weights:
+            self.attach_branch(("mu_total_weight_NOSYS", "mu_total_weight"), is_varied=True, is_created=True)
 
     @vary("arrays")
     def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
@@ -305,5 +350,13 @@ class MuonScaleFactors(Processor):
         total_sf = ak.prod(sf_iso * sf_reco * sf_ttva, axis=-1)
 
         arrays["total_weight"] = arrays["total_weight"] * total_sf
+
+        if self.save_weights:
+            arrays.add_varied_array(
+                total_sf,
+                "mu_total_weight",
+                variation="nominal" if self.current_variation is None else self.current_variation,
+                variation_map=self.variation_map,
+            )
 
         return {"arrays": arrays}

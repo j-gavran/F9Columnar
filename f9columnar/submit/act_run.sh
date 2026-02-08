@@ -24,7 +24,7 @@ uv pip install . --no-deps --target=/tmp/site-packages
 export PYTHONPATH=/tmp/site-packages:$PYTHONPATH
 
 echo "Running..."
-python -m f9columnar.submit.act_run --job_name $JOB_NAME --data_dir $CURRENT_DIR --save_path $CURRENT_DIR/out
+python -m f9columnar.submit.act_run --job_name $JOB_NAME --data_dir $CURRENT_DIR --save_path $CURRENT_DIR/out --cut_flow $CUT_FLOW
 
 echo "Done running!"
 cd ..

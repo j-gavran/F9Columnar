@@ -26,7 +26,7 @@ class ElectronType(Processor):
         Labels:
           - 0 : tight
           - 1 : loose
-          - 2 : strictly loose (fails both lh and iso WPs)
+          - 2 : strictly loose (fails at least one of lh and iso WPs)
 
         """
         super().__init__(name=f"{prefix}electronType")
@@ -88,7 +88,7 @@ class MuonType(Processor):
         Labels:
           - 0 : tight
           - 1 : loose (unused in current implementation)
-          - 2 : strictly loose (fails both quality and iso WPs)
+          - 2 : strictly loose (fails at least one of quality and iso WPs)
 
         """
         super().__init__(name=f"{prefix}muonType")

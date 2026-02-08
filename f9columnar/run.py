@@ -99,9 +99,6 @@ class ColumnarEventLoop:
     def _run_on_completed(
         self, fitted_processors: dict[str, Processor], is_data: bool, dataset_name: str, worker_id: int
     ) -> None:
-        for proc in fitted_processors.values():
-            proc.finalize()
-
         if self.save_path is not None:
             os.makedirs(self.save_path, exist_ok=True)
 
@@ -112,6 +109,9 @@ class ColumnarEventLoop:
 
             for proc in fitted_processors.values():
                 proc.save(save_path=self.save_path, save_name=save_name)
+
+        for proc in fitted_processors.values():
+            proc.finalize()
 
     def _iterate_processors(
         self,

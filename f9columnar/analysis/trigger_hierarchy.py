@@ -3,6 +3,8 @@ from dataclasses import dataclass
 import awkward as ak
 import numpy as np
 
+from f9columnar.analysis.trigger_lookup import TriggerLookup
+
 
 @dataclass
 class PtRange:
@@ -18,6 +20,13 @@ class PtRange:
 class HierarchyRule:
     pt_range: PtRange
     legs: list[str]  # ordered tight -> loose
+    trigger_lookup: TriggerLookup
+    leg_ids: list[int] | None = None  # integer IDs for fast lookup
+
+    def __post_init__(self):
+        """Initialize integer IDs for legs after creation."""
+        if self.leg_ids is None:
+            self.leg_ids = [self.trigger_lookup.get_id(leg) for leg in self.legs]
 
     def index(self, leg: str) -> int | None:
         try:
@@ -25,18 +34,32 @@ class HierarchyRule:
         except ValueError:
             return None
 
+    def index_by_id(self, leg_id: int) -> int | None:
+        """Get index of leg by its integer ID (fast lookup)."""
+        try:
+            return self.leg_ids.index(leg_id)  # type: ignore[union-attr]
+        except ValueError:
+            return None
+
 
 class TriggerHierarchy:
-    def __init__(self) -> None:
+    def __init__(self, trigger_lookup: TriggerLookup) -> None:
         self.thresholds: dict[str, float] = {}
+        self.thresholds_by_id: dict[int, float] = {}  # integer ID -> threshold (fast lookup)
 
         self.aliases: dict[str, list[str]] = {}
         self.rules: list[HierarchyRule] = []
 
         self.all_legs: set[str] = set()
+        self.all_leg_ids: set[int] = set()  # integer IDs for fast membership checks
+
+        self._lookup = trigger_lookup
 
     def add_threshold(self, leg: str, threshold_mev: float):
         self.thresholds[leg] = threshold_mev
+
+        leg_id = self._lookup.get_id(leg)
+        self.thresholds_by_id[leg_id] = threshold_mev
 
     def add_alias(self, name: str, expansion: list[str]):
         self.aliases[name] = expansion
@@ -47,9 +70,16 @@ class TriggerHierarchy:
             alias_leg = self.aliases.get(leg, [leg])
             self.all_legs.update(alias_leg)
             expanded.extend(alias_leg)
-        self.rules.append(HierarchyRule(pt_range, expanded))
 
-    def _np_select_leg(self, pt: np.ndarray, candidate_legs: list[str], select_loosest: bool = True) -> np.ndarray:
+        # create rule with integer IDs
+        rule = HierarchyRule(pt_range, expanded, self._lookup)
+        self.rules.append(rule)
+
+        self.all_leg_ids.update(rule.leg_ids)  # type: ignore[arg-type]
+
+    def _np_select_leg(
+        self, pt: np.ndarray, candidate_legs: list[str], select_loosest: bool = True, return_ids: bool = False
+    ) -> np.ndarray:
         """Select the loosest (or tightest) trigger leg for each pt value.
 
         This follows the official ATLAS TrigGlobalEfficiencyCorrectionTool implementation:
@@ -61,11 +91,14 @@ class TriggerHierarchy:
         n = len(pt)
         n_legs = len(candidate_legs)
 
-        # pre-filter legs by threshold (vectorized)
+        # convert candidate legs to integer IDs once
+        candidate_leg_ids = np.array([self._lookup.get_id(leg) for leg in candidate_legs], dtype=np.int32)
+
+        # pre-filter legs by threshold (vectorized) - using integer ID lookup
         valid_mask = np.ones((n, n_legs), dtype=bool)
-        for i, leg in enumerate(candidate_legs):
-            if leg in self.thresholds:
-                valid_mask[:, i] = pt >= self.thresholds[leg]
+        for i, leg_id in enumerate(candidate_leg_ids):
+            if leg_id in self.thresholds_by_id:
+                valid_mask[:, i] = pt >= self.thresholds_by_id[leg_id]
 
         # build pairwise comparison matrix
         # counts[i, j] = how many legs are tighter than leg j for event i
@@ -83,14 +116,15 @@ class TriggerHierarchy:
                 continue
 
             # for each pair of candidate legs, check if both are in this rule
-            for i, leg_i in enumerate(candidate_legs):
-                pos_i = rule.index(leg_i)
+            # use integer IDs for fast comparison
+            for i, leg_id_i in enumerate(candidate_leg_ids):
+                pos_i = rule.index_by_id(leg_id_i)
                 if pos_i is None:
                     continue
 
                 for j in range(i + 1, n_legs):
-                    leg_j = candidate_legs[j]
-                    pos_j = rule.index(leg_j)
+                    leg_id_j = candidate_leg_ids[j]
+                    pos_j = rule.index_by_id(leg_id_j)
                     if pos_j is None:
                         continue
 
@@ -128,30 +162,36 @@ class TriggerHierarchy:
 
         # build result array, handling cases with no valid legs
         has_valid = np.any(valid_mask, axis=1)
-        result = np.empty(n, dtype=object)
-        result[:] = None
-        result[has_valid] = [candidate_legs[idx] for idx in selected_idx[has_valid]]
 
-        return result
+        if return_ids:
+            result = np.full(n, -1, dtype=np.int32)  # -1 = None/invalid
+            result[has_valid] = candidate_leg_ids[selected_idx[has_valid]]
+            return result
+        else:
+            result = np.empty(n, dtype=object)
+            result[:] = None  # type: ignore[call-overload]
+            result[has_valid] = [candidate_legs[idx] for idx in selected_idx[has_valid]]
+            return result
 
     def _ak_select_leg(self, pt: ak.Array, candidate_legs: list[str], select_loosest: bool = True) -> ak.Array:
         flat_pt = ak.flatten(pt, axis=None)
         flat_pt_np = ak.to_numpy(flat_pt)
 
-        flat_result = self._np_select_leg(flat_pt_np, candidate_legs, select_loosest)
+        # get IDs directly from _np_select_leg (much faster than converting strings)
+        flat_result_ids = self._np_select_leg(flat_pt_np, candidate_legs, select_loosest, return_ids=True)
 
-        none_mask = flat_result == None  # noqa: E711
-        flat_result_str = np.where(none_mask, "", flat_result).astype(str)
+        # unflatten the IDs
+        result_ids = ak.unflatten(flat_result_ids, ak.num(pt, axis=-1))
 
-        result = ak.unflatten(flat_result_str, ak.num(pt, axis=-1))
-        result = ak.mask(result, result != "", valid_when=True)
+        # create masked array (-1 represents None/invalid)
+        result_ids = ak.mask(result_ids, result_ids != -1, valid_when=True)
 
-        return result
+        return result_ids
 
     def select_leg(
         self, pt: np.ndarray | ak.Array, candidate_legs: list[str], is_gev: bool = False, select_loosest: bool = True
     ) -> np.ndarray | ak.Array:
-        """Find the loosest leg for given pt values."""
+        candidate_legs = [self._lookup.leg_aliases.get(leg, leg) for leg in candidate_legs]
 
         if set(candidate_legs).issubset(self.all_legs) is False:
             raise RuntimeError("Some candidate legs are not in the trigger hierarchy!")
@@ -160,7 +200,7 @@ class TriggerHierarchy:
             pt = pt * 1000.0  # convert to MeV
 
         if isinstance(pt, np.ndarray):
-            return self._np_select_leg(pt, candidate_legs, select_loosest)
+            return self._np_select_leg(pt, candidate_legs, select_loosest, return_ids=False)
         elif isinstance(pt, ak.Array):
             return self._ak_select_leg(pt, candidate_legs, select_loosest)
         else:
@@ -172,9 +212,8 @@ class TriggerHierarchy:
         return self.select_leg(pt, candidate_legs, is_gev, select_loosest)
 
 
-def construct_trigger_hierarchies() -> TriggerHierarchy:
-    """Construct the complete TriggerHierarchy with all trigger legs and rules. All pT values are in MeV."""
-    hier = TriggerHierarchy()
+def construct_trigger_hierarchies(trigger_lookup: TriggerLookup) -> TriggerHierarchy:
+    hier = TriggerHierarchy(trigger_lookup)
 
     # ===== THRESHOLDS =====
 

@@ -30,8 +30,13 @@ class ActInterface:
         self.output_dir = os.path.join(job_submit_dir, "out")
         os.makedirs(self.output_dir, exist_ok=True)
 
+        self._state: pd.DataFrame | None = None
+
     def get_jobs(self) -> list[str]:
         return glob.glob(f"{self.jobs_dir}/*.xrsl")
+
+    def get_out_jobs(self) -> list[str]:
+        return glob.glob(f"{self.output_dir}/*")
 
     def get_downloaded(self, basename: bool = False) -> list[str]:
         downloaded_dirs = glob.glob(f"{self.output_dir}/*")
@@ -58,16 +63,25 @@ class ActInterface:
             state = pd.read_csv(StringIO(result.stdout), delimiter=r"\s+").iloc[1:]
             state = state[state["jobname"].str.contains(rf"{self.job_name}_\d+", regex=True)]
 
+            self._state = state
+
         except subprocess.TimeoutExpired:
             logging.info("act stat timed out.")
+            self._state = None
             return "error"
         except pd.errors.EmptyDataError:
+            self._state = None
             return "valid"
         except Exception as e:
             logging.info(f"Unexpected error in act stat: {e}.")
+            self._state = None
             return "error"
 
         return state
+
+    @property
+    def state(self) -> pd.DataFrame | str:
+        return self._state
 
 
 class ActBatchSubmitter(ActInterface):
@@ -103,8 +117,10 @@ class ActBatchSubmitter(ActInterface):
         if len(jobs_lst) == 0:
             return None
 
+        logging.info(f"[green]Submitting {len(jobs_lst)} jobs.[/green]")
+
         jobs = " ".join(jobs_lst)
-        os.system(f"act sub {jobs} --clusterlist {self.cluster_lst}")
+        os.system(f"act sub {jobs} --clusterlist {self.cluster_lst} >/dev/null 2>&1")
 
         return self
 
@@ -199,13 +215,13 @@ class ActDriver(ActInterface):
         resub_missing = copy.deepcopy(missing)
 
         for m in missing:
-            self.max_resub_dct[m] += 1
-
             if self.max_resub_dct[m] > self.max_resub:
-                logging.warning(f"Job {m} resubmitted {self.max_resub} times. Skipping.")
+                logging.warning(f"Missing job {m} resubmitted {self.max_resub} times. Skipping.")
                 resub_missing.remove(m)
             else:
                 logging.info(f"Resubmitting missing job {m}.")
+
+            self.max_resub_dct[m] += 1
 
         resub_missing = [self.all_jobs_dct[m] for m in resub_missing]
 
@@ -232,12 +248,38 @@ class ActDriver(ActInterface):
     def _get_failed(self, df: pd.DataFrame) -> pd.DataFrame | None:
         failed_df = df[(df["State"] == "Failed") & (df["arcstate"] == "failed")]
         failed_names = failed_df["jobname"].values.tolist()
+        failed_ids = failed_df["id"].values.tolist()
 
-        if len(failed_names) != 0:
-            logging.warning(f"[yellow][bold]Failed jobs:[/bold] {', '.join(failed_names)}[/yellow]")
-            return failed_df
+        n_failed = len(failed_names)
 
-        return None
+        if n_failed != 0:
+            logging.warning(f"[yellow][bold]{n_failed} failed jobs![/bold][/yellow]")
+        else:
+            return None
+
+        to_resub_names, to_clean_ids = [], []
+        for failed_name, failed_id in zip(failed_names, failed_ids):
+            resub_count = self.max_resub_dct[failed_name]
+
+            if resub_count < self.max_resub:
+                logging.info(f"Resubmitting failed job {failed_name}, resub count: {resub_count + 1}/{self.max_resub}.")
+
+                to_resub_names.append(failed_name)
+                to_clean_ids.append(str(failed_id))
+
+                self.max_resub_dct[failed_name] += 1
+
+        if len(to_resub_names) != 0:
+            clean_ids = ",".join(to_clean_ids)
+            os.system(f"act clean --id {clean_ids} >/dev/null 2>&1")
+
+            resub_jobs = [self.all_jobs_dct[job_name] for job_name in to_resub_names]
+            self.submitter.submit(jobs_lst=resub_jobs)
+
+            return None
+
+        logging.warning("[yellow][bold]All failed jobs reached max resubmissions![/bold][/yellow]")
+        return failed_df
 
     def _submit(self, df: pd.DataFrame) -> ActDriver:
         job_names = list(self.all_jobs_dct.keys())
@@ -275,10 +317,19 @@ class ActDriver(ActInterface):
 
         return self
 
-    def run(self) -> ActDriver:
+    def run(self) -> ActDriver | None:
         logging.info(f"Starting act driver for {self.job_name}!")
 
-        n_all_jobs, n_steps = len(self.all_jobs), 0
+        n_all_jobs, n_out_jobs, n_steps = len(self.all_jobs), len(self.get_out_jobs()), 0
+
+        if n_all_jobs == n_out_jobs:
+            logging.info("[green][bold]All jobs already downloaded![/bold][/green]")
+            return self
+
+        if n_out_jobs > n_all_jobs:
+            raise RuntimeError("More output jobs than submitted jobs found! Are there any duplicate job names?")
+
+        logging.info(f"Total jobs to process: {n_all_jobs}.")
 
         while True:
             state = self.read_state()
@@ -315,7 +366,7 @@ class ActDriver(ActInterface):
             run_return = self._run(state)
 
             if run_return is None:
-                break
+                return None
 
             time.sleep(self.refresh_time)
             n_steps += 1

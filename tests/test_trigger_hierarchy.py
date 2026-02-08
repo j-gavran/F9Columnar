@@ -1,4 +1,3 @@
-import awkward as ak
 import numpy as np
 from f9columnar.analysis.trigger_hierarchy import (
     HierarchyRule,
@@ -6,6 +5,7 @@ from f9columnar.analysis.trigger_hierarchy import (
     TriggerHierarchy,
     construct_trigger_hierarchies,
 )
+from f9columnar.analysis.trigger_lookup import TriggerLookup
 
 
 class TestPtRange:
@@ -37,72 +37,75 @@ class TestPtRange:
 
 class TestHierarchyRule:
     def test_index_finds_leg(self):
-        rule = HierarchyRule(PtRange(), ["tight", "medium", "loose"])
-        assert rule.index("tight") == 0
-        assert rule.index("medium") == 1
-        assert rule.index("loose") == 2
+        lookup = TriggerLookup()
+        rule = HierarchyRule(PtRange(), ["mu50", "mu26_imedium", "mu24"], lookup)
+        assert rule.index("mu50") == 0
+        assert rule.index("mu26_imedium") == 1
+        assert rule.index("mu24") == 2
 
     def test_index_returns_none_for_missing(self):
-        rule = HierarchyRule(PtRange(), ["tight", "medium"])
-        assert rule.index("loose") is None
+        lookup = TriggerLookup()
+        rule = HierarchyRule(PtRange(), ["mu50", "mu26_imedium"], lookup)
+        assert rule.index("mu24") is None
 
 
 class TestTriggerSelection:
     def setup_method(self):
-        self.hier = TriggerHierarchy()
+        lookup = TriggerLookup()
+        self.hier = TriggerHierarchy(lookup)
 
-        # add thresholds
-        self.hier.add_threshold("tight", 50000)
-        self.hier.add_threshold("medium", 30000)
-        self.hier.add_threshold("loose", 20000)
+        # add thresholds (using real trigger names)
+        self.hier.add_threshold("mu50", 50000)
+        self.hier.add_threshold("mu26_imedium", 30000)
+        self.hier.add_threshold("mu24", 20000)
 
-        # add rule: tight > medium > loose
-        self.hier.add_rule(PtRange(), ["tight", "medium", "loose"])
+        # add rule: mu50 > mu26_imedium > mu24 (tight > medium > loose)
+        self.hier.add_rule(PtRange(), ["mu50", "mu26_imedium", "mu24"])
 
     def test_select_loosest_above_all_thresholds(self):
-        """When above all thresholds, should select loosest"""
+        """When above all thresholds, should select loosest."""
         pt = np.array([60000])
-        result = self.hier.select_leg(pt, ["tight", "medium", "loose"], select_loosest=True)
-        assert result[0] == "loose"
+        result = self.hier.select_leg(pt, ["mu50", "mu26_imedium", "mu24"], select_loosest=True)
+        assert result[0] == "mu24"
 
     def test_select_tightest_above_all_thresholds(self):
-        """When above all thresholds, should select tightest"""
+        """When above all thresholds, should select tightest."""
         pt = np.array([60000])
-        result = self.hier.select_leg(pt, ["tight", "medium", "loose"], select_loosest=False)
-        assert result[0] == "tight"
+        result = self.hier.select_leg(pt, ["mu50", "mu26_imedium", "mu24"], select_loosest=False)
+        assert result[0] == "mu50"
 
     def test_threshold_filtering(self):
-        """Only legs above threshold should be considered"""
-        pt = np.array([35000])  # above medium and loose, below tight
-        result = self.hier.select_leg(pt, ["tight", "medium", "loose"], select_loosest=True)
-        assert result[0] == "loose"
+        """Only legs above threshold should be considered."""
+        pt = np.array([35000])  # above mu26_imedium and mu24, below mu50
+        result = self.hier.select_leg(pt, ["mu50", "mu26_imedium", "mu24"], select_loosest=True)
+        assert result[0] == "mu24"
 
     def test_single_valid_leg(self):
-        """When only one leg passes threshold, return it"""
-        pt = np.array([25000])  # only loose passes
-        result = self.hier.select_leg(pt, ["tight", "medium", "loose"], select_loosest=True)
-        assert result[0] == "loose"
+        """When only one leg passes threshold, return it."""
+        pt = np.array([25000])  # only mu24 passes
+        result = self.hier.select_leg(pt, ["mu50", "mu26_imedium", "mu24"], select_loosest=True)
+        assert result[0] == "mu24"
 
     def test_no_valid_legs(self):
-        """When no legs pass threshold, return None"""
+        """When no legs pass threshold, return None."""
         pt = np.array([10000])  # below all thresholds
-        result = self.hier.select_leg(pt, ["tight", "medium", "loose"], select_loosest=True)
+        result = self.hier.select_leg(pt, ["mu50", "mu26_imedium", "mu24"], select_loosest=True)
         assert result[0] is None
 
     def test_multiple_pt_values(self):
-        """Test with array of different pT values"""
+        """Test with array of different pT values."""
         pt = np.array([10000, 25000, 35000, 60000])
-        result = self.hier.select_leg(pt, ["tight", "medium", "loose"], select_loosest=True)
+        result = self.hier.select_leg(pt, ["mu50", "mu26_imedium", "mu24"], select_loosest=True)
 
         assert result[0] is None  # below all thresholds
-        assert result[1] == "loose"  # only loose passes
-        assert result[2] == "loose"  # medium and loose pass
-        assert result[3] == "loose"  # all pass
+        assert result[1] == "mu24"  # only mu24 passes
+        assert result[2] == "mu24"  # mu26_imedium and mu24 pass
+        assert result[3] == "mu24"  # all pass
 
 
 class TestTriggerConfigurationScenario:
     def setup_method(self):
-        self.hier = construct_trigger_hierarchies()
+        self.hier = construct_trigger_hierarchies(TriggerLookup())
 
     def test_muon_trigger_selection_low_pt(self):
         """Test muon trigger at low pT"""
@@ -152,14 +155,14 @@ class TestTriggerConfigurationScenario:
 class TestComplexMuonHierarchy:
     def setup_method(self):
         """Create a realistic muon hierarchy with OR triggers and pT-dependent ordering"""
-        self.hier = TriggerHierarchy()
+        self.hier = TriggerHierarchy(TriggerLookup())
 
         self.hier.add_threshold("mu50", 51000)
         self.hier.add_threshold("mu26_ivarmedium", 27000)
         self.hier.add_threshold("mu26_ivarmedium_OR_mu50", 27000)  # OR trigger has lower threshold
         self.hier.add_threshold("mu24_ivarmedium", 25000)
         self.hier.add_threshold("mu24_ivarmedium_OR_mu50", 25000)
-        self.hier.add_threshold("mu20_ivarmedium", 21000)
+        self.hier.add_threshold("mu20_ivarmedium_L1MU14FCH", 21000)
         self.hier.add_threshold("mu14_ivarloose", 15000)
         self.hier.add_threshold("mu24", 25000)
         self.hier.add_threshold("mu20", 21000)
@@ -173,7 +176,7 @@ class TestComplexMuonHierarchy:
                 "mu50",
                 "mu24_ivarmedium",
                 "mu24_ivarmedium_OR_mu50",
-                "mu20_ivarmedium",
+                "mu20_ivarmedium_L1MU14FCH",
                 "mu14_ivarloose",
                 "mu24",
                 "mu20",
@@ -187,7 +190,7 @@ class TestComplexMuonHierarchy:
                 "mu50",
                 "mu26_ivarmedium",
                 "mu24_ivarmedium",
-                "mu20_ivarmedium",
+                "mu20_ivarmedium_L1MU14FCH",
                 "mu14_ivarloose",
                 "mu26_ivarmedium_OR_mu50",  # OR triggers move down in hierarchy
                 "mu24_ivarmedium_OR_mu50",

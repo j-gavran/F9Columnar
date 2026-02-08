@@ -48,6 +48,7 @@ class ActBatchHandler:
         postprocessors: PostprocessorsGraph | None = None,
         input_files: list[str] | None = None,
         output_files: list[str] | None = None,
+        cut_flow: bool = False,
         job_spec: dict[str, Any] | None = None,
     ) -> None:
         """Prepare and configure ARC batch job submissions for columnar analysis.
@@ -119,6 +120,7 @@ class ActBatchHandler:
         self.processors = processors
         self.dcache_user = dcache_user
         self.postprocessors = postprocessors
+        self.cut_flow = cut_flow
 
         self.job_spec = {} if job_spec is None else job_spec
 
@@ -261,6 +263,9 @@ class ActBatchHandler:
 
         os.makedirs(f"{self.submit_job_dir}/jobs", exist_ok=True)
 
+        for file in glob.glob(f"{self.submit_job_dir}/jobs/*"):
+            os.remove(file)
+
         for i, (mc_input_files, mc_saved_dataset) in enumerate(zip(input_files["mc"], saved_datasets["mc"])):
             mc_dataset = self.dataset_builder.mc_datasets[i]
 
@@ -342,6 +347,7 @@ class ActBatchHandler:
                 "TAR_NAME": self._tar_name,
                 "THREAD_COUNT": str(self.job_spec.get("thread_count", 1)),
                 "CODE_FOLDER": self.code_folder,
+                "CUT_FLOW": "1" if self.cut_flow else "0",
             }
         )
 
@@ -355,7 +361,7 @@ class ActBatchHandler:
 
 
 class ActBatchRunner:
-    def __init__(self, job_name: str, data_dir: str = ".", save_path: str = "out") -> None:
+    def __init__(self, job_name: str, data_dir: str = ".", cut_flow: bool = False, save_path: str = "out") -> None:
         """Class for running batch jobs. Runs ColumnarEventLoop using pickled datasets.
 
         Parameters
@@ -364,11 +370,14 @@ class ActBatchRunner:
             Name of the current job.
         data_dir : str, optional
             Directory where data files are located, by default ".".
+        cut_flow : bool, optional
+            Whether to use cut and time flow for monitoring, by default False.
         save_path : str, optional
             Name of the directory with outputs, by default "out".
         """
         self.job_name = job_name
         self.data_dir = data_dir
+        self.cut_flow = cut_flow
         self.save_path = save_path
 
         self.mc_datasets: list[NtuplePhysicsDataset] = []
@@ -411,9 +420,10 @@ class ActBatchRunner:
             data_datasets=self.data_datasets if len(self.data_datasets) > 0 else None,
             postprocessors_graph=self.postprocessors,
             fit_postprocessors=True if self.postprocessors is not None else False,
-            save_path=self.save_path,
+            cut_flow=self.cut_flow,
             no_plot_cut_flow=True,
             disable_rich=True,
+            save_path=self.save_path,
         )
 
         if len(self.mc_datasets) == 0 and len(self.data_datasets) == 0:

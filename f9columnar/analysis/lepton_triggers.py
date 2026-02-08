@@ -3,226 +3,7 @@ from f9columnar.arrays import GroupArrays
 from f9columnar.variations import vary
 
 
-class DiElectronTrigger(TriggerProcessor):
-    triggers: list[Trigger] = [
-        # 2015
-        Trigger(
-            "HLT_2e12_lhloose_L12EM10VH",
-            year=15,
-            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e24_lhvloose_nod0_L1EM20VH",
-            leg1_use_eff_sf=True,
-            leg2_use_eff_sf=True,
-        ),
-        # 2016
-        Trigger(
-            "HLT_2e17_lhvloose_nod0",
-            year=16,
-            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e24_lhvloose_nod0_L1EM20VH",
-            leg1_use_eff_sf=True,
-            leg2_use_eff_sf=True,
-        ),
-        # 2017
-        Trigger(
-            "HLT_2e24_lhvloose_nod0",
-            year=171,
-            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e24_lhvloose_nod0_L1EM20VH",
-            leg1_use_eff_sf=True,
-            leg2_use_eff_sf=True,
-        ),
-        Trigger(
-            "HLT_2e17_lhvloose_nod0_L12EM15VHI",
-            year=171,
-            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e17_lhvloose_nod0_L1EM15VHI",
-            leg1_use_eff_sf=True,
-            leg2_use_eff_sf=True,
-        ),
-        Trigger(
-            "HLT_2e24_lhvloose_nod0",
-            year=170,
-            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e24_lhvloose_nod0_L1EM20VH",
-            leg1_use_eff_sf=True,
-            leg2_use_eff_sf=True,
-        ),
-        Trigger(
-            "HLT_2e24_lhvloose_nod0",
-            year=172,
-            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e24_lhvloose_nod0_L1EM20VH",
-            leg1_use_eff_sf=True,
-            leg2_use_eff_sf=True,
-        ),
-        Trigger(
-            "HLT_2e17_lhvloose_nod0_L12EM15VHI",
-            year=172,
-            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e17_lhvloose_nod0_L1EM15VHI",
-            leg1_use_eff_sf=True,
-            leg2_use_eff_sf=True,
-        ),
-        # 2018
-        Trigger(
-            "HLT_2e24_lhvloose_nod0",
-            year=18,
-            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e24_lhvloose_nod0_L1EM20VH",
-            leg1_use_eff_sf=True,
-            leg2_use_eff_sf=True,
-        ),
-        Trigger(
-            "HLT_2e17_lhvloose_nod0_L12EM15VHI",
-            year=18,
-            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e17_lhvloose_nod0_L1EM15VHI",
-            leg1_use_eff_sf=True,
-            leg2_use_eff_sf=True,
-        ),
-    ]
-
-    def __init__(
-        self,
-        name: str = "diElectronTrigger",
-        el_id: str | None = None,
-        el_iso: str | None = None,
-        use_sf: bool = True,
-        trigger_match: bool = True,
-        prescale: bool = False,
-        disable_variations: bool = False,
-    ) -> None:
-        super().__init__(name, use_sf, trigger_match, prescale, disable_variations)
-        self.set_working_points(el_id=el_id, el_iso=el_iso)
-        self.set_trigger_branches()
-
-    @vary("arrays")
-    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
-        arrays = self.run_triggers(arrays)
-        return {"arrays": arrays}
-
-
-class DiMuonTrigger(TriggerProcessor):
-    triggers: list[Trigger] = [
-        # 2015
-        Trigger(
-            "HLT_mu18_mu8noL1",
-            year=15,
-            leg1_eff="HLT_mu18",
-            leg2_eff="HLT_mu8noL1",
-        ),
-        Trigger(
-            "HLT_2mu10",
-            year=15,
-            leg1_eff="HLT_mu10",
-        ),
-        # 2016
-        Trigger(
-            "HLT_mu22_mu8noL1",
-            year=16,
-            leg1_eff="HLT_mu22",
-            leg2_eff="HLT_mu8noL1",
-        ),
-        Trigger(
-            "HLT_2mu14",
-            year=16,
-            leg1_eff="HLT_mu14",
-        ),
-        # 2017
-        Trigger(
-            "HLT_mu22_mu8noL1",
-            year=17,
-            leg1_eff="HLT_mu22",
-            leg2_eff="HLT_mu8noL1",
-        ),
-        Trigger(
-            "HLT_2mu14",
-            year=17,
-            leg1_eff="HLT_mu14",
-        ),
-        # 2018
-        Trigger(
-            "HLT_mu22_mu8noL1",
-            year=18,
-            leg1_eff="HLT_mu22",
-            leg2_eff="HLT_mu8noL1",
-        ),
-        Trigger(
-            "HLT_2mu14",
-            year=18,
-            leg1_eff="HLT_mu14",
-        ),
-    ]
-
-    def __init__(
-        self,
-        name: str = "diMuonTrigger",
-        mu_reco: str | None = None,
-        use_sf: bool = True,
-        trigger_match: bool = True,
-        prescale: bool = False,
-        disable_variations: bool = False,
-    ) -> None:
-        super().__init__(name, use_sf, trigger_match, prescale, disable_variations)
-        self.set_working_points(mu_reco=mu_reco)
-        self.set_trigger_branches()
-
-    @vary("arrays")
-    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
-        arrays = self.run_triggers(arrays)
-        return {"arrays": arrays}
-
-
-class ElectronMuonTrigger(TriggerProcessor):
-    triggers: list[Trigger] = [
-        # 2015
-        Trigger(
-            "HLT_e17_lhloose_mu14",
-            year=15,
-            leg1_eff="MULTI_L_2015_e17_lhloose_2016_2018_e17_lhloose_nod0",
-            leg2_eff="HLT_mu14",
-            leg1_use_eff_sf=True,
-        ),
-        # 2016
-        Trigger(
-            "HLT_e17_lhloose_nod0_mu14",
-            year=16,
-            leg1_eff="MULTI_L_2015_e17_lhloose_2016_2018_e17_lhloose_nod0",
-            leg2_eff="HLT_mu14",
-            leg1_use_eff_sf=True,
-        ),
-        # 2017
-        Trigger(
-            "HLT_e17_lhloose_nod0_mu14",
-            year=17,
-            leg1_eff="MULTI_L_2015_e17_lhloose_2016_2018_e17_lhloose_nod0",
-            leg2_eff="HLT_mu14",
-            leg1_use_eff_sf=True,
-        ),
-        # 2018
-        Trigger(
-            "HLT_e17_lhloose_nod0_mu14",
-            year=18,
-            leg1_eff="MULTI_L_2015_e17_lhloose_2016_2018_e17_lhloose_nod0",
-            leg2_eff="HLT_mu14",
-            leg1_use_eff_sf=True,
-        ),
-    ]
-
-    def __init__(
-        self,
-        name: str = "electronMuonTrigger",
-        el_id: str | None = None,
-        el_iso: str | None = None,
-        mu_reco: str | None = None,
-        use_sf: bool = True,
-        trigger_match: bool = True,
-        prescale: bool = False,
-        disable_variations: bool = False,
-    ) -> None:
-        super().__init__(name, use_sf, trigger_match, prescale, disable_variations)
-        self.set_working_points(el_id=el_id, el_iso=el_iso, mu_reco=mu_reco)
-        self.set_trigger_branches()
-
-    @vary("arrays")
-    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
-        arrays = self.run_triggers(arrays)
-        return {"arrays": arrays}
-
-
-class DiLeptonTrigger(TriggerProcessor):
+class DiLeptonLooseTrigger(TriggerProcessor):
     triggers: list[Trigger] = [
         # 2015
         Trigger(
@@ -276,7 +57,7 @@ class DiLeptonTrigger(TriggerProcessor):
             leg2_eff="HLT_mu14",
             leg1_use_eff_sf=True,
         ),
-        # 2017 - beofre prescale
+        # 2017 - before prescale
         Trigger(
             "HLT_2e24_lhvloose_nod0",
             year=171,
@@ -401,6 +182,105 @@ class DiLeptonTrigger(TriggerProcessor):
             leg2_eff="HLT_mu14",
             leg1_use_eff_sf=True,
         ),
+        # 2022 (Run3)
+        Trigger(
+            "HLT_2e24_lhvloose_L12EM20VH",
+            year=22,
+            leg1_eff="2022_e24_lhvloose",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_2e17_lhvloose_L12EM15VHI",
+            year=22,
+            leg1_eff="2022_e17_lhvloose",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu22_mu8noL1_L1MU14FCH",
+            year=22,
+            leg1_eff="HLT_mu22_L1MU14FCH",
+            leg2_eff="HLT_mu8noL1",
+        ),
+        Trigger(
+            "HLT_2mu14_L12MU8F",
+            year=22,
+            leg1_eff="HLT_mu14_L1MU8F",
+        ),
+        Trigger(
+            "HLT_e17_lhloose_mu14_L1EM15VH_MU8F",
+            year=22,
+            leg1_eff="MULTI_L_2015_e17_lhloose_2016_2018_e17_lhloose_nod0",
+            leg2_eff="HLT_mu14_L1MU8F",
+            leg1_use_eff_sf=True,
+        ),
+        # 2023 (Run3)
+        Trigger(
+            "HLT_2e24_lhvloose_L12eEM24L",
+            year=23,
+            leg1_eff="2023_e24_lhvloose_L1eEM24L",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_2e17_lhvloose_L12eEM18M",
+            year=23,
+            leg1_eff="2023_e17_lhvloose_L1eEM18M",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu22_mu8noL1_L1MU14FCH",
+            year=23,
+            leg1_eff="HLT_mu22_L1MU14FCH",
+            leg2_eff="HLT_mu8noL1",
+        ),
+        Trigger(
+            "HLT_2mu14_L12MU8F",
+            year=23,
+            leg1_eff="HLT_mu14_L1MU8F",
+        ),
+        Trigger(
+            "HLT_e17_lhloose_mu14_L1eEM18L_MU8F",
+            year=23,
+            leg1_eff="2023_e17_lhloose_L1eEM18L",
+            leg2_eff="HLT_mu14_L1MU8F",
+            leg1_use_eff_sf=True,
+        ),
+        # 2024 (Run3) - same as 2023
+        Trigger(
+            "HLT_2e24_lhvloose_L12eEM24L",
+            year=24,
+            leg1_eff="2023_e24_lhvloose_L1eEM24L",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_2e17_lhvloose_L12eEM18M",
+            year=24,
+            leg1_eff="2023_e17_lhvloose_L1eEM18M",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu22_mu8noL1_L1MU14FCH",
+            year=24,
+            leg1_eff="HLT_mu22_L1MU14FCH",
+            leg2_eff="HLT_mu8noL1",
+        ),
+        Trigger(
+            "HLT_2mu14_L12MU8F",
+            year=24,
+            leg1_eff="HLT_mu14_L1MU8F",
+        ),
+        Trigger(
+            "HLT_e17_lhloose_mu14_L1eEM18L_MU8F",
+            year=24,
+            leg1_eff="2023_e17_lhloose_L1eEM18L",
+            leg2_eff="HLT_mu14_L1MU8F",
+            leg1_use_eff_sf=True,
+        ),
     ]
 
     def __init__(
@@ -424,7 +304,371 @@ class DiLeptonTrigger(TriggerProcessor):
         return {"arrays": arrays}
 
 
-class FakesSingleElectronTrigger(TriggerProcessor):
+class DiLeptonCompleteTrigger(TriggerProcessor):
+    triggers: list[Trigger] = [
+        # 2015
+        Trigger(
+            "HLT_2e12_lhloose_L12EM10VH",
+            year=15,
+            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e24_lhvloose_nod0_L1EM20VH",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu18_mu8noL1",
+            year=15,
+            leg1_eff="HLT_mu18",
+            leg2_eff="HLT_mu8noL1",
+        ),
+        Trigger(
+            "HLT_2mu10",
+            year=15,
+            leg1_eff="HLT_mu10",
+        ),
+        Trigger(
+            "HLT_e17_lhloose_mu14",
+            year=15,
+            leg1_eff="MULTI_L_2015_e17_lhloose_2016_2018_e17_lhloose_nod0",
+            leg2_eff="HLT_mu14",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e7_lhmedium_mu24",
+            year=15,
+            leg1_eff="MULTI_L_2015_e7_lhmedium_2016_2018_e7_lhmedium_nod0",
+            leg2_eff="HLT_mu24",
+            leg1_use_eff_sf=True,
+        ),
+        # 2016
+        Trigger(
+            "HLT_2e17_lhvloose_nod0",
+            year=16,
+            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e24_lhvloose_nod0_L1EM20VH",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu22_mu8noL1",
+            year=16,
+            leg1_eff="HLT_mu22",
+            leg2_eff="HLT_mu8noL1",
+        ),
+        Trigger(
+            "HLT_2mu14",
+            year=16,
+            leg1_eff="HLT_mu14",
+        ),
+        Trigger(
+            "HLT_e17_lhloose_nod0_mu14",
+            year=16,
+            leg1_eff="MULTI_L_2015_e17_lhloose_2016_2018_e17_lhloose_nod0",
+            leg2_eff="HLT_mu14",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e7_lhmedium_nod0_mu24",
+            year=16,
+            leg1_eff="MULTI_L_2015_e7_lhmedium_2016_2018_e7_lhmedium_nod0",
+            leg2_eff="HLT_mu24",
+            leg1_use_eff_sf=True,
+        ),
+        # 2017 - before prescale
+        Trigger(
+            "HLT_2e24_lhvloose_nod0",
+            year=171,
+            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e24_lhvloose_nod0_L1EM20VH",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_2e17_lhvloose_nod0_L12EM15VHI",
+            year=171,
+            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e17_lhvloose_nod0_L1EM15VHI",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu22_mu8noL1",
+            year=171,
+            leg1_eff="HLT_mu22",
+            leg2_eff="HLT_mu8noL1",
+        ),
+        Trigger(
+            "HLT_2mu14",
+            year=171,
+            leg1_eff="HLT_mu14",
+        ),
+        Trigger(
+            "HLT_e17_lhloose_nod0_mu14",
+            year=171,
+            leg1_eff="MULTI_L_2015_e17_lhloose_2016_2018_e17_lhloose_nod0",
+            leg2_eff="HLT_mu14",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e7_lhmedium_nod0_mu24",
+            year=171,
+            leg1_eff="MULTI_L_2015_e7_lhmedium_2016_2018_e7_lhmedium_nod0",
+            leg2_eff="HLT_mu24",
+            leg1_use_eff_sf=True,
+        ),
+        # 2017 - during prescale
+        Trigger(
+            "HLT_2e24_lhvloose_nod0",
+            year=170,
+            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e24_lhvloose_nod0_L1EM20VH",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu22_mu8noL1",
+            year=170,
+            leg1_eff="HLT_mu22",
+            leg2_eff="HLT_mu8noL1",
+        ),
+        Trigger(
+            "HLT_2mu14",
+            year=170,
+            leg1_eff="HLT_mu14",
+        ),
+        Trigger(
+            "HLT_e17_lhloose_nod0_mu14",
+            year=170,
+            leg1_eff="MULTI_L_2015_e17_lhloose_2016_2018_e17_lhloose_nod0",
+            leg2_eff="HLT_mu14",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e7_lhmedium_nod0_mu24",
+            year=170,
+            leg1_eff="MULTI_L_2015_e7_lhmedium_2016_2018_e7_lhmedium_nod0",
+            leg2_eff="HLT_mu24",
+            leg1_use_eff_sf=True,
+        ),
+        # 2017 - after prescale
+        Trigger(
+            "HLT_2e24_lhvloose_nod0",
+            year=172,
+            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e24_lhvloose_nod0_L1EM20VH",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_2e17_lhvloose_nod0_L12EM15VHI",
+            year=172,
+            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e17_lhvloose_nod0_L1EM15VHI",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu22_mu8noL1",
+            year=172,
+            leg1_eff="HLT_mu22",
+            leg2_eff="HLT_mu8noL1",
+        ),
+        Trigger(
+            "HLT_2mu14",
+            year=172,
+            leg1_eff="HLT_mu14",
+        ),
+        Trigger(
+            "HLT_e17_lhloose_nod0_mu14",
+            year=172,
+            leg1_eff="MULTI_L_2015_e17_lhloose_2016_2018_e17_lhloose_nod0",
+            leg2_eff="HLT_mu14",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e7_lhmedium_nod0_mu24",
+            year=172,
+            leg1_eff="MULTI_L_2015_e7_lhmedium_2016_2018_e7_lhmedium_nod0",
+            leg2_eff="HLT_mu24",
+            leg1_use_eff_sf=True,
+        ),
+        # 2018
+        Trigger(
+            "HLT_2e24_lhvloose_nod0",
+            year=18,
+            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e24_lhvloose_nod0_L1EM20VH",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_2e17_lhvloose_nod0_L12EM15VHI",
+            year=18,
+            leg1_eff="DI_E_2015_e12_lhloose_L1EM10VH_2016_e17_lhvloose_nod0_2017_2018_e17_lhvloose_nod0_L1EM15VHI",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu22_mu8noL1",
+            year=18,
+            leg1_eff="HLT_mu22",
+            leg2_eff="HLT_mu8noL1",
+        ),
+        Trigger(
+            "HLT_2mu14",
+            year=18,
+            leg1_eff="HLT_mu14",
+        ),
+        Trigger(
+            "HLT_e17_lhloose_nod0_mu14",
+            year=18,
+            leg1_eff="MULTI_L_2015_e17_lhloose_2016_2018_e17_lhloose_nod0",
+            leg2_eff="HLT_mu14",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e7_lhmedium_nod0_mu24",
+            year=18,
+            leg1_eff="MULTI_L_2015_e7_lhmedium_2016_2018_e7_lhmedium_nod0",
+            leg2_eff="HLT_mu24",
+            leg1_use_eff_sf=True,
+        ),
+        # 2022 (Run3)
+        Trigger(
+            "HLT_2e24_lhvloose_L12EM20VH",
+            year=22,
+            leg1_eff="2022_e24_lhvloose",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_2e17_lhvloose_L12EM15VHI",
+            year=22,
+            leg1_eff="2022_e17_lhvloose",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu22_mu8noL1_L1MU14FCH",
+            year=22,
+            leg1_eff="HLT_mu22_L1MU14FCH",
+            leg2_eff="HLT_mu8noL1",
+        ),
+        Trigger(
+            "HLT_2mu14_L12MU8F",
+            year=22,
+            leg1_eff="HLT_mu14_L1MU8F",
+        ),
+        Trigger(
+            "HLT_e17_lhloose_mu14_L1EM15VH_MU8F",
+            year=22,
+            leg1_eff="MULTI_L_2015_e17_lhloose_2016_2018_e17_lhloose_nod0",
+            leg2_eff="HLT_mu14_L1MU8F",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e7_lhmedium_mu24_L1MU14FCH",
+            year=22,
+            leg1_eff="MULTI_L_2015_e7_lhmedium_2016_2018_e7_lhmedium_nod0",
+            leg2_eff="HLT_mu24_L1MU14FCH",
+            leg1_use_eff_sf=True,
+        ),
+        # 2023 (Run3)
+        Trigger(
+            "HLT_2e24_lhvloose_L12eEM24L",
+            year=23,
+            leg1_eff="2023_e24_lhvloose_L1eEM24L",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_2e17_lhvloose_L12eEM18M",
+            year=23,
+            leg1_eff="2023_e17_lhvloose_L1eEM18M",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu22_mu8noL1_L1MU14FCH",
+            year=23,
+            leg1_eff="HLT_mu22_L1MU14FCH",
+            leg2_eff="HLT_mu8noL1",
+        ),
+        Trigger(
+            "HLT_2mu14_L12MU8F",
+            year=23,
+            leg1_eff="HLT_mu14_L1MU8F",
+        ),
+        Trigger(
+            "HLT_e17_lhloose_mu14_L1eEM18L_MU8F",
+            year=23,
+            leg1_eff="2023_e17_lhloose_L1eEM18L",
+            leg2_eff="HLT_mu14_L1MU8F",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e7_lhmedium_L1eEM5_mu24_L1MU14FCH",
+            year=23,
+            leg1_eff="MULTI_L_2015_e7_lhmedium_2016_2018_e7_lhmedium_nod0",
+            leg2_eff="HLT_mu24_L1MU14FCH",
+            leg1_use_eff_sf=True,
+        ),
+        # 2024 (Run3) - same as 2023
+        Trigger(
+            "HLT_2e24_lhvloose_L12eEM24L",
+            year=24,
+            leg1_eff="2023_e24_lhvloose_L1eEM24L",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_2e17_lhvloose_L12eEM18M",
+            year=24,
+            leg1_eff="2023_e17_lhvloose_L1eEM18M",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu22_mu8noL1_L1MU14FCH",
+            year=24,
+            leg1_eff="HLT_mu22_L1MU14FCH",
+            leg2_eff="HLT_mu8noL1",
+        ),
+        Trigger(
+            "HLT_2mu14_L12MU8F",
+            year=24,
+            leg1_eff="HLT_mu14_L1MU8F",
+        ),
+        Trigger(
+            "HLT_e17_lhloose_mu14_L1eEM18L_MU8F",
+            year=24,
+            leg1_eff="2023_e17_lhloose_L1eEM18L",
+            leg2_eff="HLT_mu14_L1MU8F",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e7_lhmedium_L1eEM5_mu24_L1MU14FCH",
+            year=24,
+            leg1_eff="MULTI_L_2015_e7_lhmedium_2016_2018_e7_lhmedium_nod0",
+            leg2_eff="HLT_mu24_L1MU14FCH",
+            leg1_use_eff_sf=True,
+        ),
+    ]
+
+    def __init__(
+        self,
+        name: str = "diLeptonCompleteTrigger",
+        el_id: str | None = None,
+        el_iso: str | None = None,
+        mu_reco: str | None = None,
+        use_sf: bool = True,
+        trigger_match: bool = True,
+        prescale: bool = False,
+        disable_variations: bool = False,
+    ) -> None:
+        super().__init__(name, use_sf, trigger_match, prescale, disable_variations)
+        self.set_working_points(el_id=el_id, el_iso=el_iso, mu_reco=mu_reco)
+        self.set_trigger_branches()
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        arrays = self.run_triggers(arrays)
+        return {"arrays": arrays}
+
+
+class SingleElectronFakesTrigger(TriggerProcessor):
     triggers = [
         # 2015
         Trigger("HLT_e5_lhvloose", year=15, pt_low="ptBaselineLow", pt_high="pt10", prescale=True),
@@ -486,6 +730,136 @@ class FakesSingleElectronTrigger(TriggerProcessor):
     ) -> None:
         super().__init__(name, use_sf, trigger_match, prescale, disable_variations)
         self.set_working_points(el_id=el_id, el_iso=el_iso)
+        self.set_trigger_branches()
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        arrays = self.run_triggers(arrays)
+        return {"arrays": arrays}
+
+
+class SingleMuonFakesTrigger(TriggerProcessor):
+    triggers = [
+        # 2015
+        Trigger("HLT_mu6", year=15, pt_low="ptBaselineLow", pt_high="pt10", prescale=True),
+        Trigger("HLT_mu10", year=15, pt_low="pt10", pt_high="pt14", prescale=True),
+        Trigger("HLT_mu14", year=15, pt_low="pt14", pt_high="pt18", prescale=True),
+        Trigger("HLT_mu18", year=15, pt_low="pt18", pt_high="pt24", prescale=True),
+        Trigger("HLT_mu24", year=15, pt_low="pt24", pt_high="ptUnprescaledMu", prescale=True),
+        Trigger("HLT_mu50", year=15, pt_low="ptUnprescaledMu", pt_high="ptMax", prescale=True),
+        # 2016
+        Trigger("HLT_mu6", year=16, pt_low="ptBaselineLow", pt_high="pt10", prescale=True),
+        Trigger("HLT_mu10", year=16, pt_low="pt10", pt_high="pt14", prescale=True),
+        Trigger("HLT_mu14", year=16, pt_low="pt14", pt_high="pt18", prescale=True),
+        Trigger("HLT_mu18", year=16, pt_low="pt18", pt_high="pt20", prescale=True),
+        Trigger("HLT_mu20", year=16, pt_low="pt20", pt_high="pt22", prescale=True),
+        Trigger("HLT_mu22", year=16, pt_low="pt22", pt_high="pt24", prescale=True),
+        Trigger("HLT_mu24", year=16, pt_low="pt24", pt_high="ptUnprescaledMu", prescale=True),
+        Trigger("HLT_mu50", year=16, pt_low="ptUnprescaledMu", pt_high="ptMax", prescale=True),
+        # 2017
+        Trigger("HLT_mu6", year=17, pt_low="ptBaselineLow", pt_high="pt14", prescale=True),
+        Trigger("HLT_mu14", year=17, pt_low="pt14", pt_high="pt20", prescale=True),
+        Trigger("HLT_mu20", year=17, pt_low="pt20", pt_high="pt22", prescale=True),
+        Trigger("HLT_mu22", year=17, pt_low="pt22", pt_high="pt24", prescale=True),
+        Trigger("HLT_mu24", year=17, pt_low="pt24", pt_high="ptUnprescaledMu", prescale=True),
+        Trigger("HLT_mu50", year=17, pt_low="ptUnprescaledMu", pt_high="ptMax", prescale=True),
+        # 2018
+        Trigger("HLT_mu6", year=18, pt_low="ptBaselineLow", pt_high="pt14", prescale=True),
+        Trigger("HLT_mu14", year=18, pt_low="pt14", pt_high="pt20", prescale=True),
+        Trigger("HLT_mu20", year=18, pt_low="pt20", pt_high="pt22", prescale=True),
+        Trigger("HLT_mu22", year=18, pt_low="pt22", pt_high="pt24", prescale=True),
+        Trigger("HLT_mu24", year=18, pt_low="pt24", pt_high="ptUnprescaledMu", prescale=True),
+        Trigger("HLT_mu50", year=18, pt_low="ptUnprescaledMu", pt_high="ptMax", prescale=True),
+    ]
+
+    def __init__(
+        self,
+        name: str = "fakesSingleMuonTrigger",
+        mu_reco: str | None = None,
+        use_sf: bool = True,
+        trigger_match: bool = True,
+        prescale: bool = True,
+        disable_variations: bool = False,
+    ) -> None:
+        super().__init__(name, use_sf, trigger_match, prescale, disable_variations)
+        self.set_working_points(mu_reco=mu_reco)
+        self.set_trigger_branches()
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        arrays = self.run_triggers(arrays)
+        return {"arrays": arrays}
+
+
+class DiTauTrigger(TriggerProcessor):
+    triggers: list[Trigger] = [
+        # 2015
+        Trigger(
+            "HLT_tau35_medium1_tracktwo_tau25_medium1_tracktwo_L1TAU20IM_2TAU12IM",
+            year=15,
+        ),
+        # 2016
+        Trigger(
+            "HLT_tau35_medium1_tracktwo_tau25_medium1_tracktwo",
+            year=16,
+        ),
+        Trigger(
+            "HLT_tau80_medium1_tracktwo_L1TAU60_tau50_medium1_tracktwo_L1TAU12",
+            year=16,
+        ),
+        # 2017
+        Trigger(
+            "HLT_tau80_medium1_tracktwo_L1TAU60_tau50_medium1_tracktwo_L1TAU12",
+            year=17,
+        ),
+        Trigger(
+            "HLT_tau80_medium1_tracktwo_L1TAU60_tau60_medium1_tracktwo_L1TAU40",
+            year=17,
+        ),
+        Trigger(
+            "HLT_tau80_medium1_tracktwo_L1TAU60_tau35_medium1_tracktwo_L1TAU12IM_L1TAU60_DR_TAU20ITAU12I",
+            year=17,
+        ),
+        Trigger(
+            "HLT_tau35_medium1_tracktwo_tau25_medium1_tracktwo_L1DR_TAU20ITAU12I_J25",
+            year=17,
+        ),
+        # 2018
+        Trigger(
+            "HLT_tau35_medium1_tracktwoEF_tau25_medium1_tracktwoEF_L1DR_TAU20ITAU12I_J25",
+            year=18,
+        ),
+        Trigger(
+            "HLT_tau35_mediumRNN_tracktwoMVA_tau25_mediumRNN_tracktwoMVA_L1DR_TAU20ITAU12I_J25",
+            year=18,
+        ),
+        Trigger(
+            "HLT_tau80_medium1_tracktwoEF_L1TAU60_tau60_medium1_tracktwoEF_L1TAU40",
+            year=18,
+        ),
+        Trigger(
+            "HLT_tau80_mediumRNN_tracktwoMVA_L1TAU60_tau60_mediumRNN_tracktwoMVA_L1TAU40",
+            year=18,
+        ),
+        Trigger(
+            "HLT_tau80_medium1_tracktwoEF_L1TAU60_tau35_medium1_tracktwoEF_L1TAU12IM_L1TAU60_DR_TAU20ITAU12I",
+            year=18,
+        ),
+        Trigger(
+            "HLT_tau80_mediumRNN_tracktwoMVA_L1TAU60_tau35_mediumRNN_tracktwoMVA_L1TAU12IM_L1TAU60_DR_TAU20ITAU12I",
+            year=18,
+        ),
+    ]
+
+    def __init__(
+        self,
+        name: str = "diTauTrigger",
+        use_sf: bool = False,
+        trigger_match: bool = True,
+        prescale: bool = False,
+        disable_variations: bool = False,
+    ) -> None:
+        super().__init__(name, use_sf, trigger_match, prescale, disable_variations)
         self.set_trigger_branches()
 
     @vary("arrays")

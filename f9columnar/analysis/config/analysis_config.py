@@ -45,6 +45,9 @@ class SamplesConfig(BaseConfig):
     datasets: list[str] = field(default_factory=list)
     dsids: list[int] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        self.datasets = [str(ds) for ds in self.datasets]
+
 
 @dataclass
 class DataLoaderConfig(BaseConfig):
@@ -92,6 +95,7 @@ class SubmitConfig(BaseConfig):
     dataset_scope: str | None = None
     ntuple_location: str | None = None
     force_rucio_db_refresh: bool = False
+    max_root_files: int | None = None
     events_per_job: int | None = None
     act_config: ActConfig = field(default_factory=ActConfig)
     disable: bool = True
@@ -120,6 +124,7 @@ class ElectronConfig(BaseConfig):
     pt_cut: float | None = None
     select: bool = True
     prompt_matching: bool = False
+    charge_flip: bool = False
     likelihood: str = ""
     isolation: str = ""
 
@@ -179,6 +184,7 @@ class JetConfig(BaseConfig):
     pt_cut: float | None = None
     select: bool = True
     bjet_veto: bool = False
+    forward_jets: bool = False
 
     def __post_init__(self) -> None:
         if self.pt_cut is not None:
@@ -370,6 +376,7 @@ class AnalysisConfigBuilder:
             dataset_scope=submit_dct.get("dataset_scope", None),
             ntuple_location=submit_dct.get("ntuple_location", None),
             force_rucio_db_refresh=submit_dct.get("force_rucio_db_refresh", False),
+            max_root_files=submit_dct.get("max_root_files", None),
             events_per_job=events_per_job,
             act_config=submit_dct.get("act_config", ActConfig()),
             disable=submit_dct.get("disable", False),
@@ -398,6 +405,7 @@ class AnalysisConfigBuilder:
             pt_cut=el_dct.get("pt_cut", None),
             select=el_dct.get("select", False),
             prompt_matching=el_dct.get("prompt_matching", False),
+            charge_flip=el_dct.get("charge_flip", False),
             likelihood=el_dct.get("likelihood", ""),
             isolation=el_dct.get("isolation", ""),
         )
@@ -440,6 +448,7 @@ class AnalysisConfigBuilder:
             pt_cut=jet_dct.get("pt_cut", None),
             select=jet_dct.get("select", False),
             bjet_veto=jet_dct.get("bjet_veto", False),
+            forward_jets=jet_dct.get("forward_jets", False),
         )
 
     def _build_region(self, name: str, analysis_dct: dict[str, Any]) -> RegionConfig:

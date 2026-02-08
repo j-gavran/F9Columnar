@@ -32,9 +32,22 @@ def main() -> None:
         default=".",
         help="Directory where data files are located.",
     )
+    parser.add_argument(
+        "-c",
+        "--cut_flow",
+        type=str,
+        choices=["0", "1"],
+        default="0",
+        help="Whether to use cut and time flow for monitoring.",
+    )
     args = parser.parse_args()
 
-    batch_run = ActBatchRunner(args.job_name, data_dir=args.data_dir, save_path=args.save_path)
+    batch_run = ActBatchRunner(
+        args.job_name,
+        data_dir=args.data_dir,
+        cut_flow=(args.cut_flow == "1"),
+        save_path=args.save_path,
+    )
     batch_run.init()
     batch_run.run()
 

@@ -5,8 +5,10 @@ from dataclasses import asdict, dataclass
 
 import pandas as pd
 
+from f9columnar.analysis.config.samples import DatasetHandler
 from f9columnar.analysis.rucio.rucio_db import RucioDB
 from f9columnar.utils.helpers import dump_yaml, load_yaml
+from f9columnar.utils.regex_helpers import extract_campaign_from_file
 
 
 @dataclass
@@ -133,6 +135,14 @@ class SamplesConfigBuilder:
 
         return self.default_config
 
+    @staticmethod
+    def _match_mc_name(datasets: list[str], mc_name: str) -> bool:
+        match_name = mc_name.split("_MC")[0]
+        for dataset in datasets:
+            if dataset == match_name:
+                return True
+        return False
+
     def build(
         self,
         new_config_name: str,
@@ -140,6 +150,8 @@ class SamplesConfigBuilder:
         include_mc_names: list[str] | None = None,
         include_campaigns: list[str] | None = None,
         include_dsids: list[int] | None = None,
+        regroup_by_dsid: dict[str, list[int]] | None = None,
+        sample_datasets: dict[str, list[str]] | None = None,
     ) -> SamplesConfig:
         if include_years is not None and len(include_years) == 0:
             include_years = None
@@ -165,22 +177,36 @@ class SamplesConfigBuilder:
                 data_year for data_year in default_config.data if any(str(year) in data_year for year in include_years)
             ]
 
-        if include_campaigns is None and include_mc_names is None and include_dsids is None:
+        if include_mc_names is not None:
+            ds_handler = DatasetHandler(sample_datasets=sample_datasets)
+
+            include_samples = []
+            for mc_name in include_mc_names:
+                samples_ds = ds_handler.samples_from_dataset(mc_name)
+                include_samples.extend(samples_ds.samples)
+                include_samples.append(mc_name)
+        else:
+            include_samples = None
+
+        if include_samples is not None:
+            include_samples = list(set(include_samples))
+
+        if include_campaigns is None and include_samples is None and include_dsids is None:
             filtered_mc = default_config.mc
         else:
             filtered_mc = {}
             for mc_name, dsids in default_config.mc.items():
                 include_this_campaign = include_campaigns is None
-                include_this_name = include_mc_names is None
+                include_this_name = include_samples is None
                 include_this_dsid = include_dsids is None
 
                 # check campaign filter
                 if include_campaigns is not None:
                     include_this_campaign = any(campaign in mc_name for campaign in include_campaigns)
 
-                # check MC name filter (can be regex)
-                if include_mc_names is not None:
-                    include_this_name = any(re.search(pattern, mc_name) for pattern in include_mc_names)
+                # check MC name filter
+                if include_samples is not None:
+                    include_this_name = self._match_mc_name(include_samples, mc_name)
 
                 # check DSID filter
                 if include_dsids is not None:
@@ -192,6 +218,32 @@ class SamplesConfigBuilder:
 
         if len(filtered_data) == 0 and len(filtered_mc) == 0:
             raise ValueError("No samples selected with the given selection criteria!")
+
+        if regroup_by_dsid is not None:
+            new_grouped_samples: dict[str, list[int]] = {}
+            for new_group_name, new_group_dsids in regroup_by_dsid.items():
+                if "MC" in new_group_name:
+                    raise ValueError("New group names should not contain 'MC'!")
+
+                for mc_name, dsids in filtered_mc.items():
+                    for dsid in new_group_dsids:
+                        if dsid in dsids:
+                            filtered_mc[mc_name].remove(dsid)
+
+                            new_group_name_full = new_group_name + "_MC" + mc_name.split("MC")[-1]
+
+                            if new_group_name_full not in new_grouped_samples:
+                                new_grouped_samples[new_group_name_full] = []
+
+                            new_grouped_samples[new_group_name_full].append(dsid)
+
+            for new_group_name_full, new_group_dsids in new_grouped_samples.items():
+                filtered_mc[new_group_name_full] = new_group_dsids
+
+        for mc_name, dsids in filtered_mc.copy().items():
+            if len(dsids) == 0:
+                logging.info(f"Removing MC sample {mc_name} with no DSIDs left after filtering.")
+                del filtered_mc[mc_name]
 
         new_config = SamplesConfig(data=filtered_data, mc=filtered_mc)
 
@@ -210,11 +262,24 @@ def apply_sample_config_selection(samples_config: SamplesConfig, rucio_df: pd.Da
         dfs.append(data_selection)
 
     for mc_name, dsids in samples_config.mc.items():
-        mc_selection = rucio_df[rucio_df["dataset_name"] == mc_name]
+        campaign = extract_campaign_from_file(mc_name)
 
         for dsid in dsids:
-            dsid_selection = mc_selection[mc_selection["dsid"] == dsid]
-            dfs.append(dsid_selection)
+            dsid_campaign_selection = rucio_df[(rucio_df["dsid"] == dsid) & (rucio_df["campaign"] == campaign)]
+
+            dataset_names = dsid_campaign_selection["dataset_name"].unique()
+
+            if len(dataset_names) == 0 or len(dataset_names) > 1:
+                raise ValueError(f"DSID {dsid} with campaign {campaign} has invalid dataset names: {dataset_names}!")
+
+            dataset_name = dataset_names[0]
+
+            if dataset_name != mc_name:
+                dsid_campaign_selection = dsid_campaign_selection.copy()
+                dsid_campaign_selection["dataset_name"] = mc_name
+                logging.info(f"Updated dataset {dataset_name} to {mc_name} for DSID {dsid}.")
+
+            dfs.append(dsid_campaign_selection)
 
     new_rucio_df = pd.concat(dfs)
     new_rucio_df.reset_index(drop=True, inplace=True)

@@ -19,7 +19,7 @@ F9Columnar is a Python library designed to streamline the processing of physics 
 
 The library bridges the gap between traditional high-energy physics data formats (ROOT) and modern machine learning workflows. It enables physicists and data scientists to:
 
-- Process ROOT datasets in using PyTorch DataLoaders
+- Process ROOT and HDF5 datasets using PyTorch DataLoaders
 - Apply event selections, calculate variables, and create histograms
 - Convert ROOT data to HDF5 format for ML training
 

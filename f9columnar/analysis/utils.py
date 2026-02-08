@@ -29,15 +29,8 @@ TRIGGER_PT: dict[str, float] = {
     "pt140": 147.0,
     "pt160": 168.0,
     "ptUnprescaledEl": 315.0,
+    "ptUnprescaledMu": 53.0,
     "ptMax": np.inf,
-}
-
-MC_RUN_NUMBERS: dict[str, int] = {
-    "MC16a": 284500,
-    "MC16d": 300000,
-    "MC16e": 310000,
-    "MC20a": 410000,
-    "MC20d": 450000,
 }
 
 DATA_RUN_NUMBERS: dict[int, tuple[int, int]] = {
@@ -51,16 +44,17 @@ DATA_RUN_NUMBERS: dict[int, tuple[int, int]] = {
     18: (348000, 410000),
     22: (410000, 448000),
     23: (448000, 470000),
-    24: (470000, 999999),
+    24: (470000, 490000),
+    25: (490000, 999999),
 }
 
 ELECTRON_PDGID = 11
 MUON_PDGID = 13
 TAU_PDGID = 15
 
-ELECTRON_MASS_GEV = 0.510998
-MUON_MASS_GEV = 105.6583715
-TAU_MASS_GEV = 1776.86
+ELECTRON_MASS_GEV = 0.510998 / 1000.0
+MUON_MASS_GEV = 105.6583715 / 1000.0
+TAU_MASS_GEV = 1776.86 / 1000.0
 
 LUMINOSITY_MAP = {
     "MC16a": 3244.54 + 33402.2,
@@ -69,6 +63,16 @@ LUMINOSITY_MAP = {
     "MC23a": 26328.8,
     "MC23d": 25204.3,
     "MC23e": 109400.0,
+}
+
+LUMINOSITY_DATA_MAP = {
+    15: 3244.54,
+    16: 33402.2,
+    17: 44630.6,
+    18: 58791.6,
+    22: 26328.8,
+    23: 25204.3,
+    24: 109400.0,
 }
 
 
@@ -84,7 +88,13 @@ def find_variation_in_branch(branch: str) -> str | None:
     return result
 
 
-def get_luminosity(campaign: str) -> float:
+def get_luminosity(campaign: str | None = None, year: int | None = None) -> float:
+    if year is not None:
+        if year not in LUMINOSITY_DATA_MAP:
+            raise ValueError(f"Luminosity for year {year} is not defined!")
+
+        return LUMINOSITY_DATA_MAP[year]
+
     match campaign:
         case "MC20a":
             campaign = "MC16a"

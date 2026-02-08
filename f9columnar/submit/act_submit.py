@@ -1,4 +1,5 @@
 import argparse
+import logging
 import os
 
 from f9columnar.analysis.config import AnalysisConfigBuilder
@@ -26,6 +27,12 @@ def main() -> None:
         default=None,
         help="Name of the job. If not provided, will use the job_name from the configuration.",
     )
+    parser.add_argument(
+        "-m",
+        "--merge_only",
+        action="store_true",
+        help="If provided, only merge the outputs and skip submission.",
+    )
     args = parser.parse_args()
 
     setup_logger()
@@ -45,14 +52,21 @@ def main() -> None:
     else:
         job_name = args.job_name
 
-    act_driver = ActDriver(
-        analysis_config.submit.submit_dir,
-        job_name,
-        cluster_names=analysis_config.submit.act_config.clusters,
-        max_resub=analysis_config.submit.act_config.max_resub,
-        refresh_time=analysis_config.submit.act_config.refresh_time,
-    )
-    act_driver.run()
+    if not args.merge_only:
+        act_driver = ActDriver(
+            analysis_config.submit.submit_dir,
+            job_name,
+            cluster_names=analysis_config.submit.act_config.clusters,
+            max_resub=analysis_config.submit.act_config.max_resub,
+            refresh_time=analysis_config.submit.act_config.refresh_time,
+        )
+        finished = act_driver.run()
+
+    if not args.merge_only:
+        if finished is None:
+            logging.warning("aCT driver returned None, some jobs were not completed!")
+        else:
+            logging.info("aCT driver finished successfully!")
 
     act_merger = ActMerger(analysis_config.submit.submit_dir, job_name)
     act_merger.merge()
