@@ -9,6 +9,7 @@ import time
 from io import StringIO
 
 import pandas as pd
+from rich.table import Table
 
 ACT_CLUSTERS = {
     "pikolit": "https://pikolit.ijs.si/batch",
@@ -278,7 +279,9 @@ class ActDriver(ActInterface):
 
             return None
 
-        logging.warning("[yellow][bold]All failed jobs reached max resubmissions![/bold][/yellow]")
+        if self.max_resub != 0:
+            logging.warning("[yellow][bold]All failed jobs reached max resubmissions![/bold][/yellow]")
+
         return failed_df
 
     def _submit(self, df: pd.DataFrame) -> ActDriver:
@@ -357,6 +360,7 @@ class ActDriver(ActInterface):
                 break
 
             state_str, arc_state_str = self._get_states(state)
+            logging.info(f"[bold]Job[/bold] - {self.job_name}")
             logging.info(f"[bold]State[/bold] - {state_str} | [bold]Arcstate[/bold] - {arc_state_str}")
 
             if n_steps != 0:

@@ -231,6 +231,8 @@ class ColumnarEventLoop:
                 if self.save_path is not None:
                     postprocessor.save(save_path=self.save_path, save_name="postprocessor_result")
 
+                postprocessor.finalize()
+
             return self
         else:
             return results

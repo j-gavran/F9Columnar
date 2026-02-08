@@ -34,6 +34,7 @@ plt.rcParams.update(
 )
 
 STATE_COLORS = {
+    "Queuing": "#a29bfe",
     "Submitted": "#3498db",
     "Accepted": "#8e44ad",
     "Preparing": "#e67e22",
@@ -44,6 +45,19 @@ STATE_COLORS = {
     "Failed": "#e74c3c",
     "Other": "#95a5a6",
 }
+
+DONE_FIRST_ORDER = [
+    "Downloaded",
+    "Finished",
+    "Finishing",
+    "Running",
+    "Queuing",
+    "Preparing",
+    "Accepted",
+    "Submitted",
+    "Other",
+    "Failed",
+]
 
 PLOT_FORMAT = "svg"
 
@@ -145,6 +159,11 @@ class ActMonitor:
         if state_df is not None and not state_df.empty:
             state_counts = state_df["State"].value_counts().to_dict()
 
+        tracked = sum(state_counts.values()) + n_downloaded
+        n_queuing = max(0, total - tracked)
+        if n_queuing > 0:
+            state_counts["Queuing"] = state_counts.get("Queuing", 0) + n_queuing
+
         progress = (n_downloaded / total * 100) if total > 0 else 0
 
         return {
@@ -205,6 +224,11 @@ class ActMonitor:
             dl_df = pd.DataFrame({"Downloaded": dl_counts})
             pivot = pivot.join(dl_df, how="outer").fillna(0).astype(int)
 
+        ordered_cols = [c for c in DONE_FIRST_ORDER if c in pivot.columns] + [
+            c for c in pivot.columns if c not in DONE_FIRST_ORDER
+        ]
+        pivot = pivot[ordered_cols]
+
         colors = [STATE_COLORS.get(col, STATE_COLORS["Other"]) for col in pivot.columns]
 
         n_procs = len(pivot)
@@ -244,7 +268,11 @@ class ActMonitor:
             if s["downloaded"] > 0:
                 all_states_set.add("Downloaded")
 
-        state_order = [st for st in STATE_COLORS if st in all_states_set]
+        unknown_states = sorted(all_states_set - set(STATE_COLORS))
+
+        state_order = [st for st in DONE_FIRST_ORDER if st in all_states_set] + [
+            st for st in unknown_states if st not in DONE_FIRST_ORDER
+        ]
 
         data: dict[str, list[int]] = {state: [] for state in state_order}
         for s in summaries:
@@ -255,6 +283,7 @@ class ActMonitor:
                     data[state].append(s["state_counts"].get(state, 0))
 
         fig, ax = plt.subplots(figsize=(max(10, len(names) * 1.2), max(4, len(names) * 0.7)))
+        ax.invert_yaxis()
 
         left = [0] * len(names)
         for state in state_order:
@@ -275,7 +304,9 @@ class ActMonitor:
 
         ax.set_xlabel("Number of jobs", fontsize=18)
         ax.set_title("Job progress", fontsize=18)
-        ax.legend(loc="upper left", bbox_to_anchor=(1, 1), frameon=False)
+        _, labels = ax.get_legend_handles_labels()
+        if labels:
+            ax.legend(loc="upper left", bbox_to_anchor=(1, 1), frameon=False)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
         fig.subplots_adjust(right=0.85)
@@ -331,6 +362,12 @@ DASHBOARD_TEMPLATE = """
         .section { margin-bottom: 25px; }
         .section h2 { color: #2c3e50; margin-bottom: 10px; font-size: 18px; }
         .error-box { background: #fdedec; border: 1px solid #e74c3c; border-radius: 8px; padding: 15px; margin-bottom: 20px; }
+        .watermark {
+            text-align: right; padding: 20px 20px 10px;
+            font-size: 14px; font-weight: 700; color: rgba(44,62,80,0.25);
+            letter-spacing: 2px; pointer-events: none;
+            user-select: none;
+        }
     </style>
 </head>
 <body>
@@ -396,6 +433,7 @@ DASHBOARD_TEMPLATE = """
     {% else %}
     <p>No job batches found in {{ submit_dir }}.</p>
     {% endif %}
+    <div class="watermark">F9Columnar</div>
 </body>
 </html>
 """
@@ -445,6 +483,12 @@ JOB_DETAIL_TEMPLATE = """
         .section { margin-bottom: 25px; }
         .section h2 { color: #2c3e50; margin-bottom: 10px; font-size: 18px; }
         .error-box { background: #fdedec; border: 1px solid #e74c3c; border-radius: 8px; padding: 15px; margin-bottom: 20px; }
+        .watermark {
+            text-align: right; padding: 20px 20px 10px;
+            font-size: 14px; font-weight: 700; color: rgba(44,62,80,0.25);
+            letter-spacing: 2px; pointer-events: none;
+            user-select: none;
+        }
     </style>
 </head>
 <body>
@@ -559,6 +603,7 @@ JOB_DETAIL_TEMPLATE = """
         </table>
     </div>
     {% endif %}
+    <div class="watermark">F9Columnar</div>
 </body>
 </html>
 """
@@ -614,7 +659,6 @@ def job_detail(job_name) -> str | tuple[str, int]:
     state_df = summary["state_df"]
     downloaded_names = monitor.get_downloaded_jobs(job_name)
 
-    # Include downloaded count in the state chart
     chart_state_counts = dict(summary["state_counts"])
     if summary["downloaded"] > 0:
         chart_state_counts["Downloaded"] = summary["downloaded"]
@@ -649,7 +693,6 @@ def job_detail(job_name) -> str | tuple[str, int]:
                 }
             )
 
-    # Merge downloaded counts per process into process_summary
     if downloaded_names:
         dl_by_proc: dict[str, int] = {}
         for d in downloaded_names:
@@ -668,7 +711,6 @@ def job_detail(job_name) -> str | tuple[str, int]:
         if "Downloaded" not in all_states:
             all_states.append("Downloaded")
 
-    # Downloaded jobs
     downloaded_list = [
         {"name": d, "process": monitor.extract_process_name(d, job_name)} for d in sorted(downloaded_names)
     ]

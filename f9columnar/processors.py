@@ -1175,6 +1175,8 @@ class Postprocessor(Processor):
 
 
 class CheckpointPostprocessor(Postprocessor):
+    _skip_auto_count = True
+
     def __init__(self, name: str, save_input_processors: bool = False) -> None:
         """Checkpoint postprocessor."""
         super().__init__(name)

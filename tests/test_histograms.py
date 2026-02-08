@@ -66,8 +66,12 @@ def get_dummy_hist_pipeline() -> tuple[ProcessorsGraph, ProcessorsCollection]:
     return analysis_graph, analysis_collection
 
 
-@pytest.mark.parametrize("num_workers", [1, -1])
+@pytest.mark.parametrize("num_workers", [0, 1, -1])
 def test_histogram_processor(num_workers: int, simple_ntuples: FileDataset) -> None:
+    cpu = os.cpu_count()
+    if num_workers == -1 and (cpu is not None and cpu <= 1):
+        pytest.skip("Requires more than 1 CPU core.")
+
     analysis_graph, analysis_collection = get_dummy_hist_pipeline()
 
     data_files, mc_files = [], []

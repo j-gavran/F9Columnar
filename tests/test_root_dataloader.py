@@ -1,3 +1,5 @@
+import os
+
 import awkward as ak
 import pytest
 from f9columnar.dataset_builder import RootPhysicsDataset
@@ -10,8 +12,12 @@ from tests.conftest import FileDataset, test_data_dir
 
 
 @pytest.mark.parametrize("step_size", [2**10, 2**12])
-@pytest.mark.parametrize("num_workers", [1, -1])
+@pytest.mark.parametrize("num_workers", [0, 1, -1])
 def test_get_root_dataloader(step_size: int, num_workers: int, simple_ntuples: FileDataset) -> None:
+    cpu = os.cpu_count()
+    if num_workers == -1 and (cpu is not None and cpu <= 1):
+        pytest.skip("Requires more than 1 CPU core.")
+
     name_func = lambda x: x in ["el_pt", "mu_pt", "jet_pt"]
 
     dl, total, _ = get_root_dataloader(
@@ -60,6 +66,10 @@ class DummyPtProcessor(Processor):
 @pytest.mark.parametrize("step_size", [2**10, 2**12])
 @pytest.mark.parametrize("num_workers", [1, -1])
 def test_root_dataloader_pipeline(step_size: int, num_workers: int, simple_ntuples: FileDataset) -> None:
+    cpu = os.cpu_count()
+    if num_workers == -1 and (cpu is not None and cpu <= 1):
+        pytest.skip("Requires more than 1 CPU core.")
+
     analysis_collection = ProcessorsCollection("analysisCollection")
 
     analysis_collection += DummyPtProcessor(simple_ntuples.total_events // 2 if num_workers == 1 else None)
