@@ -1,5 +1,4 @@
 export OMP_NUM_THREADS=$THREAD_COUNT
-export UV_CACHE_DIR="/tmp/uv-cache"
 export CURRENT_DIR=$(pwd)
 
 START_TIME=$(date -u +%s)
@@ -16,12 +15,12 @@ echo "Activating virtual environment..."
 source /app/.venv/bin/activate
 
 echo "Installing F9Columnar..."
-uv pip install ./F9Columnar --no-deps --target=/tmp/site-packages
+uv pip install ./F9Columnar --no-deps --no-cache --target=$CURRENT_DIR/site-packages
 
 echo "Installing external analysis..."
-uv pip install . --no-deps --target=/tmp/site-packages
+uv pip install . --no-deps --no-cache --target=$CURRENT_DIR/site-packages
 
-export PYTHONPATH=/tmp/site-packages:$PYTHONPATH
+export PYTHONPATH=$CURRENT_DIR/site-packages:$PYTHONPATH
 
 echo "Running..."
 python -m f9columnar.submit.act_run --job_name $JOB_NAME --data_dir $CURRENT_DIR --save_path $CURRENT_DIR/out --cut_flow $CUT_FLOW
