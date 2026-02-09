@@ -9,7 +9,6 @@ import time
 from io import StringIO
 
 import pandas as pd
-from rich.table import Table
 
 ACT_CLUSTERS = {
     "pikolit": "https://pikolit.ijs.si/batch",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import time
@@ -181,6 +182,9 @@ class ColumnarEventLoop:
                 self.time_flow.plot(is_data, dataset.name, total, total_time, only_dump).reset(update_only=True)
                 self.cut_flow.plot(is_data, dataset.name, only_dump).reset()
 
+            dataset.dataloader, dataset.file_desc_dct = None, None  # type: ignore[assignment]
+            gc.collect()
+
         if progress is not None:
             progress.stop()
 
@@ -189,37 +193,28 @@ class ColumnarEventLoop:
         return self
 
     @timeit(unit="s")
-    def run(
-        self, mc_only: bool = False, data_only: bool = False
-    ) -> ColumnarEventLoop | dict[str, ColumnarEventLoop | None]:
+    def run(self, mc_only: bool = False, data_only: bool = False) -> ColumnarEventLoop:
         if mc_only and data_only:
             raise ValueError("Cannot run both MC and data only!")
 
-        if not self.fit_postprocessors:
-            logging.info("[yellow]Not fitting postprocessors! Will return fitted processors for MC and data.[/yellow]")
-
         logging.info("[red][bold]Running columnar event loop![/bold][red]")
-
-        results: dict[str, ColumnarEventLoop | None] = {}
 
         if mc_only:
             if self.mc_datasets is None:
                 raise ValueError("No MC datasets found!")
 
-            results["mc"] = self._iterate_dataloaders(self.mc_datasets, is_data=False)
-            results["data"] = None
+            self._iterate_dataloaders(self.mc_datasets, is_data=False)
         elif data_only:
             if self.data_datasets is None:
                 raise ValueError("No data datasets found!")
 
-            results["data"] = self._iterate_dataloaders(self.data_datasets, is_data=True)
-            results["mc"] = None
+            self._iterate_dataloaders(self.data_datasets, is_data=True)
         else:
             if self.mc_datasets is None or self.data_datasets is None:
                 raise ValueError("No MC or data datasets found!")
 
-            results["mc"] = self._iterate_dataloaders(self.mc_datasets, is_data=False)
-            results["data"] = self._iterate_dataloaders(self.data_datasets, is_data=True)
+            self._iterate_dataloaders(self.mc_datasets, is_data=False)
+            self._iterate_dataloaders(self.data_datasets, is_data=True)
 
         logging.info("[red][bold]Done running columnar event loop![/bold][red]")
 
@@ -233,6 +228,4 @@ class ColumnarEventLoop:
 
                 postprocessor.finalize()
 
-            return self
-        else:
-            return results
+        return self

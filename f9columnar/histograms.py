@@ -294,7 +294,7 @@ class HistogramProcessor(Processor):
         [3] - https://hsf-training.github.io/analysis-essentials/advanced-python/40Histograms.html
 
         """
-        super().__init__(name=f"{prefix}histogramProcessor")
+        super().__init__(name=f"{prefix}histogram")
         self.hists_collection = HistsCollection()
 
         self._attached_hist_branches = False

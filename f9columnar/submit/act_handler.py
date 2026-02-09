@@ -8,6 +8,7 @@ from f9columnar.dataset_builder import NtupleDatasetBuilder, NtuplePhysicsDatase
 from f9columnar.processors import PostprocessorsGraph, ProcessorsGraph
 from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.helpers import create_tar_file, dump_pickle, load_pickle
+from f9columnar.utils.loggers import get_progress
 
 
 def job_template(
@@ -229,26 +230,30 @@ class ActBatchHandler:
         saved_datasets: dict[str, list[str]] = {"mc": [], "data": []}
 
         data_count, mc_count = 0, 0
-        for dataset in datasets:
-            # patch processors and postprocessors into dataset for pickling
-            dataset.processors, dataset.postprocessors = self.processors, self.postprocessors  # type: ignore[union-attr]
+        with get_progress() as progress:
+            task = progress.add_task("Saving datasets", total=len(datasets))
+            for dataset in datasets:
+                # patch processors and postprocessors into dataset for pickling
+                dataset.processors, dataset.postprocessors = self.processors, self.postprocessors  # type: ignore[union-attr]
 
-            if dataset.is_data:
-                name = f"{dataset.name}_{self.job_name}_{data_count}"
-                data_count += 1
-            else:
-                name = f"{dataset.name}_{self.job_name}_{mc_count}"
-                mc_count += 1
+                if dataset.is_data:
+                    name = f"{dataset.name}_{self.job_name}_{data_count}"
+                    data_count += 1
+                else:
+                    name = f"{dataset.name}_{self.job_name}_{mc_count}"
+                    mc_count += 1
 
-            ds_name = f"{name}_ds.p"
-            ds_path = f"{self.submit_job_dir}/datasets/{ds_name}"
+                ds_name = f"{name}_ds.p"
+                ds_path = f"{self.submit_job_dir}/datasets/{ds_name}"
 
-            self._dump(ds_path, dataset)
+                self._dump(ds_path, dataset)
 
-            if dataset.is_data:
-                saved_datasets["data"].append(f'("datasets/{ds_name}" "{ds_path}")')
-            else:
-                saved_datasets["mc"].append(f'("datasets/{ds_name}" "{ds_path}")')
+                if dataset.is_data:
+                    saved_datasets["data"].append(f'("datasets/{ds_name}" "{ds_path}")')
+                else:
+                    saved_datasets["mc"].append(f'("datasets/{ds_name}" "{ds_path}")')
+
+                progress.advance(task)
 
         return saved_datasets
 

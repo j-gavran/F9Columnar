@@ -1,6 +1,6 @@
 import awkward as ak
 import pytest
-from f9columnar.analysis.leptons import LeptonMultiplicityProcessor
+from f9columnar.analysis.leptons import LeptonMultiplicity
 from f9columnar.arrays import ArraysProcessor, GroupArrays
 from f9columnar.dataset_builder import RootPhysicsDataset
 from f9columnar.processors import CheckpointProcessor, Processor, ProcessorsGraph
@@ -57,7 +57,7 @@ def test_lepton_multiplicity_pipeline(simple_ntuples: FileDataset) -> None:
 
     analysis_collection += SelectionSetup()
 
-    lepton_processor = LeptonMultiplicityProcessor(n_el=1, n_mu=1, n_tau=0, n_total=2, sel_tau=False)
+    lepton_processor = LeptonMultiplicity(n_el=1, n_mu=1, n_tau=0, n_total=2, sel_tau=False)
     analysis_collection += lepton_processor
 
     counter = EventCounter()
@@ -103,7 +103,7 @@ def test_lepton_multiplicity_pipeline(simple_ntuples: FileDataset) -> None:
 def test_lepton_multiplicity_validation() -> None:
     # test: all unbounded with no total
     with pytest.raises(ValueError, match="At least one lepton multiplicity"):
-        LeptonMultiplicityProcessor(
+        LeptonMultiplicity(
             n_el=(0, "inf"),
             n_mu=(0, "inf"),
             n_tau=(0, "inf"),
@@ -112,7 +112,7 @@ def test_lepton_multiplicity_validation() -> None:
 
     # test: minimum exceeds total
     with pytest.raises(ValueError, match="Minimum lepton counts.*exceed"):
-        LeptonMultiplicityProcessor(
+        LeptonMultiplicity(
             n_el=2,
             n_mu=2,
             n_tau=0,
@@ -121,7 +121,7 @@ def test_lepton_multiplicity_validation() -> None:
 
     # test: invalid string for upper bound
     with pytest.raises(ValueError, match="Invalid upper bound string"):
-        LeptonMultiplicityProcessor(
+        LeptonMultiplicity(
             n_el=(1, "infinity"),  # Should be "inf"
             n_mu=0,
             n_tau=0,

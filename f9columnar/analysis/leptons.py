@@ -53,7 +53,7 @@ class SelectionProcessor(Processor):
 
 
 @decorate_branches("el_eta", "mu_eta")
-class LeptonSelectionProcessor(SelectionProcessor):
+class LeptonSelection(SelectionProcessor):
     el_pt: str
     el_eta: str
     mu_pt: str
@@ -68,14 +68,12 @@ class LeptonSelectionProcessor(SelectionProcessor):
         el_pt_cut: float | None = None,
         mu_pt_cut: float | None = None,
         tau_pt_cut: float | None = None,
-        crack_veto: bool = True,
         prefix: str = "",
     ) -> None:
         super().__init__(name=f"{prefix}leptonSelection")
 
         self.sel_el, self.sel_mu, self.sel_tau = sel_el, sel_mu, sel_tau
         self.el_pt_cut, self.mu_pt_cut, self.tau_pt_cut = el_pt_cut, mu_pt_cut, tau_pt_cut
-        self.crack_veto = crack_veto
 
         if self.sel_el and el_pt_cut is not None:
             self.attach_branch(("el_pt_NOSYS", "el_pt"), is_varied=True)
@@ -96,12 +94,7 @@ class LeptonSelectionProcessor(SelectionProcessor):
             if self.el_pt_cut is not None:
                 mask = mask & (el[self.el_pt] >= self.el_pt_cut)
 
-            abs_el_eta = np.abs(el[self.el_eta])
-            mask = mask & (abs_el_eta <= 2.47)
-
-            if self.crack_veto:
-                mask = mask & ~((abs_el_eta > 1.37) & (abs_el_eta < 1.52))
-
+            mask = mask & (np.abs(el[self.el_eta]) <= 2.47)
             arrays["el"] = el[mask]
 
         if self.sel_mu:
@@ -123,7 +116,7 @@ class LeptonSelectionProcessor(SelectionProcessor):
         return {"arrays": arrays}
 
 
-class LeptonMultiplicityProcessor(SelectionProcessor):
+class LeptonMultiplicity(SelectionProcessor):
     def __init__(
         self,
         n_el: int | tuple[int, int | str] | None = None,
@@ -243,6 +236,46 @@ class LeptonMultiplicityProcessor(SelectionProcessor):
             mask = mask & (total_counts >= min_total) & (total_counts <= max_total)
 
         arrays = arrays[None, mask]
+        return {"arrays": arrays}
+
+
+class BadMuonVeto(Processor):
+    bad_muon: str
+
+    def __init__(self, quality_wp: str, prefix: str = "") -> None:
+        super().__init__(name=f"{prefix}badMuonVeto")
+        quality_wps = {
+            "Medium": "mu_isBadMuon_Medium_NOSYS",
+            "HighPt": "mu_isBadMuon_HighPt_NOSYS",
+        }
+
+        if quality_wp not in quality_wps:
+            raise ValueError(f"Unknown quality WP: {quality_wp}.")
+
+        self.attach_branch((quality_wps[quality_wp], "bad_muon"), is_varied=True)
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        is_bad = arrays["mu", self.bad_muon]
+
+        has_bad_muon = ak.any(is_bad, axis=1)
+        arrays = arrays[None, ~has_bad_muon]
+
+        return {"arrays": arrays}
+
+
+@decorate_branches("el_eta")
+class ElectronCrackVeto(Processor):
+    el_eta: str
+
+    def __init__(self, prefix: str = "") -> None:
+        super().__init__(name=f"{prefix}electronCrackVeto")
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        abs_el_eta = np.abs(arrays["el", self.el_eta])
+        mask = ~((abs_el_eta > 1.37) & (abs_el_eta < 1.52))
+        arrays["el"] = arrays["el"][mask]
         return {"arrays": arrays}
 
 

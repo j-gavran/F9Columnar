@@ -67,16 +67,16 @@ class ElectronType(Processor):
 
 
 class MuonType(Processor):
-    quality_wp: str
     iso_wp: str
 
-    def __init__(self, quality_wp: str, iso_wp: str, prefix: str = "") -> None:
-        """Classify muons into loose and tight types.
+    def __init__(self, iso_wp: str, prefix: str = "") -> None:
+        """Classify muons into loose and tight types based on isolation.
+
+        Bad muon quality is handled upstream by BadMuonVeto (event-level veto),
+        so only isolation determines the tight/loose classification here.
 
         Parameters
         ----------
-        quality_wp : str
-            Quality working point. Options are "Medium" and "HighPt".
         iso_wp : str
             Isolation working point. Options are "Loose_VarRad", "Tight_VarRad",
             "PflowLoose_VarRad", and "PflowTight_VarRad".
@@ -86,16 +86,11 @@ class MuonType(Processor):
         Note
         ----
         Labels:
-          - 0 : tight
-          - 1 : loose (unused in current implementation)
-          - 2 : strictly loose (fails at least one of quality and iso WPs)
+          - 0 : tight (passes isolation)
+          - 2 : strictly loose (fails isolation)
 
         """
         super().__init__(name=f"{prefix}muonType")
-        quality_wps = {
-            "Medium": "mu_isBadMuon_Medium_NOSYS",
-            "HighPt": "mu_isBadMuon_HighPt_NOSYS",
-        }
         iso_wps = {
             "Loose_VarRad": "mu_isIsolated_Loose_VarRad_NOSYS",
             "Tight_VarRad": "mu_isIsolated_Tight_VarRad_NOSYS",
@@ -103,23 +98,15 @@ class MuonType(Processor):
             "PflowTight_VarRad": "mu_isIsolated_PflowTight_VarRad_NOSYS",
         }
 
-        quality_wp = quality_wps[quality_wp]
-        iso_wp = iso_wps[iso_wp]
-
-        self.attach_branch((quality_wp, "quality_wp"), is_varied=True)
-        self.attach_branch((iso_wp, "iso_wp"), is_varied=True)
-
+        self.attach_branch((iso_wps[iso_wp], "iso_wp"), is_varied=True)
         self.attach_branch(("mu_type_NOSYS", "mu_type"), is_varied=True, is_created=True)
 
     @vary("arrays")
     def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
         iso_wp_mask = ak.values_astype(arrays[self.iso_wp], bool)
-        quality_wp_mask = ~ak.values_astype(arrays[self.quality_wp], bool)
 
-        type_mask = quality_wp_mask & iso_wp_mask
-
-        mu_type = ak.zeros_like(type_mask)  # 0 for tight
-        mu_type = ak.where(~type_mask, 2, mu_type)  # 2 for strictly loose
+        mu_type = ak.zeros_like(iso_wp_mask)  # 0 for tight
+        mu_type = ak.where(~iso_wp_mask, 2, mu_type)  # 2 for strictly loose
 
         arrays.add_varied_array(
             mu_type,

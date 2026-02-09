@@ -8,7 +8,7 @@ from f9columnar.variations import vary
 
 
 @decorate_branches("jet_eta")
-class JetSelectionProcessor(Processor):
+class JetSelection(Processor):
     jet_selected: str
     jet_pt: str
     jet_eta: str

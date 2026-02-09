@@ -277,7 +277,7 @@ class TriggerEfficiencyCalculator:
         return 1.0 - prod
 
 
-class TriggerEfficiencyProcessor(Processor):
+class TriggerEfficiency(Processor):
     def __init__(
         self,
         trigger_processor: Processor,

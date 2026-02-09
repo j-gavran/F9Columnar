@@ -30,20 +30,22 @@ plt.rcParams.update(
         "figure.facecolor": "none",
         "axes.facecolor": "none",
         "savefig.facecolor": "none",
+        "svg.fonttype": "none",
     }
 )
 
 STATE_COLORS = {
-    "Queuing": "#a29bfe",
-    "Submitted": "#3498db",
-    "Accepted": "#8e44ad",
-    "Preparing": "#e67e22",
-    "Running": "#f39c12",
-    "Finishing": "#27ae60",
-    "Finished": "#2ecc71",
-    "Downloaded": "#1abc9c",
-    "Failed": "#e74c3c",
-    "Other": "#95a5a6",
+    "Downloaded": "#059669",
+    "Finished": "#10b981",
+    "Finishing": "#34d399",
+    "Running": "#fb923c",
+    "Started": "#38bdf8",
+    "Queuing": "#60a5fa",
+    "Preparing": "#818cf8",
+    "Accepted": "#a78bfa",
+    "Submitted": "#c084fc",
+    "Other": "#94a3b8",
+    "Failed": "#ef4444",
 }
 
 DONE_FIRST_ORDER = [
@@ -55,6 +57,7 @@ DONE_FIRST_ORDER = [
     "Preparing",
     "Accepted",
     "Submitted",
+    "Started",
     "Other",
     "Failed",
 ]
@@ -155,14 +158,17 @@ class ActMonitor:
 
         state_df = self.get_job_state(all_state, job_name)
 
-        state_counts = {}
+        state_counts: dict[str, int] = {}
         if state_df is not None and not state_df.empty:
-            state_counts = state_df["State"].value_counts().to_dict()
+            # exclude jobs already downloaded to avoid double-counting
+            downloaded_set = set(downloaded)
+            state_df = state_df[~state_df["jobname"].isin(downloaded_set)]
+            state_counts = state_df["State"].value_counts().to_dict() if not state_df.empty else {}
 
         tracked = sum(state_counts.values()) + n_downloaded
         n_queuing = max(0, total - tracked)
         if n_queuing > 0:
-            state_counts["Queuing"] = state_counts.get("Queuing", 0) + n_queuing
+            state_counts["Started"] = state_counts.get("Started", 0) + n_queuing
 
         progress = (n_downloaded / total * 100) if total > 0 else 0
 
