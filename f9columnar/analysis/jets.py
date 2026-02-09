@@ -72,6 +72,9 @@ class JetSelection(Processor):
         if not self.forward_jets:
             central_mask = np.abs(arrays["jet", self.jet_eta]) < 2.5
             arrays["jet"] = arrays["jet"][central_mask]
+        else:
+            valid_jets = np.abs(arrays["jet", self.jet_eta]) <= 4.5
+            arrays["jet"] = arrays["jet"][valid_jets]
 
         if self.sel_jet:
             selected = arrays["jet"][self.jet_selected] == 1
@@ -98,14 +101,44 @@ class JetSelection(Processor):
 class PCFTbJetVeto(Processor):
     quantile: str
 
-    def __init__(self, prefix: str = "") -> None:
+    def __init__(self, veto: bool = True, prefix: str = "") -> None:
         super().__init__(name=f"{prefix}PCFTbJetVeto")
+        self.veto = veto
 
     @vary("arrays")
     def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
         has_bjet = ak.any(arrays["jet", self.quantile] >= 4, axis=-1)
 
-        mask = ~has_bjet
+        if self.veto:
+            mask = ~has_bjet
+        else:
+            mask = has_bjet
+
+        arrays = arrays[None, mask]
+
+        return {"arrays": arrays}
+
+
+@decorate_branches(("jet_FTag_GN2v01_PCFT_quantile", "quantile"))
+class PCFTcJetVeto(Processor):
+    quantile: str
+
+    def __init__(self, veto: bool = True, prefix: str = "") -> None:
+        super().__init__(name=f"{prefix}PCFTcJetVeto")
+        self.veto = veto
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        has_cjet = ak.any(
+            (arrays["jet", self.quantile] >= 1) & (arrays["jet", self.quantile] <= 3),
+            axis=-1,
+        )
+
+        if self.veto:
+            mask = ~has_cjet
+        else:
+            mask = has_cjet
+
         arrays = arrays[None, mask]
 
         return {"arrays": arrays}
@@ -140,13 +173,15 @@ class JetScaleFactors(Processor):
         if self.is_data:
             return {"arrays": arrays}
 
-        if self.jet_effSF_FTag in arrays.fields:
+        weight_correction: ak.Array
+
+        if self.weight_effSF_FTag in arrays.fields:
+            weight_correction = arrays[self.weight_effSF_FTag]
+        elif self.jet_effSF_FTag in arrays.fields:
             jet_sf = arrays["jet", self.jet_effSF_FTag]
             weight_correction = ak.prod(jet_sf, axis=-1)
-        elif self.weight_effSF_FTag in arrays.fields:
-            weight_correction = arrays[self.weight_effSF_FTag]
         else:
-            raise RuntimeError(f"Neither {self.jet_effSF_FTag} nor {self.weight_effSF_FTag} found in arrays.")
+            raise RuntimeError(f"Neither {self.weight_effSF_FTag} nor {self.jet_effSF_FTag} found in arrays.")
 
         weight_correction = weight_correction * arrays[self.weight_effSF_JVT]
 

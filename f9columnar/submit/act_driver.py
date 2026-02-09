@@ -339,12 +339,19 @@ class ActDriver(ActInterface):
 
             if is_str_state and n_steps == 0:
                 self.submitter.submit(exclude_downloaded=True)
+                time.sleep(self.refresh_time)
                 n_steps += 1
                 continue
 
             if is_str_state and state == "valid" and n_steps != 0:
-                logging.info("[green][bold]Done with all jobs![/bold][/green]")
-                break
+                if len(self.get_out_jobs()) >= n_all_jobs:
+                    logging.info("[green][bold]Done with all jobs![/bold][/green]")
+                    break
+
+                logging.info("No matching jobs in act stat yet, waiting...")
+                time.sleep(self.refresh_time)
+                n_steps += 1
+                continue
 
             if is_str_state and state == "error":
                 time.sleep(self.refresh_time)
@@ -355,8 +362,13 @@ class ActDriver(ActInterface):
                 raise RuntimeError("Unexpected state type returned from read_state()!")
 
             if len(state) == 0 and n_steps != 0:
-                logging.info("[green][bold]Done with all jobs![/bold][/green]")
-                break
+                if len(self.get_out_jobs()) >= n_all_jobs:
+                    logging.info("[green][bold]Done with all jobs![/bold][/green]")
+                    break
+                logging.info("No matching jobs in act stat yet, waiting...")
+                time.sleep(self.refresh_time)
+                n_steps += 1
+                continue
 
             state_str, arc_state_str = self._get_states(state)
             logging.info(f"[bold]Job[/bold] - {self.job_name}")

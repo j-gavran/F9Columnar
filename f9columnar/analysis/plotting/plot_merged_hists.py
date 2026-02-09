@@ -26,6 +26,7 @@ class PlotConfig:
     figsize_inch: tuple[float, float] = (7, 7)
     auto_ylim: bool = True
     ylim: tuple[float | None, float | None] | None = None
+    xlim: tuple[float | None, float | None] | None = None
     comparison_ylim: tuple[float, float] = (0.5, 1.5)
     comparison_hline_space: float | None = 0.2
     com: float | None = 13.0
@@ -260,7 +261,7 @@ class MergedHistsPlotter:
         for campaign in campaigns:
             total_luminosity += get_luminosity(campaign=campaign)
 
-        return total_luminosity
+        return total_luminosity / 1000.0  # convert from pb^-1 to fb^-1
 
     @staticmethod
     def _get_total_luminosity_from_data(years: list[int]) -> float:
@@ -269,7 +270,7 @@ class MergedHistsPlotter:
         for year in years:
             total_luminosity += get_luminosity(year=year)
 
-        return total_luminosity
+        return total_luminosity / 1000.0  # convert from pb^-1 to fb^-1
 
     def plot(
         self,
@@ -418,8 +419,11 @@ class MergedHistsPlotter:
         if plot_config.y_scale == "log":
             ax.set_yscale("log")
 
-        if plot_config.ylim is not None:
-            ax.set_ylim(*plot_config.ylim)
+        if plot_config.xlim is not None:
+            ax.set_xlim(*plot_config.xlim)
+
+            if ax_comparison is not None:
+                ax_comparison.set_xlim(*plot_config.xlim)
 
         if plot_config.auto_ylim:
             _, ymax = ax.get_ylim()
@@ -427,6 +431,9 @@ class MergedHistsPlotter:
                 ax.set_ylim(0.01, ymax * 10)
             else:
                 ax.set_ylim(0, ymax * 1.2)
+
+        if plot_config.ylim is not None:
+            ax.set_ylim(*plot_config.ylim)
 
         if campaigns is not None:
             total_luminosity = self._get_total_luminosity_from_mc(campaigns)

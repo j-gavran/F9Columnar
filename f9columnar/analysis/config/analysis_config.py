@@ -166,6 +166,10 @@ class MuonConfig(BaseConfig):
         if len(self.isolation) == 0:
             logging.warning("Muon isolation working point not specified!")
 
+    @property
+    def use_high_pt_muons(self) -> bool:
+        return True if "HighPt" in self.quality else False
+
 
 @dataclass
 class TauConfig(BaseConfig):
@@ -184,6 +188,7 @@ class JetConfig(BaseConfig):
     pt_cut: float | None = None
     select: bool = True
     bjet_veto: bool = False
+    cjet_veto: bool = False
     forward_jets: bool = False
 
     def __post_init__(self) -> None:
@@ -448,6 +453,7 @@ class AnalysisConfigBuilder:
             pt_cut=jet_dct.get("pt_cut", None),
             select=jet_dct.get("select", False),
             bjet_veto=jet_dct.get("bjet_veto", False),
+            cjet_veto=jet_dct.get("cjet_veto", False),
             forward_jets=jet_dct.get("forward_jets", False),
         )
 

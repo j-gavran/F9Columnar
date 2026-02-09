@@ -9,6 +9,10 @@ from f9columnar.processors import Processor
 from f9columnar.utils.helpers import dump_json
 
 
+def _font_scale(fig: plt.Figure) -> float:
+    return fig.get_figwidth() / 10.0
+
+
 class TimeFlow:
     def __init__(self, save_path: str | None = None) -> None:
         if save_path is None:
@@ -69,18 +73,21 @@ class TimeFlow:
         times = [t / self._n_updates for _, t in sorted_items]
 
         fig, ax = plt.subplots(figsize=(max(6, 0.6 * len(proc_names)), 6))
+
+        s = _font_scale(fig)
+
         ax.bar(proc_names, times)
 
-        ax.set_ylabel("Average processing time [s]")
-        ax.set_xlabel("Processor")
-        ax.set_title(f"Time Flow ({label})", fontsize=11, pad=6)
-
-        ax.tick_params(axis="x", rotation=45)
+        ax.set_ylabel("Average processing time [s]", fontsize=11 * s)
+        ax.set_xlabel("Processor", fontsize=11 * s)
+        ax.set_title(f"Time Flow ({label})", fontsize=12 * s, pad=6)
+        ax.tick_params(axis="x", rotation=45, labelsize=9 * s)
+        ax.tick_params(axis="y", labelsize=9 * s)
         for tick in ax.get_xticklabels():
             tick.set_ha("right")  # type: ignore[attr-defined]
 
         for i, t in enumerate(times):
-            ax.text(i, t, f"{t:.3f}", ha="center", va="bottom", fontsize=7)
+            ax.text(i, t, f"{t:.3f}", ha="center", va="bottom", fontsize=7 * s)
 
         total_time = sum(times)
 
@@ -94,8 +101,8 @@ class TimeFlow:
             transform=ax.transAxes,
             ha="right",
             va="top",
-            fontsize=10,
-            color="red",
+            fontsize=10 * s,
+            color="k",
         )
         ax.text(
             0.98,
@@ -104,9 +111,12 @@ class TimeFlow:
             transform=ax.transAxes,
             ha="right",
             va="top",
-            fontsize=10,
-            color="red",
+            fontsize=10 * s,
+            color="k",
         )
+
+        xlim = ax.get_xlim()
+        ax.set_xlim(xlim[0] - 0.5, xlim[1] + 0.5)
 
         fig.tight_layout()
         pdf.savefig(fig)
@@ -263,6 +273,7 @@ class CutFlow:
                     figsize=(max(6, 0.6 * len(variation_names)), 9),
                     height_ratios=[2, 1],
                 )
+                s = _font_scale(fig)
 
                 # top plot - cut flow by variation
                 ax1.bar(variation_names, ends, label="End events")
@@ -272,14 +283,18 @@ class CutFlow:
                 if y_max > 0:
                     ax1.set_ylim(0, y_max * 1.15)
 
-                ax1.set_ylabel("Number of events")
-                ax1.set_title(f"Cut Flow - {group} / Processor: {proc} ({label})", fontsize=9, pad=6)
+                ax1.set_ylabel("Number of events", fontsize=11 * s)
+                ax1.set_title(f"Cut Flow - {group} / Processor: {proc} ({label})", fontsize=12 * s, pad=6)
                 ax1.tick_params(axis="x", labelbottom=False)
+                ax1.tick_params(axis="y", labelsize=9 * s)
 
-                for i, (s, eff) in enumerate(zip(starts, efficiencies)):
-                    ax1.text(i, s, f"{eff:.4f}", ha="center", va="bottom", fontsize=8)
+                for i, (st, eff) in enumerate(zip(starts, efficiencies)):
+                    ax1.text(i, st, f"{eff:.4f}", ha="center", va="bottom", fontsize=8 * s)
 
-                ax1.legend()
+                ax1.legend(fontsize=9 * s)
+
+                xlim = ax1.get_xlim()
+                ax1.set_xlim(xlim[0] - 0.5, xlim[1] + 0.5)
 
                 # bottom plot - absolute change vs nominal
                 if nominal_idx is not None:
@@ -294,10 +309,11 @@ class CutFlow:
                     ax2.bar(variation_names, absolute_changes, color=colors, alpha=0.7)
 
                     ax2.axhline(y=0, color="black", linestyle="-", linewidth=0.8)
-                    ax2.set_ylabel("Absolute change")
-                    ax2.set_xlabel("Variation")
+                    ax2.set_ylabel("Absolute change", fontsize=11 * s)
+                    ax2.set_xlabel("Variation", fontsize=11 * s)
 
-                    ax2.tick_params(axis="x", rotation=45)
+                    ax2.tick_params(axis="x", rotation=45, labelsize=9 * s)
+                    ax2.tick_params(axis="y", labelsize=9 * s)
                     for tick in ax2.get_xticklabels():
                         tick.set_ha("right")  # type: ignore[attr-defined]
 
@@ -312,12 +328,24 @@ class CutFlow:
 
                     for i, ac in enumerate(absolute_changes):
                         va = "bottom" if ac >= 0 else "top"
-                        ax2.text(i, ac, f"{ac:+.0f}", ha="center", va=va, fontsize=6)
-                else:
-                    ax2.text(0.5, 0.5, "No nominal variation found", ha="center", va="center", transform=ax2.transAxes)
+                        ax2.text(i, ac, f"{ac:+.0f}", ha="center", va=va, fontsize=6 * s)
 
-                    ax2.set_xlabel("Variation")
-                    ax2.tick_params(axis="x", rotation=45)
+                    xlim = ax2.get_xlim()
+                    ax2.set_xlim(xlim[0] - 0.5, xlim[1] + 0.5)
+                else:
+                    ax2.text(
+                        0.5,
+                        0.5,
+                        "No nominal variation found",
+                        ha="center",
+                        va="center",
+                        transform=ax2.transAxes,
+                        fontsize=10 * s,
+                    )
+
+                    ax2.set_xlabel("Variation", fontsize=11 * s)
+                    ax2.tick_params(axis="x", rotation=45, labelsize=9 * s)
+                    ax2.tick_params(axis="y", labelsize=9 * s)
                     for tick in ax2.get_xticklabels():
                         tick.set_ha("right")  # type: ignore[attr-defined]
 
@@ -346,6 +374,9 @@ class CutFlow:
                 removed = [s - e for s, e in zip(starts, ends)]
 
                 fig, ax = plt.subplots(figsize=(max(6, 0.6 * len(proc_names)), 6))
+
+                s = _font_scale(fig)
+
                 ax.bar(proc_names, ends, label="End events")
                 ax.bar(proc_names, removed, bottom=ends, label="Cut events")
 
@@ -353,16 +384,17 @@ class CutFlow:
                 if y_max > 0:
                     ax.set_ylim(0, y_max * 1.15)
 
-                ax.set_ylabel("Number of events")
-                ax.set_xlabel("Processor")
-                ax.set_title(f"Cut Flow - {group} / Variation: {variation} ({label})", fontsize=9, pad=6)
+                ax.set_ylabel("Number of events", fontsize=11 * s)
+                ax.set_xlabel("Processor", fontsize=11 * s)
+                ax.set_title(f"Cut Flow - {group} / Variation: {variation} ({label})", fontsize=12 * s, pad=6)
 
-                ax.tick_params(axis="x", rotation=45)
+                ax.tick_params(axis="x", rotation=45, labelsize=9 * s)
+                ax.tick_params(axis="y", labelsize=9 * s)
                 for tick in ax.get_xticklabels():
                     tick.set_ha("right")  # type: ignore[attr-defined]
 
-                for i, (s, eff) in enumerate(zip(starts, efficiencies)):
-                    ax.text(i, s, f"{eff:.4f}", ha="center", va="bottom", fontsize=8)
+                for i, (st, eff) in enumerate(zip(starts, efficiencies)):
+                    ax.text(i, st, f"{eff:.4f}", ha="center", va="bottom", fontsize=8 * s)
 
                 ax.text(
                     0,
@@ -370,11 +402,15 @@ class CutFlow:
                     f"Passed: {ends[-1]}/{starts[0]}",
                     ha="left",
                     va="bottom",
-                    fontsize=9,
-                    color="red",
+                    fontsize=9 * s,
+                    color="k",
                 )
 
-                ax.legend()
+                ax.legend(fontsize=9 * s)
+
+                xlim = ax.get_xlim()
+                ax.set_xlim(xlim[0] - 0.5, xlim[1] + 0.5)
+
                 fig.tight_layout()
 
                 pdf.savefig(fig)

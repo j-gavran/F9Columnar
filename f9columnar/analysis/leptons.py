@@ -68,12 +68,15 @@ class LeptonSelection(SelectionProcessor):
         el_pt_cut: float | None = None,
         mu_pt_cut: float | None = None,
         tau_pt_cut: float | None = None,
+        use_high_pt_muons: bool = False,
         prefix: str = "",
     ) -> None:
         super().__init__(name=f"{prefix}leptonSelection")
 
         self.sel_el, self.sel_mu, self.sel_tau = sel_el, sel_mu, sel_tau
         self.el_pt_cut, self.mu_pt_cut, self.tau_pt_cut = el_pt_cut, mu_pt_cut, tau_pt_cut
+
+        self.use_high_pt_muons = use_high_pt_muons
 
         if self.sel_el and el_pt_cut is not None:
             self.attach_branch(("el_pt_NOSYS", "el_pt"), is_varied=True)
@@ -274,8 +277,11 @@ class ElectronCrackVeto(Processor):
     @vary("arrays")
     def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
         abs_el_eta = np.abs(arrays["el", self.el_eta])
-        mask = ~((abs_el_eta > 1.37) & (abs_el_eta < 1.52))
-        arrays["el"] = arrays["el"][mask]
+        in_crack = (abs_el_eta > 1.37) & (abs_el_eta < 1.52)
+
+        has_crack_electron = ak.any(in_crack, axis=1)
+        arrays = arrays[None, ~has_crack_electron]
+
         return {"arrays": arrays}
 
 

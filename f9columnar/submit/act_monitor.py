@@ -31,6 +31,7 @@ plt.rcParams.update(
         "axes.facecolor": "none",
         "savefig.facecolor": "none",
         "svg.fonttype": "none",
+        "axes.formatter.use_mathtext": False,
     }
 )
 
@@ -856,6 +857,7 @@ def main() -> None:
 
                 merger = ActMerger(submit_dir, name)
                 merger.merge()
+                logging.info(f"Merge complete for '{name}'.")
 
             thread = threading.Thread(
                 target=_run_driver,
