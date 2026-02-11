@@ -45,7 +45,7 @@ class ProcessDirectory:
 
 
 class ActMerger:
-    def __init__(self, submit_dir: str, job_name: str) -> None:
+    def __init__(self, submit_dir: str, job_name: str, atlas_label: str | None = None) -> None:
         job_submit_dir = os.path.join(submit_dir, job_name)
 
         self.jobs_dir = os.path.join(job_submit_dir, "jobs")
@@ -55,6 +55,9 @@ class ActMerger:
 
         self.merged_dir = os.path.join(job_submit_dir, "merged")
         os.makedirs(self.merged_dir, exist_ok=True)
+
+        env_atlas_label = os.environ.get("COLUMNAR_ATLAS_LABEL", None)
+        self.atlas_label = atlas_label if atlas_label is not None else env_atlas_label
 
         if not os.path.exists(self.output_dir):
             raise ValueError(f"Output directory {self.output_dir} does not exist!")
@@ -89,7 +92,8 @@ class ActMerger:
             logging.info(f"Merged histograms saved to {merged_hists_path}.")
 
     def _merge_cut_flow(self, grouped_by_process: dict[str, ProcessDirectory], per_sample: bool = False) -> None:
-        total_merged_cut_flow, total_merged_time_flow = CutFlow(self.merged_dir), TimeFlow(self.merged_dir)
+        total_merged_cut_flow = CutFlow(self.merged_dir, atlas_label=self.atlas_label)
+        total_merged_time_flow = TimeFlow(self.merged_dir, atlas_label=self.atlas_label)
 
         total_mc_n_events, total_mc_combined_time = 0, 0.0
         total_data_n_events, total_data_combined_time = 0, 0.0
@@ -101,7 +105,8 @@ class ActMerger:
                 continue
 
             if per_sample:
-                merged_cut_flow, merged_time_flow = CutFlow(self.merged_dir), TimeFlow(self.merged_dir)
+                merged_cut_flow = CutFlow(self.merged_dir, atlas_label=self.atlas_label)
+                merged_time_flow = TimeFlow(self.merged_dir, atlas_label=self.atlas_label)
 
             n_mc_events, combined_mc_time = 0, 0.0
             n_data_events, combined_data_time = 0, 0.0

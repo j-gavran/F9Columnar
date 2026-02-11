@@ -1,4 +1,5 @@
 import copy
+import os
 import re
 from dataclasses import dataclass
 
@@ -19,8 +20,8 @@ from f9columnar.utils.loggers import get_progress
 
 @dataclass
 class PlotConfig:
-    y_scale: str = "log"
-    x_scale: str = "lin"
+    yscale: str = "log"
+    xscale: str = "lin"
     use_atlas_style: bool = True
     atlas_label: str | None = "Internal"
     figsize_inch: tuple[float, float] = (7, 7)
@@ -33,10 +34,19 @@ class PlotConfig:
     hist_bins: int | None = None
     hist_range: tuple[float, float] | None = None
     hist_edges: list[float] | np.ndarray | None = None
+    xlabel: str | None = None
+    mc_only: bool = False
+    data_only: bool = False
 
     def __post_init__(self):
         if self.hist_bins is not None and self.hist_edges is not None:
             raise ValueError("Cannot specify both hist_bins and hist_edges in PlotConfig!")
+
+        if self.mc_only and self.data_only:
+            raise ValueError("Cannot set both mc_only and data_only in PlotConfig!")
+
+        env_atlas_label = os.environ.get("COLUMNAR_ATLAS_LABEL", None)
+        self.atlas_label = self.atlas_label if self.atlas_label is not None else env_atlas_label
 
 
 class MergedHistsPlotter:
@@ -307,6 +317,13 @@ class MergedHistsPlotter:
             hist_edges=plot_config.hist_edges,
         )
 
+        if plot_config.mc_only:
+            data_hists.clear()
+
+        if plot_config.data_only:
+            mc_names, mc_hists = [], []
+            signals_hists.clear()
+
         has_data = True if "data" in data_hists else False
         has_mc = True if len(mc_hists) > 0 else False
         has_signal = True if len(signals_hists) > 0 else False
@@ -320,9 +337,9 @@ class MergedHistsPlotter:
         if plot_config.use_atlas_style:
             plt.style.use(hep.style.ATLAS)
 
-        if has_mc:
-            mc_variable = switch_on_variable(variable).latex_name
+        xlabel = plot_config.xlabel if plot_config.xlabel is not None else switch_on_variable(variable).latex_name
 
+        if has_mc:
             mc_labels, mc_colors = [], []
             for name in mc_names:
                 label = switch_on_label(name)
@@ -335,14 +352,14 @@ class MergedHistsPlotter:
                 stacked_components=mc_hists,
                 stacked_labels=mc_labels,
                 stacked_colors=mc_colors,
-                xlabel=mc_variable,
+                xlabel=xlabel,
                 ylabel="Events",
                 data_uncertainty_type="symmetrical",
             )
 
             ax_comparison.set_ylabel("Data / Pred.")
 
-            if plot_config.x_scale == "log":
+            if plot_config.xscale == "log":
                 ax.set_xscale("log")
 
             ax.set_xlabel("")
@@ -366,7 +383,7 @@ class MergedHistsPlotter:
                 stacked_components=mc_hists,
                 stacked_labels=mc_labels,
                 stacked_colors=mc_colors,
-                xlabel=mc_variable,
+                xlabel=xlabel,
                 ylabel="Events",
                 model_sum_kwargs={"show": False},
             )
@@ -380,14 +397,11 @@ class MergedHistsPlotter:
                 label="Data",
                 histtype="errorbar",
             )
-            ax.set_xlabel("Data")
+            ax.set_xlabel(plot_config.xlabel if plot_config.xlabel is not None else "Data")
             ax.set_ylabel("Events")
 
         if has_signal:
-            if has_mc:
-                signal_variable = mc_variable
-            else:
-                signal_variable = switch_on_variable(variable).latex_name
+            if not has_mc:
                 fig, ax = plt.subplots()
 
             for signal_name, signal_hist in signals_hists.items():
@@ -402,21 +416,24 @@ class MergedHistsPlotter:
                     color=signal_color,
                     label=signal_name,
                     histtype="step",
-                    xlabel=signal_variable,
+                    xlabel=xlabel,
                     ylabel="Events",
                 )
 
         ax.legend(loc="upper right", fontsize=8, ncol=2)
 
-        fig.set_size_inches(*plot_config.figsize_inch)
+        w, h = plot_config.figsize_inch
+        if ax_comparison is None:
+            h *= 0.7
+        fig.set_size_inches(w, h)
 
-        if plot_config.x_scale == "log":
+        if plot_config.xscale == "log":
             if ax_comparison is not None:
                 ax_comparison.set_xscale("log")
             else:
                 ax.set_xscale("log")
 
-        if plot_config.y_scale == "log":
+        if plot_config.yscale == "log":
             ax.set_yscale("log")
 
         if plot_config.xlim is not None:
@@ -427,7 +444,7 @@ class MergedHistsPlotter:
 
         if plot_config.auto_ylim:
             _, ymax = ax.get_ylim()
-            if plot_config.y_scale == "log":
+            if plot_config.yscale == "log":
                 ax.set_ylim(0.01, ymax * 10)
             else:
                 ax.set_ylim(0, ymax * 1.2)

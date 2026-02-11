@@ -402,6 +402,13 @@ class TriggerProcessor(Processor):
         trigger_lookup = TriggerLookup()
         self.trigger_hierarchy = construct_trigger_hierarchies(trigger_lookup)
 
+        self._disable_matching_triggers = {
+            "HLT_mu18_mu8noL1",
+            "HLT_mu22_mu8noL1",
+            "HLT_e200_etcut",
+            "HLT_e300_etcut",
+        }
+
     def _check_pt_requirements(self) -> None:
         """Validate pt requirements configuration. This should only be used with single lepton preselection.
 
@@ -564,13 +571,12 @@ class TriggerProcessor(Processor):
 
         """
         lepton_type = trigger.trigger_info_dct["leptons"][0]
-        leg_name, _ = trigger.get_leg_names()
 
         pt_branch = self._select_pt_branch(lepton_type)
         pt_array = arrays[lepton_type, pt_branch]
 
-        if leg_name in self.trigger_hierarchy.thresholds:
-            threshold = self.trigger_hierarchy.thresholds[leg_name]
+        if trigger.leg1_id in self.trigger_hierarchy.thresholds_by_id:
+            threshold = self.trigger_hierarchy.thresholds_by_id[trigger.leg1_id]
 
             # matched_indices has shape (n_events, var), pt_array has shape (n_events, var)
             # need to handle cases where indices might be out of bounds or -1
@@ -630,16 +636,6 @@ class TriggerProcessor(Processor):
             Boolean array of shape (n_events,) indicating whether ANY lepton pair
             in each event passes validation. Returns False for events with no matches.
 
-        Notes
-        -----
-        - For symmetric dileptons: validates both legs pass same threshold AND
-          ensures first_idx != second_idx (prevents same lepton matching both legs)
-        - For asymmetric dileptons: validates each leg against its own threshold,
-          checks first_idx != second_idx if same lepton flavor
-        - For mixed-flavor dileptons (e-mu, e-tau, mu-tau): leptons come from
-          different collections so automatically different
-        - Returns True if ANY pair in an event passes all validation criteria
-
         Examples
         --------
         Event with 3 electrons at pT = [25, 28, 32] GeV, trigger HLT_2e12 (threshold 27 GeV):
@@ -660,14 +656,13 @@ class TriggerProcessor(Processor):
         if is_symmetric:
             # symmetric dilepton: same lepton type, same threshold for both legs
             lepton_type = trigger.trigger_info_dct["leptons"][0]
-            leg_name, _ = trigger.get_leg_names()
 
             pt_branch = self._select_pt_branch(lepton_type)
             pt_array = arrays[lepton_type, pt_branch]
 
             # check threshold for both legs
-            if leg_name in self.trigger_hierarchy.thresholds:
-                threshold = self.trigger_hierarchy.thresholds[leg_name]
+            if trigger.leg1_id in self.trigger_hierarchy.thresholds_by_id:
+                threshold = self.trigger_hierarchy.thresholds_by_id[trigger.leg1_id]
 
                 # get number of leptons per event
                 n_leptons = ak.num(pt_array, axis=-1)
@@ -701,7 +696,6 @@ class TriggerProcessor(Processor):
         else:
             # asymmetric dilepton: different thresholds or lepton types
             leptons = trigger.trigger_info_dct["leptons"]
-            leg1_name, leg2_name = trigger.get_leg_names()
 
             if len(leptons) == 1:
                 raise RuntimeError("Asymmetric dilepton triggers must have two lepton types!")
@@ -717,8 +711,8 @@ class TriggerProcessor(Processor):
             second_pt_array = arrays[second_type, second_pt_branch]
 
             # validate first leg
-            if leg1_name in self.trigger_hierarchy.thresholds:
-                threshold1 = self.trigger_hierarchy.thresholds[leg1_name]
+            if trigger.leg1_id in self.trigger_hierarchy.thresholds_by_id:
+                threshold1 = self.trigger_hierarchy.thresholds_by_id[trigger.leg1_id]
 
                 n_first_leptons = ak.num(first_pt_array, axis=-1)
                 first_valid = (first_indices >= 0) & (first_indices < n_first_leptons)
@@ -734,8 +728,8 @@ class TriggerProcessor(Processor):
                 first_passes = (first_indices >= 0) & (first_indices < n_first_leptons)
 
             # validate second leg
-            if leg2_name in self.trigger_hierarchy.thresholds:
-                threshold2 = self.trigger_hierarchy.thresholds[leg2_name]
+            if trigger.leg2_id in self.trigger_hierarchy.thresholds_by_id:
+                threshold2 = self.trigger_hierarchy.thresholds_by_id[trigger.leg2_id]
 
                 n_second_leptons = ak.num(second_pt_array, axis=-1)
                 second_valid = (second_indices >= 0) & (second_indices < n_second_leptons)
@@ -749,10 +743,8 @@ class TriggerProcessor(Processor):
                 second_passes = (second_indices >= 0) & (second_indices < n_second_leptons)
 
             # for mixed-flavor, leptons are from different collections so automatically different
-            # but check anyway for safety (in case of same-flavor asymmetric triggers)
             if first_type == second_type:
-                different_leptons = first_indices != second_indices
-                pair_passes_per_event = first_passes & second_passes & different_leptons
+                raise RuntimeError(f"Trigger matching not supported for {trigger.name}!")
             else:
                 pair_passes_per_event = first_passes & second_passes
 
@@ -764,13 +756,12 @@ class TriggerProcessor(Processor):
 
     def _validate_single_lepton_pt_no_matching(self, arrays: GroupArrays, trigger: Trigger) -> ak.Array:
         lepton_type = trigger.trigger_info_dct["leptons"][0]
-        leg_name, _ = trigger.get_leg_names()
 
         pt_branch = self._select_pt_branch(lepton_type)
         pt_array = arrays[lepton_type, pt_branch]
 
-        if leg_name in self.trigger_hierarchy.thresholds:
-            threshold = self.trigger_hierarchy.thresholds[leg_name]
+        if trigger.leg1_id in self.trigger_hierarchy.thresholds_by_id:
+            threshold = self.trigger_hierarchy.thresholds_by_id[trigger.leg1_id]
 
             # check if ANY lepton passes threshold
             passes_threshold = pt_array >= threshold
@@ -785,13 +776,12 @@ class TriggerProcessor(Processor):
 
         if is_symmetric:
             lepton_type = trigger.trigger_info_dct["leptons"][0]
-            leg_name, _ = trigger.get_leg_names()
 
             pt_branch = self._select_pt_branch(lepton_type)
             pt_array = arrays[lepton_type, pt_branch]
 
-            if leg_name in self.trigger_hierarchy.thresholds:
-                threshold = self.trigger_hierarchy.thresholds[leg_name]
+            if trigger.leg1_id in self.trigger_hierarchy.thresholds_by_id:
+                threshold = self.trigger_hierarchy.thresholds_by_id[trigger.leg1_id]
 
                 passes_threshold = pt_array >= threshold
                 n_passing = ak.sum(passes_threshold, axis=-1)
@@ -801,7 +791,6 @@ class TriggerProcessor(Processor):
                 return ak.num(pt_array, axis=-1) >= 2
         else:
             leptons = trigger.trigger_info_dct["leptons"]
-            leg1_name, leg2_name = trigger.get_leg_names()
 
             if len(leptons) == 1:
                 raise RuntimeError("Asymmetric dilepton triggers must have two lepton types!")
@@ -815,14 +804,14 @@ class TriggerProcessor(Processor):
             second_pt_branch = self._select_pt_branch(second_type)
             second_pt_array = arrays[second_type, second_pt_branch]
 
-            if leg1_name in self.trigger_hierarchy.thresholds:
-                threshold1 = self.trigger_hierarchy.thresholds[leg1_name]
+            if trigger.leg1_id in self.trigger_hierarchy.thresholds_by_id:
+                threshold1 = self.trigger_hierarchy.thresholds_by_id[trigger.leg1_id]
                 first_has_passing = ak.any(first_pt_array >= threshold1, axis=-1)
             else:
                 first_has_passing = ak.num(first_pt_array, axis=-1) >= 1
 
-            if leg2_name in self.trigger_hierarchy.thresholds:
-                threshold2 = self.trigger_hierarchy.thresholds[leg2_name]
+            if trigger.leg2_id in self.trigger_hierarchy.thresholds_by_id:
+                threshold2 = self.trigger_hierarchy.thresholds_by_id[trigger.leg2_id]
                 second_has_passing = ak.any(second_pt_array >= threshold2, axis=-1)
             else:
                 second_has_passing = ak.num(second_pt_array, axis=-1) >= 1
@@ -842,8 +831,10 @@ class TriggerProcessor(Processor):
         decision_mask = self._get_trigger_decision_mask(arrays, trigger)
         event_mask = run_mask & decision_mask
 
+        apply_matching = self.trigger_match and trigger.name not in self._disable_matching_triggers
+
         # apply trigger matching if enabled
-        if self.trigger_match:
+        if apply_matching:
             _, first_match_branch, second_match_branch = trigger.trigger_branches
 
             first_match = arrays["other", first_match_branch]

@@ -22,9 +22,9 @@ class ArraysHdf5Writer:
 
         References
         ----------
-        [1] - https://docs.h5py.org/en/stable/high/group.html#h5py.Group.create_dataset
-        [2] - https://docs.h5py.org/en/stable/high/dataset.html
-        [3] - https://pythonforthelab.com/blog/how-to-use-hdf5-files-in-python/
+        .. [1] https://docs.h5py.org/en/stable/high/group.html#h5py.Group.create_dataset
+        .. [2] https://docs.h5py.org/en/stable/high/dataset.html
+        .. [3] https://pythonforthelab.com/blog/how-to-use-hdf5-files-in-python/
 
         """
         super().__init__()

@@ -1,8 +1,16 @@
+import enum
+
 import awkward as ak
 
 from f9columnar.arrays import GroupArrays
 from f9columnar.processors import Processor
 from f9columnar.variations import vary
+
+
+class RegionsMode(enum.IntEnum):
+    TIGHT = 0
+    LOOSE = 1
+    STRICTLYLOOSE = 2
 
 
 class ElectronType(Processor):
@@ -20,13 +28,6 @@ class ElectronType(Processor):
             Isolation working point. Options are "Loose_VarRad" and "Tight_VarRad".
         prefix : str, optional
             Prefix for the processor name, by default "".
-
-        Note
-        ----
-        Labels:
-          - 0 : tight
-          - 1 : loose
-          - 2 : strictly loose (fails at least one of lh and iso WPs)
 
         """
         super().__init__(name=f"{prefix}electronType")
@@ -46,6 +47,8 @@ class ElectronType(Processor):
 
         self.attach_branch(("el_type_NOSYS", "el_type"), is_varied=True, is_created=True)
 
+        self.tight_idx, self.strictly_loose_idx = int(RegionsMode.TIGHT), int(RegionsMode.STRICTLYLOOSE)
+
     @vary("arrays")
     def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
         lh_wp_mask = ak.values_astype(arrays[self.lh_wp], bool)
@@ -53,8 +56,12 @@ class ElectronType(Processor):
 
         type_mask = lh_wp_mask & iso_wp_mask
 
-        el_type = ak.zeros_like(type_mask)  # 0 for tight
-        el_type = ak.where(~type_mask, 2, el_type)  # 2 for strictly loose
+        if self.tight_idx == 0:
+            el_type = ak.zeros_like(type_mask, dtype=int)
+        else:
+            el_type = ak.ones_like(type_mask, dtype=int) * self.tight_idx
+
+        el_type = ak.where(~type_mask, self.strictly_loose_idx, el_type)
 
         arrays.add_varied_array(
             el_type,
@@ -83,12 +90,6 @@ class MuonType(Processor):
         prefix : str, optional
             Prefix for the processor name, by default "".
 
-        Note
-        ----
-        Labels:
-          - 0 : tight (passes isolation)
-          - 2 : strictly loose (fails isolation)
-
         """
         super().__init__(name=f"{prefix}muonType")
         iso_wps = {
@@ -101,12 +102,18 @@ class MuonType(Processor):
         self.attach_branch((iso_wps[iso_wp], "iso_wp"), is_varied=True)
         self.attach_branch(("mu_type_NOSYS", "mu_type"), is_varied=True, is_created=True)
 
+        self.tight_idx, self.strictly_loose_idx = int(RegionsMode.TIGHT), int(RegionsMode.STRICTLYLOOSE)
+
     @vary("arrays")
     def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
         iso_wp_mask = ak.values_astype(arrays[self.iso_wp], bool)
 
-        mu_type = ak.zeros_like(iso_wp_mask)  # 0 for tight
-        mu_type = ak.where(~iso_wp_mask, 2, mu_type)  # 2 for strictly loose
+        if self.tight_idx == 0:
+            mu_type = ak.zeros_like(iso_wp_mask, dtype=int)
+        else:
+            mu_type = ak.ones_like(iso_wp_mask, dtype=int) * self.tight_idx
+
+        mu_type = ak.where(~iso_wp_mask, self.strictly_loose_idx, mu_type)
 
         arrays.add_varied_array(
             mu_type,
@@ -124,13 +131,7 @@ class SelectRegion(Processor):
     def __init__(self, group_name: str, select_region: str, prefix: str = "") -> None:
         super().__init__(name=f"{prefix}selectRegion")
         self.group_name = group_name
-
-        if select_region == "tight":
-            self.region_idx = 0
-        elif select_region == "loose" or select_region == "strictly_loose":
-            self.region_idx = 2
-        else:
-            raise ValueError(f"Unknown region: {select_region}")
+        self.region_idx = int(RegionsMode[select_region.replace("_", "").upper()])
 
         self.attach_branch((f"{group_name}_type_NOSYS", "type_branch"), is_varied=True)
 

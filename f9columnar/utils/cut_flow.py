@@ -3,6 +3,7 @@ import os
 from typing import Self
 
 import matplotlib.pyplot as plt
+import mplhep as hep
 from matplotlib.backends.backend_pdf import PdfPages
 
 from f9columnar.processors import Processor
@@ -14,7 +15,7 @@ def _font_scale(fig: plt.Figure) -> float:
 
 
 class TimeFlow:
-    def __init__(self, save_path: str | None = None) -> None:
+    def __init__(self, save_path: str | None = None, atlas_label: str | None = None) -> None:
         if save_path is None:
             save_path = os.environ.get("COLUMNAR_CUT_FLOW_SAVE_PATH", None)
 
@@ -22,6 +23,9 @@ class TimeFlow:
             raise ValueError("No save path provided for TimeFlow!")
 
         self.save_path = save_path
+
+        env_atlas_label = os.environ.get("COLUMNAR_ATLAS_LABEL", None)
+        self.atlas_label = atlas_label if atlas_label is not None else env_atlas_label
 
         os.makedirs(self.save_path, exist_ok=True)
 
@@ -76,13 +80,18 @@ class TimeFlow:
 
         s = _font_scale(fig)
 
-        ax.bar(proc_names, times)
+        ax.bar(proc_names, times, color="steelblue")
 
         ax.set_ylabel("Average processing time [s]", fontsize=11 * s)
         ax.set_xlabel("Processor", fontsize=11 * s)
+
         ax.set_title(f"Time Flow ({label})", fontsize=12 * s, pad=6)
+
         ax.tick_params(axis="x", rotation=45, labelsize=9 * s)
         ax.tick_params(axis="y", labelsize=9 * s)
+
+        ax.yaxis.get_offset_text().set_fontsize(9 * s)
+
         for tick in ax.get_xticklabels():
             tick.set_ha("right")  # type: ignore[attr-defined]
 
@@ -117,6 +126,10 @@ class TimeFlow:
 
         xlim = ax.get_xlim()
         ax.set_xlim(xlim[0] - 0.5, xlim[1] + 0.5)
+
+        if self.atlas_label is not None:
+            fig.canvas.draw()
+            hep.atlas.label(llabel=self.atlas_label, rlabel="", fontsize=11 * s, loc=0, ax=ax)
 
         fig.tight_layout()
         pdf.savefig(fig)
@@ -163,7 +176,7 @@ class TimeFlow:
 
 
 class CutFlow:
-    def __init__(self, save_path: str | None = None) -> None:
+    def __init__(self, save_path: str | None = None, atlas_label: str | None = None) -> None:
         if save_path is None:
             save_path = os.environ.get("COLUMNAR_CUT_FLOW_SAVE_PATH", None)
 
@@ -171,6 +184,9 @@ class CutFlow:
             raise ValueError("No save path provided for TimeFlow!")
 
         self.save_path = save_path
+
+        env_atlas_label = os.environ.get("COLUMNAR_ATLAS_LABEL", None)
+        self.atlas_label = atlas_label if atlas_label is not None else env_atlas_label
 
         os.makedirs(self.save_path, exist_ok=True)
 
@@ -276,8 +292,8 @@ class CutFlow:
                 s = _font_scale(fig)
 
                 # top plot - cut flow by variation
-                ax1.bar(variation_names, ends, label="End events")
-                ax1.bar(variation_names, removed, bottom=ends, label="Cut events")
+                ax1.bar(variation_names, ends, label="End events", color="steelblue")
+                ax1.bar(variation_names, removed, bottom=ends, label="Cut events", color="indianred")
 
                 y_max = max(starts)
                 if y_max > 0:
@@ -285,8 +301,11 @@ class CutFlow:
 
                 ax1.set_ylabel("Number of events", fontsize=11 * s)
                 ax1.set_title(f"Cut Flow - {group} / Processor: {proc} ({label})", fontsize=12 * s, pad=6)
+
                 ax1.tick_params(axis="x", labelbottom=False)
                 ax1.tick_params(axis="y", labelsize=9 * s)
+
+                ax1.yaxis.get_offset_text().set_fontsize(9 * s)
 
                 for i, (st, eff) in enumerate(zip(starts, efficiencies)):
                     ax1.text(i, st, f"{eff:.4f}", ha="center", va="bottom", fontsize=8 * s)
@@ -349,6 +368,10 @@ class CutFlow:
                     for tick in ax2.get_xticklabels():
                         tick.set_ha("right")  # type: ignore[attr-defined]
 
+                if self.atlas_label is not None:
+                    fig.canvas.draw()
+                    hep.atlas.label(llabel=self.atlas_label, rlabel="", fontsize=11 * s, loc=0, ax=ax1)
+
                 fig.tight_layout()
                 pdf.savefig(fig)
                 plt.close(fig)
@@ -377,8 +400,8 @@ class CutFlow:
 
                 s = _font_scale(fig)
 
-                ax.bar(proc_names, ends, label="End events")
-                ax.bar(proc_names, removed, bottom=ends, label="Cut events")
+                ax.bar(proc_names, ends, label="End events", color="steelblue")
+                ax.bar(proc_names, removed, bottom=ends, label="Cut events", color="indianred")
 
                 y_max = max(starts)
                 if y_max > 0:
@@ -390,6 +413,9 @@ class CutFlow:
 
                 ax.tick_params(axis="x", rotation=45, labelsize=9 * s)
                 ax.tick_params(axis="y", labelsize=9 * s)
+
+                ax.yaxis.get_offset_text().set_fontsize(9 * s)
+
                 for tick in ax.get_xticklabels():
                     tick.set_ha("right")  # type: ignore[attr-defined]
 
@@ -410,6 +436,10 @@ class CutFlow:
 
                 xlim = ax.get_xlim()
                 ax.set_xlim(xlim[0] - 0.5, xlim[1] + 0.5)
+
+                if self.atlas_label is not None:
+                    fig.canvas.draw()
+                    hep.atlas.label(llabel=self.atlas_label, rlabel="", fontsize=11 * s, loc=0, ax=ax)
 
                 fig.tight_layout()
 

@@ -5,7 +5,7 @@ import os
 import time
 from functools import lru_cache, wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from rich.console import RenderableType
 from rich.logging import RichHandler
@@ -57,7 +57,13 @@ CUSTOM_LOGGERS: list[logging.Logger] = []
 
 
 class LoggerConfig:
-    def __init__(self, handlers, log_format, date_format=None, level="info"):
+    def __init__(
+        self,
+        handlers: list[logging.Handler],
+        log_format: str,
+        date_format: str | None = None,
+        level: str = "info",
+    ) -> None:
         self.handlers = handlers
         self.log_format = log_format
         self.date_format = date_format
@@ -65,7 +71,7 @@ class LoggerConfig:
 
 
 @lru_cache
-def get_logger_config(min_level, override, **kwargs):
+def get_logger_config(min_level: str, override: bool, **kwargs: Any) -> LoggerConfig:
     t = datetime.datetime.now()
 
     file_name = FILE_NAME_FORMAT.format(
@@ -105,8 +111,8 @@ def get_logger_config(min_level, override, **kwargs):
     )
 
 
-def setup_logger(min_level="info", override=True, **kwargs):
-    """Setup the logger.
+def setup_logger(min_level: str = "info", override: bool = True, **kwargs: Any) -> None:
+    """Setup the logger with the given minimum level and override option.
 
     Parameters
     ----------
@@ -115,11 +121,12 @@ def setup_logger(min_level="info", override=True, **kwargs):
     override : bool, optional
         Whether to override the default loggers, by default True.
     kwargs : dict, optional
-        Additional arguments for the rich handler (see [2]), by default {}.
+        Additional arguments for the rich handler (see [2]).
 
     References
-    [1] - https://www.pythonbynight.com/blog/sharpen-your-code
-    [2] - https://rich.readthedocs.io/en/stable/reference/logging.html#logging
+    ----------
+    .. [1] https://www.pythonbynight.com/blog/sharpen-your-code
+    .. [2] https://rich.readthedocs.io/en/stable/reference/logging.html#logging
 
     """
     logger_config = get_logger_config(min_level, override, **kwargs)
@@ -132,7 +139,7 @@ def setup_logger(min_level="info", override=True, **kwargs):
     )
 
 
-def timeit(unit="s", repeat=1):
+def timeit(unit: str = "s", repeat: int = 1) -> Callable:
     """Decorator to measure the time a function takes to execute.
 
     Parameters
@@ -144,8 +151,8 @@ def timeit(unit="s", repeat=1):
 
     References
     ----------
-    [1] - https://stackoverflow.com/questions/5929107/decorators-with-parameters
-    [2] - https://stackoverflow.com/questions/1622943/timeit-versus-timing-decorator
+    .. [1] https://stackoverflow.com/questions/5929107/decorators-with-parameters
+    .. [2] https://stackoverflow.com/questions/1622943/timeit-versus-timing-decorator
 
     Returns
     -------
@@ -153,9 +160,9 @@ def timeit(unit="s", repeat=1):
         Wrapped function.
     """
 
-    def decorator(f):
+    def decorator(f: Callable) -> Callable:
         @wraps(f)
-        def wrapper(*args, **kw):
+        def wrapper(*args: Any, **kw: Any) -> Any:
             ts = time.time()
             for _ in range(repeat):
                 result = f(*args, **kw)

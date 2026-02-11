@@ -28,6 +28,8 @@ class CommonConfig(BaseConfig):
     disable_progress_bar: bool = False
     root_files: dict[str, list[str]] = field(default_factory=dict)
     truth_mctc: bool = True
+    truth_mctc_charge_flip_fallback: bool = False
+    truth_mode: str = "Nominal"
 
     @classmethod
     def required(self) -> set[str]:
@@ -123,7 +125,6 @@ class ElectronConfig(BaseConfig):
     count: int | tuple[int, int | str] | None = None
     pt_cut: float | None = None
     select: bool = True
-    prompt_matching: bool = False
     charge_flip: bool = False
     likelihood: str = ""
     isolation: str = ""
@@ -148,9 +149,9 @@ class MuonConfig(BaseConfig):
     count: int | tuple[int, int | str] | None = None
     pt_cut: float | None = None
     select: bool = True
-    prompt_matching: bool = False
     quality: str = ""
     isolation: str = ""
+    high_pt_threshold: float | None = None
 
     @classmethod
     def required(self) -> set[str]:
@@ -160,6 +161,9 @@ class MuonConfig(BaseConfig):
         if self.pt_cut is not None:
             self.pt_cut = self.pt_cut * 1000.0
 
+        if self.high_pt_threshold is not None:
+            self.high_pt_threshold = self.high_pt_threshold * 1000.0
+
         if len(self.quality) == 0:
             logging.warning("Muon quality working point not specified!")
 
@@ -168,7 +172,7 @@ class MuonConfig(BaseConfig):
 
     @property
     def use_high_pt_muons(self) -> bool:
-        return True if "HighPt" in self.quality else False
+        return self.quality == "HighPt" or self.high_pt_threshold is not None
 
 
 @dataclass
@@ -189,6 +193,7 @@ class JetConfig(BaseConfig):
     select: bool = True
     bjet_veto: bool = False
     cjet_veto: bool = False
+    enable_fjvt: bool = False
     forward_jets: bool = False
 
     def __post_init__(self) -> None:
@@ -322,6 +327,8 @@ class AnalysisConfigBuilder:
             disable_progress_bar=common_dct.get("disable_progress_bar", False),
             root_files=common_dct.get("root_files", {}),
             truth_mctc=common_dct.get("truth_mctc", True),
+            truth_mctc_charge_flip_fallback=common_dct.get("truth_mctc_charge_flip_fallback", False),
+            truth_mode=common_dct.get("truth_mode", "Nominal"),
         )
 
     def _build_samples_config(self, raw_config: dict[str, Any]) -> SamplesConfig:
@@ -409,7 +416,6 @@ class AnalysisConfigBuilder:
             count=self._normalize_count(el_dct.get("count", None)),
             pt_cut=el_dct.get("pt_cut", None),
             select=el_dct.get("select", False),
-            prompt_matching=el_dct.get("prompt_matching", False),
             charge_flip=el_dct.get("charge_flip", False),
             likelihood=el_dct.get("likelihood", ""),
             isolation=el_dct.get("isolation", ""),
@@ -427,9 +433,9 @@ class AnalysisConfigBuilder:
             count=self._normalize_count(mu_dct.get("count", None)),
             pt_cut=mu_dct.get("pt_cut", None),
             select=mu_dct.get("select", False),
-            prompt_matching=mu_dct.get("prompt_matching", False),
             quality=mu_dct.get("quality", ""),
             isolation=mu_dct.get("isolation", ""),
+            high_pt_threshold=mu_dct.get("high_pt_threshold", None),
         )
 
     def _build_tau_config(self, config_dict: dict[str, Any]) -> TauConfig:
@@ -454,6 +460,7 @@ class AnalysisConfigBuilder:
             select=jet_dct.get("select", False),
             bjet_veto=jet_dct.get("bjet_veto", False),
             cjet_veto=jet_dct.get("cjet_veto", False),
+            enable_fjvt=jet_dct.get("enable_fjvt", False),
             forward_jets=jet_dct.get("forward_jets", False),
         )
 

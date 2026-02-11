@@ -188,7 +188,7 @@ def url_download(url: str, data_dir: str, fname: str | None = None, chunk_size: 
 
     References
     ----------
-    [1] - https://gist.github.com/yanqd0/c13ed29e29432e3cf3e7c38467f42f51
+    .. [1] https://gist.github.com/yanqd0/c13ed29e29432e3cf3e7c38467f42f51
 
     """
     if not os.path.exists(data_dir):

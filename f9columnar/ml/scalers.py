@@ -285,7 +285,7 @@ class CategoricalFeatureScaler(FeatureScaler):
 
         References
         ----------
-        [1] - https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.LabelEncoder.html
+        .. [1] https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.LabelEncoder.html
 
         """
         super().__init__(scaler_type, save_path, **scaler_kwargs)

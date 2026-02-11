@@ -50,7 +50,7 @@ class Hist1d:
 
     References
     ----------
-    [1] - https://hist.readthedocs.io/en/latest/user-guide/storages.html
+    .. [1] https://hist.readthedocs.io/en/latest/user-guide/storages.html
 
     """
 
@@ -289,12 +289,12 @@ class HistogramProcessor(Processor):
 
         References
         ----------
-        [1] - https://hist.readthedocs.io/en/latest/user-guide/quickstart.html
-        [2] - https://mplhep.readthedocs.io/en/latest/api.html
-        [3] - https://hsf-training.github.io/analysis-essentials/advanced-python/40Histograms.html
+        .. [1] https://hist.readthedocs.io/en/latest/user-guide/quickstart.html
+        .. [2] https://mplhep.readthedocs.io/en/latest/api.html
+        .. [3] https://hsf-training.github.io/analysis-essentials/advanced-python/40Histograms.html
 
         """
-        super().__init__(name=f"{prefix}histogram")
+        super().__init__(name=f"{prefix}Histogram" if prefix else "histogram")
         self.hists_collection = HistsCollection()
 
         self._attached_hist_branches = False
