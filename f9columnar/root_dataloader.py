@@ -97,15 +97,17 @@ class RootFiles:
 
                 # validate file entry ranges
                 if stop > total_entries:
-                    raise ValueError(
+                    logging.warning(
                         f"Stop entry {stop} for file {os.path.basename(file_name)} exceeds "
-                        f"total entries ({total_entries})."
+                        f"total entries ({total_entries}). Skipping..."
                     )
+                    continue
                 if start >= stop:
-                    raise ValueError(
+                    logging.warning(
                         f"Start entry {start} must be less than stop entry {stop} "
-                        f"for file {os.path.basename(file_name)}."
+                        f"for file {os.path.basename(file_name)}. Skipping..."
                     )
+                    continue
 
                 num_entries = stop - start
                 self.entry_ranges_dct[file_name] = (start, stop)

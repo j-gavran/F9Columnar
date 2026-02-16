@@ -104,12 +104,12 @@ class ColumnarEventLoop:
             os.makedirs(self.save_path, exist_ok=True)
 
             if is_data:
-                save_name = f"{dataset_name}_data_{worker_id}"
+                save_name = f"ds_{dataset_name}_id_{worker_id}"
             else:
-                save_name = f"{dataset_name}_mc_{worker_id}"
+                save_name = f"ds_{dataset_name}_id_{worker_id}"
 
             for proc in fitted_processors.values():
-                proc.save(save_path=self.save_path, save_name=save_name)
+                proc.save(save_path=self.save_path, save_name=f"proc_{proc.name}_{save_name}")
 
         for proc in fitted_processors.values():
             proc.finalize()

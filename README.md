@@ -264,7 +264,7 @@ root_datasets = [
 ]
 
 # analysis collection provides the branch name filter automatically
-branch_name_filter = analysis_collection.branch_name_filter
+branch_name_filter = analysis_collection.get_branch_name_filter()
 
 # setup dataloader configuration
 dataloader_config = {

@@ -52,7 +52,7 @@ class SelectionProcessor(Processor):
         return {"arrays": arrays}
 
 
-@decorate_branches("el_eta", "mu_eta")
+@decorate_branches("mu_eta")
 class LeptonSelection(SelectionProcessor):
     el_pt: str
     el_eta: str
@@ -71,6 +71,7 @@ class LeptonSelection(SelectionProcessor):
         mu_pt_cut: float | None = None,
         tau_pt_cut: float | None = None,
         high_pt_threshold: float | None = None,
+        use_calo_cluster_eta: bool = False,
         prefix: str = "",
     ) -> None:
         super().__init__(name=f"{prefix}leptonSelection")
@@ -92,6 +93,11 @@ class LeptonSelection(SelectionProcessor):
 
         if self.sel_tau and tau_pt_cut is not None:
             self.attach_branch(("tau_pt_NOSYS", "tau_pt"), is_varied=True)
+
+        if use_calo_cluster_eta:
+            self.attach_branch(("el_caloCluster_eta", "el_eta"), is_varied=False)
+        else:
+            self.attach_branch("el_eta", is_varied=False)
 
         self.setup_selected_branches()
 
@@ -305,14 +311,17 @@ class BadMuonVeto(Processor):
         return {"arrays": arrays}
 
 
-@decorate_branches("el_eta")
 class ElectronCrackVeto(Processor):
     el_eta: str
 
-    def __init__(self, prefix: str = "") -> None:
+    def __init__(self, use_calo_cluster_eta: bool = False, prefix: str = "") -> None:
         super().__init__(name=f"{prefix}electronCrackVeto")
 
-    @vary("arrays")
+        if use_calo_cluster_eta:
+            self.attach_branch(("el_caloCluster_eta", "el_eta"), is_varied=False)
+        else:
+            self.attach_branch("el_eta", is_varied=False)
+
     def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
         abs_el_eta = np.abs(arrays["el", self.el_eta])
         in_crack = (abs_el_eta > 1.37) & (abs_el_eta < 1.52)

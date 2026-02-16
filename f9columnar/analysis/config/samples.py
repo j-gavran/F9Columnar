@@ -12,6 +12,9 @@ DEFAULT_SAMPLE_DATASETS = {
     "dijet": [
         "dijet",
     ],
+    "Wjets": [
+        "Wjets",
+    ],
     "Zjets": [
         "Zjets",
         "Zjets_light",

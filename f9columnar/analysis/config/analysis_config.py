@@ -3,10 +3,23 @@ import os
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+import numpy as np
 import yaml
 
 from f9columnar.analysis.utils import VALID_VARIATIONS
 from f9columnar.submit.act_driver import ACT_CLUSTERS
+
+ALLOWED_CONFIG_KEYS = {
+    "common",
+    "common_config",
+    "samples",
+    "dataloader",
+    "submit",
+    "systematics",
+    "sys",
+    "plotting",
+    "plotting_config",
+}
 
 
 @dataclass
@@ -46,6 +59,7 @@ class SamplesConfig(BaseConfig):
     campaigns: list[str] = field(default_factory=list)
     datasets: list[str] = field(default_factory=list)
     dsids: list[int] = field(default_factory=list)
+    regroup_by_dsid: dict[str, list[int]] | None = None
 
     def __post_init__(self) -> None:
         self.datasets = [str(ds) for ds in self.datasets]
@@ -214,27 +228,67 @@ class SystematicsConfig(BaseConfig):
 
 
 @dataclass
-class RegionConfig:
-    name: str
+class PlotConfig(BaseConfig):
+    yscale: str = "log"
+    xscale: str = "lin"
+    use_atlas_style: bool = True
+    atlas_label: str | None = "Internal"
+    figsize_inch: tuple[float, float] = (7, 7)
+    auto_ylim: bool = True
+    ylim: tuple[float | None, float | None] | None = None
+    xlim: tuple[float | None, float | None] | None = None
+    comparison_ylim: tuple[float, float] = (0.5, 1.5)
+    comparison_hline_space: float | None = 0.2
+    com: float | None = 13.0
+    hist_bins: int | None = None
+    hist_range: tuple[float, float] | None = None
+    hist_edges: list[float] | np.ndarray | None = None
+    xlabel: str | None = None
+    ylabel: str | None = None
+    mc_only: bool = False
+    data_only: bool = False
+    group_key: str | None = None
 
-    electron: ElectronConfig = field(default_factory=ElectronConfig)
-    muon: MuonConfig = field(default_factory=MuonConfig)
-    tau: TauConfig = field(default_factory=TauConfig)
-    jet: JetConfig = field(default_factory=JetConfig)
+    def __post_init__(self):
+        if self.hist_bins is not None and self.hist_edges is not None:
+            raise ValueError("Cannot specify both hist_bins and hist_edges in PlotConfig!")
 
-    n_leptons: int | tuple[int, int | str] | None = None
+        if self.mc_only and self.data_only:
+            raise ValueError("Cannot set both mc_only and data_only in PlotConfig!")
 
-    def __str__(self) -> str:
-        return yaml.dump(self.to_dict(), default_flow_style=False)
+        if self.xscale not in {"lin", "log"}:
+            raise ValueError(f"Invalid xscale: {self.xscale}. Must be 'lin' or 'log'!")
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "electron": self.electron.__dict__,
-            "muon": self.muon.__dict__,
-            "tau": self.tau.__dict__,
-            "jet": self.jet.__dict__,
-            "n_leptons": self.n_leptons,
-        }
+        if self.yscale not in {"lin", "log"}:
+            raise ValueError(f"Invalid yscale: {self.yscale}. Must be 'lin' or 'log'!")
+
+        if self.ylim is not None:
+            low, high = self.ylim
+            if low is not None:
+                low = float(low)
+            if high is not None:
+                high = float(high)
+            self.ylim = (low, high)
+
+        env_atlas_label = os.environ.get("COLUMNAR_ATLAS_LABEL", None)
+        self.atlas_label = self.atlas_label if self.atlas_label is not None else env_atlas_label
+
+
+@dataclass
+class PlottingConfig(BaseConfig):
+    plotting_config: dict[str, list[PlotConfig]] = field(default_factory=dict)
+    years: list[int] | None = None
+    campaigns: list[str] | None = None
+    datasets: list[str] | None = None
+    plot_signals: list[str] | None = None
+    variation: str = "nominal"
+
+    def __post_init__(self) -> None:
+        self._plotting_variables = set(self.plotting_config.keys())
+
+    @property
+    def plotting_variables(self) -> set[str]:
+        return self._plotting_variables
 
 
 @dataclass
@@ -244,8 +298,7 @@ class AnalysisConfig:
     dataloader: DataLoaderConfig = field(default_factory=DataLoaderConfig)
     submit: SubmitConfig = field(default_factory=SubmitConfig)
     systematics: SystematicsConfig = field(default_factory=SystematicsConfig)
-
-    regions: dict[str, RegionConfig] = field(default_factory=dict)
+    plotting_config: PlottingConfig = field(default_factory=PlottingConfig)
 
     def __str__(self) -> str:
         output = ["Analysis Configuration", "=" * 50, ""]
@@ -255,18 +308,10 @@ class AnalysisConfig:
             f"key={self.dataloader.key}, "
             f"num_workers={self.dataloader.num_workers}"
         )
-        output.append(f"\nRegions ({len(self.regions)}):")
-        for region_name in self.regions:
-            output.append(f"  - {region_name}")
         return "\n".join(output)
 
     def __repr__(self):
         return f"AnalysisConfig(regions={list(self.regions.keys())})"
-
-    def __getattr__(self, name: str) -> RegionConfig:
-        if name in self.regions:
-            return self.regions[name]
-        raise AttributeError(f"'AnalysisConfig' object has no attribute '{name}'")
 
 
 class AnalysisConfigBuilder:
@@ -341,6 +386,7 @@ class AnalysisConfigBuilder:
             campaigns=samples_dct.get("campaigns", []),
             datasets=samples_dct.get("datasets", []),
             dsids=samples_dct.get("dsids", []),
+            regroup_by_dsid=samples_dct.get("regroup_by_dsid", None),
         )
 
     def _build_dataloader_config(self, raw_config: dict[str, Any]) -> DataLoaderConfig:
@@ -404,88 +450,30 @@ class AnalysisConfigBuilder:
             filter_variations=sys_dct.get("filter_variations", []),
         )
 
-    def _build_electron_config(self, config_dict: dict[str, Any]) -> ElectronConfig:
-        el_dct = config_dict.get("el", config_dict.get("electron", {}))
+    def _build_plotting_config(self, config_dict: dict[str, Any]) -> PlottingConfig:
+        plotting_dct = config_dict.get("plotting", config_dict.get("plotting_config", {}))
 
-        if len(el_dct) == 0:
-            return ElectronConfig()
+        plotting_config: dict[str, list[PlotConfig]] = {}
+        for name, plot_dct in plotting_dct.items():
+            if name in {"years", "campaigns"}:
+                continue
 
-        self._check_config(el_dct, ElectronConfig)
+            if all(isinstance(v, dict) for v in plot_dct.values()):
+                plotting_config[name] = [PlotConfig(**sub) for sub in plot_dct.values()]
+            else:
+                plotting_config[name] = [PlotConfig(**plot_dct)]
 
-        return ElectronConfig(
-            count=self._normalize_count(el_dct.get("count", None)),
-            pt_cut=el_dct.get("pt_cut", None),
-            select=el_dct.get("select", False),
-            charge_flip=el_dct.get("charge_flip", False),
-            likelihood=el_dct.get("likelihood", ""),
-            isolation=el_dct.get("isolation", ""),
+            for plot_conf in plotting_config[name]:
+                self._check_config(plot_conf.to_dict(), PlotConfig)
+
+        return PlottingConfig(
+            plotting_config,
+            years=plotting_dct.get("years", None),
+            campaigns=plotting_dct.get("campaigns", None),
+            datasets=plotting_dct.get("datasets", None),
+            plot_signals=plotting_dct.get("plot_signals", None),
+            variation=plotting_dct.get("variation", "nominal"),
         )
-
-    def _build_muon_config(self, config_dict: dict[str, Any]) -> MuonConfig:
-        mu_dct = config_dict.get("mu", config_dict.get("muon", {}))
-
-        if len(mu_dct) == 0:
-            return MuonConfig()
-
-        self._check_config(mu_dct, MuonConfig)
-
-        return MuonConfig(
-            count=self._normalize_count(mu_dct.get("count", None)),
-            pt_cut=mu_dct.get("pt_cut", None),
-            select=mu_dct.get("select", False),
-            quality=mu_dct.get("quality", ""),
-            isolation=mu_dct.get("isolation", ""),
-            high_pt_threshold=mu_dct.get("high_pt_threshold", None),
-        )
-
-    def _build_tau_config(self, config_dict: dict[str, Any]) -> TauConfig:
-        tau_dct = config_dict.get("tau", {})
-
-        self._check_config(tau_dct, TauConfig)
-
-        return TauConfig(
-            count=self._normalize_count(tau_dct.get("count", None)),
-            pt_cut=tau_dct.get("pt_cut", None),
-            select=tau_dct.get("select", False),
-        )
-
-    def _build_jet_config(self, config_dict: dict[str, Any]) -> JetConfig:
-        jet_dct = config_dict.get("jet", {})
-
-        self._check_config(jet_dct, JetConfig)
-
-        return JetConfig(
-            count=self._normalize_count(jet_dct.get("count", None)),
-            pt_cut=jet_dct.get("pt_cut", None),
-            select=jet_dct.get("select", False),
-            bjet_veto=jet_dct.get("bjet_veto", False),
-            cjet_veto=jet_dct.get("cjet_veto", False),
-            enable_fjvt=jet_dct.get("enable_fjvt", False),
-            forward_jets=jet_dct.get("forward_jets", False),
-        )
-
-    def _build_region(self, name: str, analysis_dct: dict[str, Any]) -> RegionConfig:
-        return RegionConfig(
-            name=name,
-            electron=self._build_electron_config(analysis_dct),
-            muon=self._build_muon_config(analysis_dct),
-            tau=self._build_tau_config(analysis_dct),
-            jet=self._build_jet_config(analysis_dct),
-            n_leptons=analysis_dct.get("n_leptons"),
-        )
-
-    def _build_regions(self, raw_config: dict[str, Any]) -> dict[str, RegionConfig]:
-        regions: dict[str, RegionConfig] = {}
-
-        for config_key in raw_config.keys():
-            if config_key.endswith("_region"):
-                region_name = config_key[:-7]
-                regions[region_name] = self._build_region(region_name, raw_config[config_key])
-
-        if not regions:
-            logging.warning("No regions found in the configuration!")
-
-        return regions
 
     def build(self) -> AnalysisConfig:
         raw_config = self._load_yaml()
@@ -495,7 +483,7 @@ class AnalysisConfigBuilder:
         dataloader_config = self._build_dataloader_config(raw_config)
         systematics_config = self._build_systematic_config(raw_config)
         submit_config = self._build_submit_config(raw_config)
-        regions_config = self._build_regions(raw_config)
+        plotting_config = self._build_plotting_config(raw_config)
 
         if not submit_config.local_run and not submit_config.disable:
             num_workers = submit_config.act_config.thread_count
@@ -507,5 +495,5 @@ class AnalysisConfigBuilder:
             dataloader=dataloader_config,
             systematics=systematics_config,
             submit=submit_config,
-            regions=regions_config,
+            plotting_config=plotting_config,
         )

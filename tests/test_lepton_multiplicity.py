@@ -81,7 +81,7 @@ def test_lepton_multiplicity_pipeline(simple_ntuples: FileDataset) -> None:
         "step_size": 2**12,
         "key": simple_ntuples.key,
         "num_workers": 1,
-        "filter_name": analysis_collection.branch_name_filter,
+        "filter_name": analysis_collection.get_branch_name_filter(),
     }
 
     for root_dataset in mc_datasets:

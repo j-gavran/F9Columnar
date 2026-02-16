@@ -179,7 +179,7 @@ def timeit(unit: str = "s", repeat: int = 1) -> Callable:
     return decorator
 
 
-def get_progress() -> Progress:
+def get_progress(transient: bool = False) -> Progress:
     progress_columns = (
         SpinnerColumn(style="green"),
         TextColumn("[progress.description]{task.description}"),
@@ -191,7 +191,7 @@ def get_progress() -> Progress:
         TextColumn("Remaining:"),
         TimeRemainingColumn(),
     )
-    return Progress(*progress_columns, auto_refresh=True)
+    return Progress(*progress_columns, auto_refresh=True, transient=transient)
 
 
 class BatchesProcessedColumn(ProgressColumn):

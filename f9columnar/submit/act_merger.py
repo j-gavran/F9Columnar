@@ -2,14 +2,17 @@ import glob
 import logging
 import os
 import re
+import shutil
 import tarfile
 from dataclasses import dataclass
+from pathlib import Path
 
 import hist
 
-from f9columnar.histograms import combine_saved_hists
+from f9columnar.histograms import resolve_combine_saved_hists
 from f9columnar.utils.cut_flow import CutFlow, TimeFlow
 from f9columnar.utils.helpers import dump_pickle, load_json
+from f9columnar.utils.loggers import get_progress
 
 
 @dataclass
@@ -62,9 +65,17 @@ class ActMerger:
         if not os.path.exists(self.output_dir):
             raise ValueError(f"Output directory {self.output_dir} does not exist!")
 
-    def _extract_tar(self, file_path: str, output_dir: str) -> None:
-        with tarfile.open(file_path, "r:gz") as tar:
-            tar.extractall(path=output_dir)
+        self.root_files_dir = os.path.join(self.output_dir, "root_files")
+        os.makedirs(self.root_files_dir, exist_ok=True)
+
+    def _extract_tar(self, file_path: str, output_dir: str) -> bool:
+        try:
+            with tarfile.open(file_path, "r:gz") as tar:
+                tar.extractall(path=output_dir)
+        except Exception as e:
+            return False
+
+        return True
 
     def _search_process_name(self, dir_name: str) -> str:
         match = re.search(rf"f9col_(.*?)_{self.job_name}", dir_name)
@@ -75,14 +86,14 @@ class ActMerger:
             raise ValueError(f"Could not find job name in directory name {dir_name}!")
 
     def _merge_hists(self, grouped_by_process: dict[str, ProcessDirectory]) -> None:
-        merged_hists_by_process: dict[str, dict[str, dict[str, hist.Hist]]] = {}
+        merged_hists_by_process: dict[str, dict[str, dict[str, dict[str, hist.Hist]]]] = {}
 
         for process_name, process_dir in grouped_by_process.items():
             hists_files = process_dir.get_hists()
             if len(hists_files) == 0:
                 continue
 
-            merged_hists_by_process[process_name] = combine_saved_hists(files=hists_files)
+            merged_hists_by_process[process_name] = resolve_combine_saved_hists(files=hists_files)
 
         if len(merged_hists_by_process) == 0:
             logging.warning("No histograms found to merge.")
@@ -161,8 +172,32 @@ class ActMerger:
                 disable_dump=True,
             )
 
+    def _group_output_root_files(self, grouped_by_process: dict[str, ProcessDirectory]) -> None:
+        root_dir = Path(self.root_files_dir)
+        root_dir.mkdir(parents=True, exist_ok=True)
+
+        moved_root_files = 0
+        with get_progress() as progress:
+            task = progress.add_task("Grouping ROOT files", total=len(grouped_by_process))
+            for process_dir in grouped_by_process.values():
+                root_files = [Path(f) for f in process_dir._files if f.endswith(".root")]
+
+                for root_file in root_files:
+                    dest_file = root_dir / f"{root_file.parent.parts[-2]}_{root_file.name}"
+                    shutil.move(str(root_file), str(dest_file))
+                    moved_root_files += 1
+
+                progress.advance(task)
+
+        logging.info(f"Moved {moved_root_files} ROOT files to {self.root_files_dir}.")
+
     def merge(self) -> None:
-        dirs = [f.path for f in os.scandir(self.output_dir) if f.is_dir()]
+        dirs = []
+        for entry in os.scandir(self.output_dir):
+            has_tar = os.path.exists(os.path.join(entry.path, "out.tar.gz"))
+            has_out = os.path.isdir(os.path.join(entry.path, "out"))
+            if entry.is_dir() and (has_tar or has_out):
+                dirs.append(entry.path)
 
         if len(dirs) == 0:
             raise ValueError(f"No output directories found in {self.output_dir}!")
@@ -171,16 +206,25 @@ class ActMerger:
 
         grouped_by_process: dict[str, ProcessDirectory] = {}
 
-        for out_dir in dirs:
-            tar_file = os.path.join(out_dir, "out.tar.gz")
-            self._extract_tar(tar_file, out_dir)
+        with get_progress() as progress:
+            task = progress.add_task("Checking output directories", total=len(dirs))
+            for out_dir in dirs:
+                if not os.path.isdir(os.path.join(out_dir, "out")):
+                    valid = self._extract_tar(os.path.join(out_dir, "out.tar.gz"), out_dir)
+                    if not valid:
+                        logging.warning(f"Failed to extract {os.path.join(out_dir, 'out.tar.gz')}. Skipping...")
+                        continue
 
-            process_name = self._search_process_name(out_dir)
+                process_name = self._search_process_name(out_dir)
 
-            if process_name not in grouped_by_process:
-                grouped_by_process[process_name] = ProcessDirectory(process_name)
+                if process_name not in grouped_by_process:
+                    grouped_by_process[process_name] = ProcessDirectory(process_name)
 
-            grouped_by_process[process_name].add_files(out_dir)
+                grouped_by_process[process_name].add_files(out_dir)
+                progress.advance(task)
+
+        logging.info("Starting to merge outputs...")
 
         self._merge_hists(grouped_by_process)
         self._merge_cut_flow(grouped_by_process)
+        self._group_output_root_files(grouped_by_process)

@@ -1,14 +1,22 @@
 from __future__ import annotations
 
 import copy
+import datetime
 import glob
 import logging
 import os
+import random
+import shutil
 import subprocess
+import tarfile
+import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from io import StringIO
 
 import pandas as pd
+
+from f9columnar.utils.loggers import get_progress
 
 ACT_CLUSTERS = {
     "pikolit": "https://pikolit.ijs.si/batch",
@@ -119,15 +127,29 @@ class ActBatchSubmitter(ActInterface):
 
         logging.info(f"[green]Submitting {len(jobs_lst)} jobs.[/green]")
 
-        jobs = " ".join(jobs_lst)
-        os.system(f"act sub {jobs} --clusterlist {self.cluster_lst} >/dev/null 2>&1")
+        batch_size = 100
+        total_bathces = (len(jobs_lst) + batch_size - 1) // batch_size
+        for i in range(0, len(jobs_lst), batch_size):
+            batch = jobs_lst[i : i + batch_size]
+            jobs = " ".join(batch)
+            logging.info(f"Submitting batch {i // batch_size + 1}/{total_bathces} ({len(batch)} jobs).")
+            os.system(f"act sub {jobs} --clusterlist {self.cluster_lst} >/dev/null 2>&1")
+            time.sleep(0.25)
 
         return self
 
 
 class ActBatchGetter(ActInterface):
-    def __init__(self, submit_dir: str, job_name: str) -> None:
+    def __init__(
+        self,
+        submit_dir: str,
+        job_name: str,
+        download_threads: int = 4,
+        download_batch_size: int = 10,
+    ) -> None:
         super().__init__(submit_dir, job_name)
+        self.download_threads = download_threads
+        self.download_batch_size = download_batch_size
 
     def get(self, ids_lst: list[str] | None = None, clean: bool = False) -> ActBatchGetter | None:
         if ids_lst is None:
@@ -143,16 +165,59 @@ class ActBatchGetter(ActInterface):
 
         ids = ",".join(ids_lst)
 
-        current_dir = os.getcwd()
-        os.chdir(self.output_dir)
+        existing_dirs = set(os.listdir(self.output_dir))
+
+        random.shuffle(ids_lst)
+        batches = [ids_lst[i : i + self.download_batch_size] for i in range(0, len(ids_lst), self.download_batch_size)]
+
+        def download_batch(batch: list[str]) -> None:
+            batch_ids = ",".join(batch)
+            subprocess.run(
+                ["act", "get", "--use-jobname", "--noclean", "--id", batch_ids],
+                capture_output=True,
+                cwd=self.output_dir,
+            )
+
+        logging.info(f"[green]Downloading {len(ids_lst)} jobs.[/green]")
+
+        with get_progress(transient=True) as progress:
+            task = progress.add_task(f"Downloading {len(batches)} job batches", total=len(batches))
+            with ThreadPoolExecutor(max_workers=self.download_threads) as executor:
+                futures = [executor.submit(download_batch, batch) for batch in batches]
+                for future in as_completed(futures):
+                    future.result()
+                    progress.advance(task)
 
         if clean:
-            os.system(f"act get --use-jobname --noclean --id {ids} >/dev/null 2>&1")
-            os.system(f"act clean --id {ids} >/dev/null 2>&1")
-        else:
-            os.system(f"act get --use-jobname --noclean --id {ids} >/dev/null 2>&1")
+            logging.info("Cleaning up downloaded jobs.")
+            subprocess.run(["act", "clean", "--id", ids], capture_output=True)
 
-        os.chdir(current_dir)
+        logging.info("Extracting downloaded outputs.")
+
+        new_dirs = []
+        for dir_name in set(os.listdir(self.output_dir)) - existing_dirs:
+            if os.path.exists(os.path.join(self.output_dir, dir_name, "out.tar.gz")):
+                new_dirs.append(dir_name)
+
+        with get_progress(transient=True) as progress:
+            task = progress.add_task("Extracting outputs", total=len(new_dirs))
+            for dir_name in new_dirs:
+                out_tar = os.path.join(self.output_dir, dir_name, "out.tar.gz")
+
+                with tempfile.TemporaryDirectory() as tmp_dir:
+                    with tarfile.open(out_tar, "r:gz") as tar:
+                        tar.extractall(path=tmp_dir)
+
+                    for item in os.scandir(tmp_dir):
+                        dst = os.path.join(self.output_dir, dir_name, item.name)
+                        if os.path.isdir(dst):
+                            shutil.rmtree(dst)
+                        elif os.path.exists(dst):
+                            os.remove(dst)
+                        shutil.move(item.path, dst)
+
+                os.remove(out_tar)
+                progress.advance(task)
 
         return self
 
@@ -165,6 +230,8 @@ class ActDriver(ActInterface):
         cluster_names: list[str] | None = None,
         max_resub: int = 3,
         refresh_time: int = 5,
+        download_threads: int = 4,
+        download_batch_size: int = 10,
     ) -> None:
         super().__init__(submit_dir, job_name)
         logging.info(f"[green][bold]Activating act driver for {self.job_name}![/bold][/green]")
@@ -173,7 +240,7 @@ class ActDriver(ActInterface):
         self.refresh_time = refresh_time
 
         self.submitter = ActBatchSubmitter(submit_dir, job_name, cluster_names)
-        self.getter = ActBatchGetter(submit_dir, job_name)
+        self.getter = ActBatchGetter(submit_dir, job_name, download_threads, download_batch_size)
 
         self.all_jobs = self.get_jobs()
         self.all_jobs_dct = {".".join(os.path.basename(job).split(".")[:-1]): job for job in self.all_jobs}
@@ -203,6 +270,9 @@ class ActDriver(ActInterface):
             output = glob.glob(f"{dir_name}/*")
             output = [os.path.basename(out) for out in output]
 
+            if "out.tar.gz" in log_output and "out" in output:
+                log_output = [f for f in log_output if f != "out.tar.gz"]
+
             if len(list(set(log_output) - set(output))) != 0:
                 missing.append(os.path.basename(dir_name))
 
@@ -215,13 +285,12 @@ class ActDriver(ActInterface):
         resub_missing = copy.deepcopy(missing)
 
         for m in missing:
-            if self.max_resub_dct[m] > self.max_resub:
+            if self.max_resub_dct[m] >= self.max_resub:
                 logging.warning(f"Missing job {m} resubmitted {self.max_resub} times. Skipping.")
                 resub_missing.remove(m)
             else:
                 logging.info(f"Resubmitting missing job {m}.")
-
-            self.max_resub_dct[m] += 1
+                self.max_resub_dct[m] += 1
 
         resub_missing = [self.all_jobs_dct[m] for m in resub_missing]
 
@@ -237,9 +306,6 @@ class ActDriver(ActInterface):
 
         to_download_names = list(set(done_names) - set(downloaded_names))
         to_download_ids = done_ids[done_names.isin(to_download_names)]
-
-        if len(to_download_ids) != 0:
-            logging.info(f"[green]Downloading {len(to_download_ids)} jobs.[/green]")
 
         self.getter.get(ids_lst=list(to_download_ids), clean=True)
 
@@ -321,6 +387,7 @@ class ActDriver(ActInterface):
 
     def run(self) -> ActDriver | None:
         logging.info(f"Starting act driver for {self.job_name}!")
+        start_time = time.perf_counter()
 
         n_all_jobs, n_out_jobs, n_steps = len(self.all_jobs), len(self.get_out_jobs()), 0
 
@@ -382,6 +449,9 @@ class ActDriver(ActInterface):
 
             if run_return is None:
                 return None
+
+            elapsed = time.perf_counter() - start_time
+            logging.info(f"[bold]Elapsed:[/bold] {str(datetime.timedelta(seconds=int(elapsed)))} - {n_steps} updates.")
 
             time.sleep(self.refresh_time)
             n_steps += 1

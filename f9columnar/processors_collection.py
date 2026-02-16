@@ -279,8 +279,8 @@ class ProcessorsCollection:
 
         return self
 
-    def branch_name_filter(self, branch: str) -> bool:
-        return self.branch_filter(branch)
+    def get_branch_name_filter(self) -> BranchFilter:
+        return self.branch_filter
 
     def as_list(self) -> list[Processor]:
         return list(self.objects.values())

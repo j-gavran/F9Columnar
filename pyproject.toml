@@ -161,3 +161,4 @@ disable_error_code = ["import-untyped"]
 [project.scripts]
 act_submit = "f9columnar.submit.act_submit:main"
 act_monitor = "f9columnar.submit.act_monitor:main"
+make_branches_json = "f9columnar.utils.variations_json:main"

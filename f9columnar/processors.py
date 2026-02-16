@@ -674,7 +674,13 @@ class BranchCollection:
 
 
 class Processor(ABC):
-    def __init__(self, name: str, disable_variations: bool = False, input_files: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        name: str,
+        disable_variations: bool = False,
+        input_files: list[str] | None = None,
+        output_files_path: str | None = None,
+    ) -> None:
         """Abstract base class for processing nodes in a ProcessorsGraph pipeline.
 
         Processor defines the interface and common functionality for all data processing
@@ -697,6 +703,8 @@ class Processor(ABC):
         input_files : list[str] or None
             Optional list of input file paths that this processor requires. Can be used to specify
             resources needed during processing, by default None.
+        output_files_path : str or None
+            Optional directory path where this processor should save its outputs.
 
         Attributes
         ----------
@@ -811,6 +819,7 @@ class Processor(ABC):
         self.name = name
         self.disable_variations = disable_variations
         self.input_files = input_files if input_files is not None else []
+        self.output_files_path = output_files_path if output_files_path is not None else ""
 
         self.worker_id: int | None = None
         self.previous_processors: dict[str, Processor] = {}
@@ -891,6 +900,9 @@ class Processor(ABC):
     def set_input_files_path(self, base_file_path: str) -> None:
         self.input_files = [os.path.join(base_file_path, os.path.basename(f)) for f in self.input_files]
 
+    def set_output_files_path(self, output_files_path: str) -> None:
+        self.output_files_path = output_files_path
+
     def attach_branch(
         self, branch: tuple[str, str] | str, is_varied: bool = False, overwrite: bool = False, is_created: bool = False
     ) -> None:
@@ -898,9 +910,11 @@ class Processor(ABC):
             branch, processor=self, is_varied=is_varied, overwrite=overwrite, added_by_processor=is_created
         )
 
-    def attach_branches(self, branches: list[tuple[str, str] | str], is_varied: bool = False) -> None:
+    def attach_branches(
+        self, branches: list[tuple[str, str] | str], is_varied: bool = False, overwrite: bool = False
+    ) -> None:
         for branch in branches:
-            self.attach_branch(branch, is_varied=is_varied)
+            self.attach_branch(branch, is_varied=is_varied, overwrite=overwrite)
 
     def set_current_variation(self, variation: str) -> None:
         self.current_variation = variation
@@ -1060,6 +1074,9 @@ def count_events(func: Callable | None = None, *, disable: bool = False) -> Call
                 return func(obj, *args, **kwargs)
 
             result = func(obj, *args, **kwargs)
+
+            if "arrays" not in result or len(result) != 1:
+                return result
 
             obj.set_event_count(start_event_n, len(result["arrays"]), group="event")
 

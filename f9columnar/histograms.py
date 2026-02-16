@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import glob
 import os
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -275,7 +276,7 @@ class HistsCollection:
 
     def save_hists(self, file_path: str) -> None:
         save_dct = {"hists": self._hists_collection, "metadata": self._hists_metadata}
-        dump_pickle(file_path, save_dct)
+        dump_pickle(file_path, save_dct, pickle_fallback=True)
 
 
 class HistogramProcessor(Processor):
@@ -321,8 +322,8 @@ class HistogramProcessor(Processor):
                 if br in hist_branches:
                     to_attach_varied.add(br)
 
-        self.attach_branches(list(to_attach), is_varied=False)
-        self.attach_branches(list(to_attach_varied), is_varied=True)
+        self.attach_branches(list(to_attach), is_varied=False, overwrite=True)
+        self.attach_branches(list(to_attach_varied), is_varied=True, overwrite=True)
 
         self._attached_hist_branches = True
 
@@ -475,8 +476,33 @@ def combine_saved_hists(
     files: list[str] | None = None,
     process_name: str | None = None,
     save_dir: str | None = None,
-    is_data: bool = False,
 ) -> dict[str, dict[str, Hist]]:
+    """Combine histogram files by summing histograms with matching variation and variable names.
+
+    Parameters
+    ----------
+    files : list[str], optional
+        Explicit list of pickle file paths to combine. If provided, `process_name`
+        and `save_dir` are ignored.
+    process_name : str, optional
+        Process name used to glob files under `save_dir`. Required when `files` is None.
+    save_dir : str, optional
+        Directory to search for histogram files. Required when `files` is None.
+
+    Returns
+    -------
+    dict[str, dict[str, Hist]]
+        Nested dictionary of `{variation: {variable: Hist}}` with all matching
+        histograms summed together.
+
+    Raises
+    ------
+    ValueError
+        If `files` is None and `process_name` or `save_dir` are not provided.
+    RuntimeError
+        If no files are found or provided.
+
+    """
     if files is None:
         if process_name is None:
             raise ValueError("Provide process_name when using save_dir!")
@@ -484,8 +510,7 @@ def combine_saved_hists(
         if save_dir is None:
             raise ValueError("Provide save_dir when using process_name!")
 
-        hists_prefix = f"{process_name}_data" if is_data else f"{process_name}_mc"
-        files = glob.glob(os.path.join(save_dir, f"{hists_prefix}_*_hists.p"))
+        files = glob.glob(os.path.join(save_dir, f"*_{process_name}_hists.p"))
 
     if files is None:
         raise RuntimeError("Either save_dir or files must be provided!")
@@ -506,3 +531,76 @@ def combine_saved_hists(
                     merged_hists[variation][variable] += hist
 
     return merged_hists
+
+
+def _get_group_key(filepath: str) -> str:
+    basename = os.path.basename(filepath)
+
+    if basename.startswith("ds_"):
+        return "ds"
+
+    match = re.search(r"__(.+?)_ds", basename)
+    if match:
+        return match.group(1)
+
+    match = re.search(r"^(.+?)_ds", basename)
+    if match:
+        return match.group(1)
+
+    raise RuntimeError(f"Could not extract a valid group key from filename {filepath}!")
+
+
+def resolve_combine_saved_hists(
+    files: list[str] | None = None,
+    process_name: str | None = None,
+    save_dir: str | None = None,
+) -> dict[str, dict[str, dict[str, Hist]]]:
+    """Group histogram files by a key extracted from their filenames, then combine each group.
+
+    The group key is the substring between `__` and `_ds` in the filename
+    (e.g. `mu_loose` from `proc_histogram__mu_loose_ds_diboson_MC20e_id_0_hists.p`).
+    If `__` is absent the full filename stem is used as the key. Files sharing
+    the same key are merged via :func:`combine_saved_hists`.
+
+    Parameters
+    ----------
+    files : list[str], optional
+        Explicit list of pickle file paths to resolve and combine. If provided,
+        `process_name` and `save_dir` are ignored.
+    process_name : str, optional
+        Process name used to glob files under `save_dir`. Required when `files` is None.
+    save_dir : str, optional
+        Directory to search for histogram files. Required when `files` is None.
+
+    Returns
+    -------
+    dict[str, dict[str, dict[str, Hist]]]
+        Nested dictionary of `{group_key: {variation: {variable: Hist}}}` with
+        histograms summed within each group.
+
+    Raises
+    ------
+    ValueError
+        If `files` is None and `process_name` or `save_dir` are not provided.
+    RuntimeError
+        If no files are found or provided.
+
+    """
+    if files is None:
+        if process_name is None:
+            raise ValueError("Provide process_name when using save_dir!")
+
+        if save_dir is None:
+            raise ValueError("Provide save_dir when using process_name!")
+
+        files = glob.glob(os.path.join(save_dir, f"*_{process_name}_hists.p"))
+
+    if not files:
+        raise RuntimeError("Either save_dir or files must be provided!")
+
+    grouped: dict[str, list[str]] = {}
+    for f in files:
+        key = _get_group_key(f)
+        grouped.setdefault(key, []).append(f)
+
+    return {key: combine_saved_hists(files=group_files) for key, group_files in grouped.items()}

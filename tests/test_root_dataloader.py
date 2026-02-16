@@ -100,7 +100,7 @@ def test_root_dataloader_pipeline(step_size: int, num_workers: int, simple_ntupl
         "step_size": step_size,
         "key": simple_ntuples.key,
         "num_workers": num_workers,
-        "filter_name": analysis_collection.branch_name_filter,
+        "filter_name": analysis_collection.get_branch_name_filter(),
     }
 
     for root_dataset in data_datasets:

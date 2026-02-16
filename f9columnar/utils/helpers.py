@@ -2,6 +2,7 @@ import datetime
 import json
 import logging
 import os
+import pickle
 import tarfile
 import time
 from pathlib import Path
@@ -25,7 +26,13 @@ def load_pickle(name: str) -> Any:
     return data
 
 
-def dump_pickle(name: str, data: Any, recurse: bool = False) -> None:
+def dump_pickle(name: str, data: Any, recurse: bool = False, pickle_fallback: bool = False) -> None:
+    if pickle_fallback:
+        with open(name, "wb") as f:
+            pickle.dump(data, f)
+
+        return None
+
     if recurse:
         dill.settings["recurse"] = True
 

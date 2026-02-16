@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import glob
 import logging
 import os
@@ -18,6 +17,7 @@ from f9columnar.hdf5_dataloader import get_hdf5_dataloader
 from f9columnar.processors import ProcessorsGraph
 from f9columnar.root_dataloader import get_root_dataloader
 from f9columnar.utils.helpers import dump_pickle, load_pickle, split_by_chunk
+from f9columnar.utils.loggers import get_progress
 
 
 class PhysicsDataset(ABC):
@@ -32,13 +32,9 @@ class PhysicsDataset(ABC):
 
     @abstractmethod
     def _setup_file_desc_dct(self) -> dict[str, Any]:
-        pop_attrs = ["dataloader", "num_entries", "file_desc_dct"]
+        exclude_attrs = {"dataloader", "num_entries", "file_desc_dct"}
 
-        desc_dct = copy.deepcopy(self.__dict__)
-        for attr in pop_attrs:
-            desc_dct.pop(attr, None)
-
-        return desc_dct
+        return {k: v for k, v in self.__dict__.items() if k not in exclude_attrs}
 
     @abstractmethod
     def setup_dataloader(self, **kwargs: Any):
@@ -75,18 +71,9 @@ class RootPhysicsDataset(PhysicsDataset):
         return self
 
     def _setup_file_desc_dct(self) -> dict[str, Any]:
-        pop_attrs = ["root_files", "dataloader", "num_entries", "file_desc_dct"]
-        file_desc_dct = {}
-
-        for root_file in self.root_files:
-            dct = copy.deepcopy(self.__dict__)
-
-            for attr in pop_attrs:
-                dct.pop(attr, None)
-
-            file_desc_dct[os.path.basename(root_file)] = dct
-
-        return file_desc_dct
+        exclude_attrs = {"root_files", "dataloader", "num_entries", "file_desc_dct"}
+        base_dct = {k: v for k, v in self.__dict__.items() if k not in exclude_attrs}
+        return {os.path.basename(root_file): base_dct.copy() for root_file in self.root_files}
 
     def setup_dataloader(self, **kwargs: Any) -> RootPhysicsDataset:
         if "processors" in kwargs:
@@ -138,18 +125,9 @@ class Hdf5PhysicsDataset(PhysicsDataset):
             self.dataset_names = dataset_names
 
     def _setup_file_desc_dct(self) -> dict[str, Any]:
-        pop_attrs = ["hdf5_files", "dataloader", "num_entries", "file_desc_dct"]
-        file_desc_dct = {}
-
-        for hdf5_file in self.hdf5_files:
-            dct = copy.deepcopy(self.__dict__)
-
-            for attr in pop_attrs:
-                dct.pop(attr, None)
-
-            file_desc_dct[os.path.basename(hdf5_file)] = dct
-
-        return file_desc_dct
+        exclude_attrs = {"hdf5_files", "dataloader", "num_entries", "file_desc_dct"}
+        base_dct = {k: v for k, v in self.__dict__.items() if k not in exclude_attrs}
+        return {os.path.basename(hdf5_file): base_dct.copy() for hdf5_file in self.hdf5_files}
 
     def setup_dataloader(self, **kwargs: Any) -> Hdf5PhysicsDataset:
         if "processors" in kwargs:
@@ -188,29 +166,24 @@ class NtuplePhysicsDataset(PhysicsDataset):
         return os.path.basename(root_file).replace(".tree.root", "").replace(".tree_metadata.root", "")
 
     def _setup_file_desc_dct(self) -> dict[str, Any]:
-        pop_attrs = [
+        exclude_attrs = {
             "dataloader",
             "dataloader_config",
             "sample_weights",
             "num_entries",
             "file_desc_dct",
             "dataset_selection",
-        ]
-
+        }
+        base_dct = {k: v for k, v in self.__dict__.items() if k not in exclude_attrs}
         root_files = self.dataset_selection["root_file"]
 
         file_desc_dct = {}
         for root_file in root_files:
-            dct = copy.deepcopy(self.__dict__)
-
             base_root_file = self._to_base_root_file(root_file)
             file_info_row = self.dataset_selection[self.dataset_selection["full_file_name"] == base_root_file]
 
             if len(file_info_row) == 0:
                 raise ValueError(f"No matching entry in dataset selection for file {base_root_file}!")
-
-            for attr in pop_attrs:
-                dct.pop(attr, None)
 
             year = file_info_row["year"].values[0]
             if pd.isna(year):
@@ -244,9 +217,7 @@ class NtuplePhysicsDataset(PhysicsDataset):
             if self.sample_weights is not None:
                 extra_info["sample_weight"] = self.sample_weights[base_root_file]
 
-            dct = dct | extra_info
-
-            file_desc_dct[base_root_file] = dct
+            file_desc_dct[base_root_file] = base_dct.copy() | extra_info
 
         return file_desc_dct
 
@@ -348,7 +319,7 @@ class NtupleMergedPhysicsDataset:
             dataloader_configs.append(dataset.dataloader_config)
             self.dataset_selection.append(dataset.dataset_selection)
 
-            self.file_desc_dct.update(dataset.file_desc_dct)  # type: ignore
+            self.file_desc_dct.update(dataset.file_desc_dct)  # type: ignore[arg-type]
 
         logging.info(f"[green]Merged {len(self.datasets)} datasets into {self.name} dataset![/green]")
 

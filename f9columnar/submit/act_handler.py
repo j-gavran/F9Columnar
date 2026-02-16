@@ -139,11 +139,13 @@ class ActBatchHandler:
 
         os.makedirs(self.submit_job_dir, exist_ok=True)
 
-        self._tar_name = "source.tar.gz"
+        self._tar_name = "source.tar"
         self._script_name = "act_run.sh"
 
         self.tar_file = os.path.join(self.submit_job_dir, self._tar_name)
         self.executable_file = os.path.join(self.submit_job_dir, self._script_name)
+
+        self._dcache_base = "davs://dcache.sling.si:2880/atlas"
 
         self.input_files.append(f'("{self._tar_name}" "{self._dcache_path(self._tar_name)}" "cache=check")')
         self.input_files.append(f'("{self._script_name}" "{self.executable_file}")')
@@ -153,9 +155,9 @@ class ActBatchHandler:
 
     def _dcache_path(self, file_name: str, is_user: bool = True) -> str:
         if is_user:
-            return os.path.join("davs://dcache.sling.si:2880/atlas", self.dcache_user, file_name)
+            return os.path.join(self._dcache_base, self.dcache_user, "columnar", self.job_name, file_name)
 
-        return os.path.join("davs://dcache.sling.si:2880/atlas/columnar", file_name)
+        return os.path.join(self._dcache_base, "columnar", file_name)
 
     def _add_processor_input_files(self) -> None:
         for processor in self.processors.processors.values():
@@ -221,10 +223,60 @@ class ActBatchHandler:
 
         return input_files
 
+    @staticmethod
+    def _fmt_size(path: str) -> str:
+        size = float(os.path.getsize(path))
+        for unit in ("B", "KB", "MB", "GB"):
+            if size < 1024:
+                return f"{size:.2f} {unit}"
+            size = size / 1024
+
+        return f"{size:.2f} TB"
+
     def _save_datasets(self) -> dict[str, list[str]]:
         logging.info(f"Saving datasets to {self.submit_job_dir}.")
 
         os.makedirs(f"{self.submit_job_dir}/datasets", exist_ok=True)
+
+        # save processors and postprocessors once as shared files
+        logging.info("Saving shared processors.")
+
+        processors_path = f"{self.submit_job_dir}/datasets/processors.p"
+        self._dump(processors_path, self.processors)
+
+        logging.info(f"Processors file size: {self._fmt_size(processors_path)}")
+
+        self.input_files.append(f'("datasets/processors.p" "{self._dcache_path("processors.p")}" "cache=invariant")')
+
+        logging.info("Copying processors to dCache.")
+        result = subprocess.run(
+            ["arccp", "-f", processors_path, self._dcache_path("processors.p")],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"Failed to copy processors to dCache: {result.stderr}")
+
+        if self.postprocessors is not None:
+            logging.info("Saving shared postprocessors.")
+
+            postprocessors_path = f"{self.submit_job_dir}/datasets/postprocessors.p"
+            self._dump(postprocessors_path, self.postprocessors)
+
+            logging.info(f"Postprocessors file size: {self._fmt_size(postprocessors_path)}")
+
+            self.input_files.append(
+                f'("datasets/postprocessors.p" "{self._dcache_path("postprocessors.p")}" "cache=invariant")'
+            )
+
+            logging.info("Copying postprocessors to dCache.")
+            result = subprocess.run(
+                ["arccp", "-f", postprocessors_path, self._dcache_path("postprocessors.p")],
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(f"Failed to copy postprocessors to dCache: {result.stderr}")
 
         datasets = self.dataset_builder.mc_datasets + self.dataset_builder.data_datasets
         saved_datasets: dict[str, list[str]] = {"mc": [], "data": []}
@@ -233,9 +285,6 @@ class ActBatchHandler:
         with get_progress() as progress:
             task = progress.add_task("Saving datasets", total=len(datasets))
             for dataset in datasets:
-                # patch processors and postprocessors into dataset for pickling
-                dataset.processors, dataset.postprocessors = self.processors, self.postprocessors  # type: ignore[union-attr]
-
                 if dataset.is_data:
                     name = f"{dataset.name}_{self.job_name}_{data_count}"
                     data_count += 1
@@ -388,7 +437,9 @@ class ActBatchRunner:
         self.mc_datasets: list[NtuplePhysicsDataset] = []
         self.data_datasets: list[NtuplePhysicsDataset] = []
 
-    def _load(self, file_name: str) -> NtuplePhysicsDataset:
+        self.postprocessors: PostprocessorsGraph | None = None
+
+    def _load(self, file_name: str) -> Any:
         return load_pickle(file_name)
 
     def init(self) -> Self:
@@ -397,25 +448,38 @@ class ActBatchRunner:
         if len(dataset_files) == 0:
             raise FileNotFoundError(f"No dataset files found in {self.data_dir} for job: {self.job_name}")
 
+        # load shared processors/postprocessors saved once alongside datasets
+        processors_path = f"{self.data_dir}/datasets/processors.p"
+        processors: ProcessorsGraph | None = None
+        if os.path.exists(processors_path):
+            processors = self._load(processors_path)
+
+        postprocessors_path = f"{self.data_dir}/datasets/postprocessors.p"
+        if os.path.exists(postprocessors_path):
+            self.postprocessors = self._load(postprocessors_path)
+
+        # load datasets and configure their dataloaders with the loaded processors
         for dataset_file in dataset_files:
             dataset = self._load(dataset_file)
 
             dataset.set_root_files_path(f"{self.data_dir}/rucio_inputs")
-            dataset.init_dataloader(processors=dataset.processors)  # type: ignore[attr-defined]
-
-            for proc in dataset.processors.processors.values():  # type: ignore[attr-defined]
-                proc.set_input_files_path(f"{self.data_dir}/processor_inputs")
+            dataset.init_dataloader(processors=processors)
 
             if dataset.is_data:
                 self.data_datasets.append(dataset)
             else:
                 self.mc_datasets.append(dataset)
 
-        self.postprocessors = dataset.postprocessors  # type: ignore[attr-defined]
+        # configure processor I/O paths once (shared across all datasets)
+        if processors is not None:
+            for proc in processors.processors.values():
+                proc.set_input_files_path(f"{self.data_dir}/processor_inputs")
+                proc.set_output_files_path(self.save_path)
 
         if self.postprocessors is not None:
-            for proc in self.postprocessors.processors.values():  # type: ignore[attr-defined]
+            for proc in self.postprocessors.processors.values():
                 proc.set_input_files_path(f"{self.data_dir}/postprocessor_inputs")
+                proc.set_output_files_path(self.save_path)
 
         return self
 

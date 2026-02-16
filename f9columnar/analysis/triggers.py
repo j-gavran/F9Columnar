@@ -119,11 +119,20 @@ class Trigger:
         else:
             self.leg2_id = trigger_lookup.get_id("")
 
-        self._trigger_branches = (
-            f"trigPassed_{self.name}",
-            f"trigMatched_{self.name}.first",
-            f"trigMatched_{self.name}.second",
-        )
+        if self.trigger_info_dct["dilepton"]:
+            self._trigger_branches = (
+                f"trigPassed_{self.name}",
+                f"trigMatched_{self.name}.first",
+                f"trigMatched_{self.name}.second",
+            )
+        else:
+            lep = self.trigger_info_dct["leptons"][0]
+            self._trigger_branches = (
+                f"trigPassed_{self.name}",
+                f"{lep}_trigMatched_{self.name}",
+                "",  # no second leg for single-lepton triggers
+            )
+
         self._prescale_branch = f"trigPrescale_{self.name}"
 
     def _set_pt_thresholds(self, pt_low: float | str, pt_high: float | str) -> None:
@@ -477,10 +486,13 @@ class TriggerProcessor(Processor):
         passed, first_match, second_match = trigger.trigger_branches
         branches.add(passed)
 
-        if self.trigger_match:
+        if self.trigger_match and trigger.trigger_info_dct["dilepton"]:
             first_match_split, second_match_split = first_match.split("."), second_match.split(".")
             branches.add(f"{first_match_split[0]}/{first_match_split[0]}.{first_match_split[1]}")
             branches.add(f"{second_match_split[0]}/{second_match_split[0]}.{second_match_split[1]}")
+
+        if self.trigger_match and not trigger.trigger_info_dct["dilepton"]:
+            branches.add(first_match)
 
         if self.prescale:
             prescale_branch = trigger.prescale_branch
@@ -538,14 +550,13 @@ class TriggerProcessor(Processor):
         else:
             raise RuntimeError("Invalid configuration for selecting pt branch!")
 
-    def _validate_all_single_leptons(
-        self, arrays: GroupArrays, trigger: Trigger, matched_indices: ak.Array
-    ) -> ak.Array:
+    def _validate_all_single_leptons(self, arrays: GroupArrays, trigger: Trigger, matched_mask: ak.Array) -> ak.Array:
         """Validate all matched leptons and return True if ANY passes.
 
-        For single-lepton triggers, multiple leptons may match the trigger object.
-        This method validates all matched leptons and accepts the event if ANY
-        of them passes the trigger threshold requirements.
+        For single-lepton triggers, the trigger matching branch is a boolean
+        mask per lepton (vector<bool>), not a list of indices. This method
+        checks if ANY lepton that is both trigger-matched and passes the
+        pT threshold exists in the event.
 
         Parameters
         ----------
@@ -553,14 +564,11 @@ class TriggerProcessor(Processor):
             GroupArrays containing lepton pT and other kinematic data.
         trigger : Trigger
             Trigger object containing trigger configuration and thresholds.
-        matched_indices : ak.Array
-            Jagged array of matched lepton indices per event, shape (n_events, var).
+        matched_mask : ak.Array
+            Jagged boolean array per event, shape (n_events, var).
+            True if lepton at that index is trigger-matched.
             Examples:
-                [[0], [1, 2], [], [0, 1, 3]]
-                Event 0: 1 matched lepton at index 0
-                Event 1: 2 matched leptons at indices 1 and 2
-                Event 2: No matched leptons
-                Event 3: 3 matched leptons at indices 0, 1, and 3
+                [[True, False], [False, True, True], [], [True]]
 
         Returns
         -------
@@ -575,35 +583,23 @@ class TriggerProcessor(Processor):
         pt_branch = self._select_pt_branch(lepton_type)
         pt_array = arrays[lepton_type, pt_branch]
 
+        # matched_mask is a boolean per lepton: True if trigger-matched
+        # cast to bool to handle any integer representation (0/1)
+        is_matched = ak.values_astype(matched_mask, bool)
+
         if trigger.leg1_id in self.trigger_hierarchy.thresholds_by_id:
             threshold = self.trigger_hierarchy.thresholds_by_id[trigger.leg1_id]
 
-            # matched_indices has shape (n_events, var), pt_array has shape (n_events, var)
-            # need to handle cases where indices might be out of bounds or -1
-
-            # get number of leptons per event
-            n_leptons = ak.num(pt_array, axis=-1)
-
-            # mask invalid indices: must be >= 0 AND < n_leptons
-            valid_mask = (matched_indices >= 0) & (matched_indices < n_leptons)
-
-            # use ak.mask to mark invalid indices as None (awkward can handle None in indexing)
-            masked_indices = ak.mask(matched_indices, valid_mask)
-
-            # get pT values - None indices will produce None pT values
-            matched_pt = pt_array[masked_indices]
-
-            # check if pT passes threshold (None values will be False after comparison)
-            passes_per_event = ak.fill_none(matched_pt >= threshold, False)
+            # lepton passes if it is trigger-matched AND its pT >= threshold
+            passes_per_lepton = is_matched & (pt_array >= threshold)
         else:
-            # no threshold defined, just check indices are valid
-            n_leptons = ak.num(pt_array, axis=-1)
-            passes_per_event = (matched_indices >= 0) & (matched_indices < n_leptons)
+            # no threshold defined, just require trigger match
+            passes_per_lepton = is_matched
 
         # check if ANY lepton in each event passes
-        any_passes = ak.any(passes_per_event, axis=-1)
+        any_passes = ak.any(passes_per_lepton, axis=-1)
 
-        # handle events with no matches (empty arrays)
+        # handle events with no leptons (empty arrays)
         return ak.fill_none(any_passes, False)
 
     def _validate_all_trigger_pairs(
@@ -837,8 +833,10 @@ class TriggerProcessor(Processor):
         if apply_matching:
             _, first_match_branch, second_match_branch = trigger.trigger_branches
 
-            first_match = arrays["other", first_match_branch]
-            second_match = arrays["other", second_match_branch]
+            first_match = arrays[first_match_branch]
+
+            if trigger.trigger_info_dct["dilepton"]:
+                second_match = arrays[second_match_branch]
 
             if trigger.trigger_info_dct["dilepton"]:
                 # check if ANY pair passes validation
@@ -890,6 +888,11 @@ class TriggerProcessor(Processor):
             # no triggers found for this year, return arrays unchanged
             return arrays
 
+        if self.is_data and self.prescale:
+            prescales = np.zeros(len(arrays["other", "runNumber"]), dtype=np.float64)
+        else:
+            prescales = None
+
         # collect all individual trigger masks organized by lepton type
         trigger_masks: list[ak.Array] = []
 
@@ -904,15 +907,22 @@ class TriggerProcessor(Processor):
                 pt_branch = self._select_pt_branch(leptons[0])
                 pt_array = arrays[leptons[0], pt_branch]
 
-                # leading lepton pT determines the trigger regime
-                leading_pt = ak.max(pt_array, axis=-1)
-                in_pt_range = (leading_pt >= trigger.pt_low) & (leading_pt < trigger.pt_high)
+                # accept event if ANY lepton is in range (and matched via event_mask)
+                in_pt_range_per_lepton = (pt_array >= trigger.pt_low) & (pt_array < trigger.pt_high)
+                any_in_range = ak.any(in_pt_range_per_lepton, axis=-1)
 
-                # combine: event passes AND leading lepton in pt range
-                mask = event_mask & in_pt_range
+                # combine: event passes trigger AND at least one lepton in pt range
+                mask = event_mask & ak.fill_none(any_in_range, False)
             else:
                 # no pT requirement, just event-level mask
                 mask = event_mask
+
+            if prescales is not None:
+                if trigger.prescale_branch is None:
+                    raise RuntimeError("Requested prescales, but trigger does not support prescale branches!")
+
+                prescale = ak.to_numpy(arrays[trigger.prescale_branch])
+                prescales = np.where(mask, prescale, prescales)
 
             trigger_masks.append(mask)
 
@@ -923,6 +933,9 @@ class TriggerProcessor(Processor):
 
         # apply the final mask
         arrays = arrays[None, combined_mask]
+
+        if prescales is not None:
+            arrays["weight_prescale"] = prescales[combined_mask]
 
         return arrays
 

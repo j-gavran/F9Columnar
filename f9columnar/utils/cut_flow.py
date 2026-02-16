@@ -10,8 +10,16 @@ from f9columnar.processors import Processor
 from f9columnar.utils.helpers import dump_json
 
 
+def _dynamic_figsize(n_bars: int, max_label_len: int, n_rows: int = 1) -> tuple[float, float]:
+    width = max(10.0, n_bars * 0.55)
+    plot_height = 2.0 * n_rows
+    label_space = max_label_len * 0.12
+    height = plot_height + label_space
+    return (width, height)
+
+
 def _font_scale(fig: plt.Figure) -> float:
-    return fig.get_figwidth() / 10.0
+    return max(0.5, min(1.5, fig.get_figwidth() / 10.0))
 
 
 class TimeFlow:
@@ -76,7 +84,10 @@ class TimeFlow:
         proc_names = [name for name, _ in sorted_items]
         times = [t / self._n_updates for _, t in sorted_items]
 
-        fig, ax = plt.subplots(figsize=(max(6, 0.6 * len(proc_names)), 6))
+        n_procs = len(proc_names)
+        max_label_len = max(len(p) for p in proc_names)
+
+        fig, ax = plt.subplots(figsize=_dynamic_figsize(n_procs, max_label_len))
 
         s = _font_scale(fig)
 
@@ -131,13 +142,10 @@ class TimeFlow:
             fig.canvas.draw()
             hep.atlas.label(llabel=self.atlas_label, rlabel="", fontsize=11 * s, loc=0, ax=ax)
 
-        fig.tight_layout()
-        pdf.savefig(fig)
+        pdf.savefig(fig, bbox_inches="tight")
 
         ax.set_yscale("log")
-
-        fig.tight_layout()
-        pdf.savefig(fig)
+        pdf.savefig(fig, bbox_inches="tight")
 
         plt.close(fig)
 
@@ -283,10 +291,13 @@ class CutFlow:
 
                 removed = [s - e for s, e in zip(starts, ends)]
 
+                n_bars = len(variation_names)
+                max_label_len = max(len(v) for v in variation_names)
+
                 fig, (ax1, ax2) = plt.subplots(
                     nrows=2,
                     ncols=1,
-                    figsize=(max(6, 0.6 * len(variation_names)), 9),
+                    figsize=_dynamic_figsize(n_bars, max_label_len, n_rows=2),
                     height_ratios=[2, 1],
                 )
                 s = _font_scale(fig)
@@ -308,7 +319,17 @@ class CutFlow:
                 ax1.yaxis.get_offset_text().set_fontsize(9 * s)
 
                 for i, (st, eff) in enumerate(zip(starts, efficiencies)):
-                    ax1.text(i, st, f"{eff:.4f}", ha="center", va="bottom", fontsize=8 * s)
+                    ax1.text(
+                        i,
+                        st * 0.5,
+                        f"{eff:.1%}",
+                        ha="center",
+                        va="center",
+                        fontsize=7 * s,
+                        color="white",
+                        rotation=90.0,
+                        weight="bold",
+                    )
 
                 ax1.legend(fontsize=9 * s)
 
@@ -372,9 +393,114 @@ class CutFlow:
                     fig.canvas.draw()
                     hep.atlas.label(llabel=self.atlas_label, rlabel="", fontsize=11 * s, loc=0, ax=ax1)
 
-                fig.tight_layout()
-                pdf.savefig(fig)
+                pdf.savefig(fig, bbox_inches="tight")
                 plt.close(fig)
+
+    def _plot_by_variation_single(
+        self,
+        group: str,
+        variation: str,
+        label: str,
+        proc_names: list[str],
+        starts: list[int],
+        ends: list[int],
+        efficiencies: list[float],
+        log_scale: bool,
+        pdf: PdfPages,
+    ) -> None:
+        # for log scale, filter out processors where both start and end are zero
+        if log_scale:
+            filtered = [
+                (p, s, e, eff) for p, s, e, eff in zip(proc_names, starts, ends, efficiencies) if s > 0 or e > 0
+            ]
+
+            if not filtered:
+                return None
+
+            proc_names = [x[0] for x in filtered]
+            starts = [x[1] for x in filtered]
+            ends = [x[2] for x in filtered]
+            efficiencies = [x[3] for x in filtered]
+
+        removed = [s - e for s, e in zip(starts, ends)]
+
+        n_procs = len(proc_names)
+        max_label_len = max(len(p) for p in proc_names)
+
+        fig, ax = plt.subplots(figsize=_dynamic_figsize(n_procs, max_label_len))
+
+        s = _font_scale(fig)
+
+        ax.bar(proc_names, ends, label="End events", color="steelblue")
+        ax.bar(proc_names, removed, bottom=ends, label="Cut events", color="indianred")
+
+        if log_scale:
+            ax.set_yscale("log")
+            positive_vals = [v for v in starts + ends if v > 0]
+            if positive_vals:
+                ax.set_ylim(min(positive_vals) * 0.3, max(positive_vals) * 5.0)
+        else:
+            y_max = max(starts)
+            if y_max > 0:
+                ax.set_ylim(0, y_max * 1.15)
+
+        title_suffix = " [log]" if log_scale else ""
+        ax.set_ylabel("Number of events", fontsize=11 * s)
+        ax.set_xlabel("Processor", fontsize=11 * s)
+        ax.set_title(
+            f"Cut Flow - {group} / Variation: {variation} ({label}){title_suffix}",
+            fontsize=12 * s,
+            pad=6,
+        )
+
+        ax.tick_params(axis="x", rotation=45, labelsize=9 * s)
+        ax.tick_params(axis="y", labelsize=9 * s)
+
+        ax.yaxis.get_offset_text().set_fontsize(9 * s)
+
+        for tick in ax.get_xticklabels():
+            tick.set_ha("right")  # type: ignore[attr-defined]
+
+        for i, (st, eff) in enumerate(zip(starts, efficiencies)):
+            ax.text(
+                i,
+                st * 0.5,
+                f"{eff:.1%}",
+                ha="center",
+                va="center",
+                fontsize=7 * s,
+                color="white",
+                rotation=90,
+                weight="bold",
+            )
+
+        passed_end = 0
+        for end in sorted(ends, reverse=False):
+            if end != 0 and end != starts[0]:
+                passed_end = end
+                break
+
+        ax.text(
+            0,
+            starts[0] * 1.05,
+            f"Passed: {passed_end}/{starts[0]}",
+            ha="left",
+            va="bottom",
+            fontsize=9 * s,
+            color="k",
+        )
+
+        ax.legend(fontsize=9 * s)
+
+        xlim = ax.get_xlim()
+        ax.set_xlim(xlim[0] - 0.5, xlim[1] + 0.5)
+
+        if self.atlas_label is not None:
+            fig.canvas.draw()
+            hep.atlas.label(llabel=self.atlas_label, rlabel="", fontsize=11 * s, loc=0, ax=ax)
+
+        pdf.savefig(fig, bbox_inches="tight")
+        plt.close(fig)
 
     def _plot_by_variation(self, is_data: bool, pdf: PdfPages) -> None:
         acc_dct = self.data_counts if is_data else self.mc_counts
@@ -394,59 +520,22 @@ class CutFlow:
                     ends.append(end_n)
                     efficiencies.append(end_n / start_n if start_n > 0 else 0.0)
 
-                removed = [s - e for s, e in zip(starts, ends)]
-
-                fig, ax = plt.subplots(figsize=(max(6, 0.6 * len(proc_names)), 6))
-
-                s = _font_scale(fig)
-
-                ax.bar(proc_names, ends, label="End events", color="steelblue")
-                ax.bar(proc_names, removed, bottom=ends, label="Cut events", color="indianred")
-
-                y_max = max(starts)
-                if y_max > 0:
-                    ax.set_ylim(0, y_max * 1.15)
-
-                ax.set_ylabel("Number of events", fontsize=11 * s)
-                ax.set_xlabel("Processor", fontsize=11 * s)
-                ax.set_title(f"Cut Flow - {group} / Variation: {variation} ({label})", fontsize=12 * s, pad=6)
-
-                ax.tick_params(axis="x", rotation=45, labelsize=9 * s)
-                ax.tick_params(axis="y", labelsize=9 * s)
-
-                ax.yaxis.get_offset_text().set_fontsize(9 * s)
-
-                for tick in ax.get_xticklabels():
-                    tick.set_ha("right")  # type: ignore[attr-defined]
-
-                for i, (st, eff) in enumerate(zip(starts, efficiencies)):
-                    ax.text(i, st, f"{eff:.4f}", ha="center", va="bottom", fontsize=8 * s)
-
-                ax.text(
-                    0,
-                    starts[0] * 1.05,
-                    f"Passed: {ends[-1]}/{starts[0]}",
-                    ha="left",
-                    va="bottom",
-                    fontsize=9 * s,
-                    color="k",
+                self._plot_by_variation_single(
+                    group, variation, label, proc_names, starts, ends, efficiencies, log_scale=False, pdf=pdf
+                )
+                self._plot_by_variation_single(
+                    group, variation, label, proc_names, starts, ends, efficiencies, log_scale=True, pdf=pdf
                 )
 
-                ax.legend(fontsize=9 * s)
-
-                xlim = ax.get_xlim()
-                ax.set_xlim(xlim[0] - 0.5, xlim[1] + 0.5)
-
-                if self.atlas_label is not None:
-                    fig.canvas.draw()
-                    hep.atlas.label(llabel=self.atlas_label, rlabel="", fontsize=11 * s, loc=0, ax=ax)
-
-                fig.tight_layout()
-
-                pdf.savefig(fig)
-                plt.close(fig)
-
-    def plot(self, is_data: bool, dataset_name: str, only_dump: bool = False, disable_dump: bool = False) -> Self:
+    def plot(
+        self,
+        is_data: bool,
+        dataset_name: str,
+        only_dump: bool = False,
+        disable_dump: bool = False,
+        plot_by_processor: bool = False,
+        plot_by_variation: bool = True,
+    ) -> Self:
         label = "Data" if is_data else "MC"
 
         if not disable_dump:
@@ -463,10 +552,12 @@ class CutFlow:
         processor_save_path = os.path.join(self.save_path, f"cut_flow_by_processor_{dataset_name}_{label.lower()}.pdf")
 
         logging.info(f"Plotting cut flow for {dataset_name} {label}...")
-        with PdfPages(processor_save_path) as pdf:
-            self._plot_by_processor(is_data, pdf)
+        if plot_by_processor:
+            with PdfPages(processor_save_path) as pdf:
+                self._plot_by_processor(is_data, pdf)
 
-        with PdfPages(variation_save_path) as pdf:
-            self._plot_by_variation(is_data, pdf)
+        if plot_by_variation:
+            with PdfPages(variation_save_path) as pdf:
+                self._plot_by_variation(is_data, pdf)
 
         return self

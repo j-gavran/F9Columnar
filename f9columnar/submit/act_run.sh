@@ -28,11 +28,15 @@ python -m f9columnar.submit.act_run --job_name $JOB_NAME --data_dir $CURRENT_DIR
 echo "Done running!"
 cd ..
 
+echo "Files in current directory:"
+ls -lh
+echo
+
 echo "Creating output archive..."
 tar -czf out.tar.gz out/
 
 echo "Output files:"
-ls -a out/
+ls -lh out/
 ls -lh out.tar.gz
 echo
 

@@ -88,7 +88,7 @@ def test_histogram_processor(num_workers: int, simple_ntuples: FileDataset) -> N
         "step_size": 2**10,
         "key": simple_ntuples.key,
         "num_workers": num_workers,
-        "filter_name": analysis_collection.branch_name_filter,
+        "filter_name": analysis_collection.get_branch_name_filter(),
     }
 
     data_datasets[0].setup_dataloader(**dataloader_config).init_dataloader(analysis_graph)
@@ -105,8 +105,8 @@ def test_histogram_processor(num_workers: int, simple_ntuples: FileDataset) -> N
     )
     event_loop.run()
 
-    saved_data_hists_path = os.path.join(save_path, f"{simple_ntuples.name}_data_0_hists.p")
-    saved_mc_hists_path = os.path.join(save_path, f"{simple_ntuples.name}_mc_0_hists.p")
+    saved_data_hists_path = os.path.join(save_path, f"proc_histogram_ds_{simple_ntuples.name}_id_0_hists.p")
+    saved_mc_hists_path = os.path.join(save_path, f"proc_histogram_ds_{simple_ntuples.name}_id_0_hists.p")
 
     assert os.path.exists(saved_data_hists_path), "Saved data histogram file does not exist."
     assert os.path.exists(saved_mc_hists_path), "Saved MC histogram file does not exist."

@@ -11,13 +11,15 @@ from f9columnar.processors import (
     PostprocessorsGraph,
     ProcessorsGraph,
 )
-from f9columnar.root_writer import RootWriter
+from f9columnar.root_writer import RootWriterPostprocessor
 from f9columnar.run import ColumnarEventLoop
 
 from tests.conftest import FileDataset, test_data_dir
 
 
-def get_root_writer_pipeline(output_path: str, events_per_file: int) -> tuple[ProcessorsGraph, PostprocessorsGraph]:
+def get_root_writer_pipeline(
+    output_path: str, events_per_file: int, save_file_prefix: str = ""
+) -> tuple[ProcessorsGraph, PostprocessorsGraph]:
     analysis_graph = ProcessorsGraph()
     analysis_graph.add(
         CheckpointProcessor("input"),
@@ -28,9 +30,10 @@ def get_root_writer_pipeline(output_path: str, events_per_file: int) -> tuple[Pr
     postprocessors_graph = PostprocessorsGraph()
     postprocessors_graph.add(
         CheckpointPostprocessor("postInput"),
-        RootWriter(
-            file_path=output_path,
+        RootWriterPostprocessor(
+            output_files_path=output_path,
             events_per_file=events_per_file,
+            save_file_prefix=save_file_prefix,
             save_node="output",
             tree_name="physics",
         ),
@@ -51,11 +54,12 @@ def test_root_writer(num_workers: int, events_per_file: int, simple_ntuples: Fil
     os.makedirs(output_dir, exist_ok=True)
 
     output_path = os.path.join(output_dir, f"test_w{num_workers}_epf{events_per_file}.root")
+    save_file_prefix = f"test_w{num_workers}_epf{events_per_file}_"
 
-    for stale in glob.glob(os.path.join(output_dir, f"test_w{num_workers}_epf{events_per_file}_*.root")):
+    for stale in glob.glob(os.path.join(output_dir, f"{save_file_prefix}*_output_*.root")):
         os.remove(stale)
 
-    analysis_graph, postprocessors_graph = get_root_writer_pipeline(output_path, events_per_file)
+    analysis_graph, postprocessors_graph = get_root_writer_pipeline(output_path, events_per_file, save_file_prefix)
 
     mc_files = simple_ntuples.files
 
@@ -78,7 +82,7 @@ def test_root_writer(num_workers: int, events_per_file: int, simple_ntuples: Fil
     event_loop.run(mc_only=True)
 
     output_files = sorted(
-        glob.glob(os.path.join(output_dir, f"test_w{num_workers}_epf{events_per_file}_*.root")),
+        glob.glob(os.path.join(output_dir, f"{save_file_prefix}*_output_*.root")),
         key=lambda p: int(Path(p).stem.rsplit("_", 1)[1]),
     )
 

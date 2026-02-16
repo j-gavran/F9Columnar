@@ -590,6 +590,7 @@ class GroupArrays:
         branch: str,
         variation: str | None = None,
         variation_map: VariationMap | None = None,
+        group: str | None = None,
     ) -> GroupArrays:
         if branch.endswith("_NOSYS"):
             postfix = ""
@@ -600,7 +601,8 @@ class GroupArrays:
         else:
             postfix = ""
 
-        group = branch.split("_")[0]
+        if group is None:
+            group = branch.split("_")[0]
 
         if variation_map is not None and variation is not None and postfix != "_NOSYS":
             if variation.split("__")[0] not in variation_map.variation_groups[group]:

@@ -10,43 +10,13 @@ import numpy as np
 from matplotlib.backends.backend_pdf import PdfPages
 from plothist import plot_data_model_comparison, plot_hist, plot_model
 
+from f9columnar.analysis.config.analysis_config import PlotConfig, PlottingConfig
 from f9columnar.analysis.config.samples import DatasetHandler
 from f9columnar.analysis.plotting.labels import switch_on_label
 from f9columnar.analysis.plotting.variables import switch_on_variable
 from f9columnar.analysis.utils import get_luminosity
 from f9columnar.utils.helpers import load_pickle
 from f9columnar.utils.loggers import get_progress
-
-
-@dataclass
-class PlotConfig:
-    yscale: str = "log"
-    xscale: str = "lin"
-    use_atlas_style: bool = True
-    atlas_label: str | None = "Internal"
-    figsize_inch: tuple[float, float] = (7, 7)
-    auto_ylim: bool = True
-    ylim: tuple[float | None, float | None] | None = None
-    xlim: tuple[float | None, float | None] | None = None
-    comparison_ylim: tuple[float, float] = (0.5, 1.5)
-    comparison_hline_space: float | None = 0.2
-    com: float | None = 13.0
-    hist_bins: int | None = None
-    hist_range: tuple[float, float] | None = None
-    hist_edges: list[float] | np.ndarray | None = None
-    xlabel: str | None = None
-    mc_only: bool = False
-    data_only: bool = False
-
-    def __post_init__(self):
-        if self.hist_bins is not None and self.hist_edges is not None:
-            raise ValueError("Cannot specify both hist_bins and hist_edges in PlotConfig!")
-
-        if self.mc_only and self.data_only:
-            raise ValueError("Cannot set both mc_only and data_only in PlotConfig!")
-
-        env_atlas_label = os.environ.get("COLUMNAR_ATLAS_LABEL", None)
-        self.atlas_label = self.atlas_label if self.atlas_label is not None else env_atlas_label
 
 
 class MergedHistsPlotter:
@@ -59,8 +29,6 @@ class MergedHistsPlotter:
             raise ValueError("The saved_hists_path must point to a .p file.")
 
         self.merged_hists = load_pickle(saved_hists_path)
-        self.datasets = list(self.merged_hists.keys())
-
         self.ds_handler = DatasetHandler(sample_datasets=sample_datasets)
 
     @staticmethod
@@ -135,14 +103,19 @@ class MergedHistsPlotter:
         years: list[int] | None,
         campaigns: list[str] | None,
         variation: str,
+        group_key: str | None = None,
     ) -> dict[str, hist.Hist]:
+        available_datasets = list(self.merged_hists.keys())
+        if group_key is not None:
+            available_datasets = [ds for ds in available_datasets if group_key in self.merged_hists[ds]]
+
         if datasets is None:
-            plot_datasets = self.datasets
+            plot_datasets = available_datasets
         else:
             plot_datasets = []
             for pattern in datasets:
                 regex = re.compile(pattern)
-                plot_datasets.extend([ds for ds in self.datasets if regex.search(ds)])
+                plot_datasets.extend([ds for ds in available_datasets if regex.search(ds)])
 
             plot_datasets = list(set(plot_datasets))
 
@@ -175,13 +148,15 @@ class MergedHistsPlotter:
 
         dataset_hists: dict[str, hist.Hist] = {}
         for dataset in plot_datasets:
-            if variation not in self.merged_hists[dataset]:
+            ds_hists = self.merged_hists[dataset][group_key] if group_key is not None else self.merged_hists[dataset]
+
+            if variation not in ds_hists:
                 raise ValueError(f"Variation '{variation}' not found for variable '{variable}' in dataset '{dataset}'.")
 
-            if variable not in self.merged_hists[dataset][variation]:
+            if variable not in ds_hists[variation]:
                 raise ValueError(f"Variable '{variable}' not found in dataset '{dataset}'.")
 
-            dataset_hists[dataset] = self.merged_hists[dataset][variation][variable]
+            dataset_hists[dataset] = ds_hists[variation][variable]
 
         return dataset_hists
 
@@ -296,7 +271,9 @@ class MergedHistsPlotter:
         if plot_config is None:
             plot_config = PlotConfig()
 
-        dataset_hists = self._get_dataset_hists(variable, datasets, years, campaigns, variation)
+        dataset_hists = self._get_dataset_hists(
+            variable, datasets, years, campaigns, variation, group_key=plot_config.group_key
+        )
 
         data_hists, samples_hists, signals_hists = self._merge_requested_hists(dataset_hists, plot_signals=plot_signals)
         grouped_samples_hists = self._group_hists_by_dataset(samples_hists)
@@ -338,6 +315,7 @@ class MergedHistsPlotter:
             plt.style.use(hep.style.ATLAS)
 
         xlabel = plot_config.xlabel if plot_config.xlabel is not None else switch_on_variable(variable).latex_name
+        ylabel = plot_config.ylabel if plot_config.ylabel is not None else "Events"
 
         if has_mc:
             mc_labels, mc_colors = [], []
@@ -353,7 +331,7 @@ class MergedHistsPlotter:
                 stacked_labels=mc_labels,
                 stacked_colors=mc_colors,
                 xlabel=xlabel,
-                ylabel="Events",
+                ylabel=ylabel,
                 data_uncertainty_type="symmetrical",
             )
 
@@ -384,7 +362,7 @@ class MergedHistsPlotter:
                 stacked_labels=mc_labels,
                 stacked_colors=mc_colors,
                 xlabel=xlabel,
-                ylabel="Events",
+                ylabel=ylabel,
                 model_sum_kwargs={"show": False},
             )
 
@@ -398,7 +376,7 @@ class MergedHistsPlotter:
                 histtype="errorbar",
             )
             ax.set_xlabel(plot_config.xlabel if plot_config.xlabel is not None else "Data")
-            ax.set_ylabel("Events")
+            ax.set_ylabel(ylabel)
 
         if has_signal:
             if not has_mc:
@@ -417,7 +395,7 @@ class MergedHistsPlotter:
                     label=signal_name,
                     histtype="step",
                     xlabel=xlabel,
-                    ylabel="Events",
+                    ylabel=ylabel,
                 )
 
         ax.legend(loc="upper right", fontsize=8, ncol=2)
@@ -477,7 +455,7 @@ class MergedHistsPlotter:
 
     def multi_plot(
         self,
-        plot_configs: dict[str, PlotConfig] | None = None,
+        plot_configs: dict[str, list[PlotConfig]] | PlottingConfig | None = None,
         datasets: list[str] | None = None,
         years: list[int] | None = None,
         campaigns: list[str] | None = None,
@@ -489,8 +467,9 @@ class MergedHistsPlotter:
 
         Parameters
         ----------
-        plot_configs : dict[str, PlotConfig] | None, optional
-            Dictionary mapping variable names to their PlotConfig.
+        plot_configs : dict[str, list[PlotConfig]] | None, optional
+            Dictionary mapping variable names to a list of PlotConfigs.
+            Each PlotConfig produces one page in the PDF.
         datasets : list[str] | None, optional
             List of dataset patterns to include.
         years : list[int] | None, optional
@@ -513,6 +492,9 @@ class MergedHistsPlotter:
         if plot_configs is None:
             plot_configs = {}
 
+        if isinstance(plot_configs, PlottingConfig):
+            plot_configs = plot_configs.plotting_config
+
         default_plot_config = PlotConfig()
 
         variables = list(plot_configs.keys())
@@ -523,20 +505,22 @@ class MergedHistsPlotter:
 
         with PdfPages(save_path) as pdf:
             for variable in variables:
-                config = plot_configs.get(variable, default_plot_config)
+                configs = plot_configs.get(variable, [default_plot_config])
 
-                fig, _, _ = self.plot(
-                    variable=variable,
-                    datasets=datasets,
-                    years=years,
-                    campaigns=campaigns,
-                    plot_signals=plot_signals,
-                    plot_config=config,
-                    variation=variation,
-                )
+                for config in configs:
+                    fig, _, _ = self.plot(
+                        variable=variable,
+                        datasets=datasets,
+                        years=years,
+                        campaigns=campaigns,
+                        plot_signals=plot_signals,
+                        plot_config=config,
+                        variation=variation,
+                    )
 
-                pdf.savefig(fig)
-                plt.close(fig)
+                    pdf.savefig(fig)
+                    plt.close(fig)
+
                 progress.advance(task)
 
         progress.stop()
