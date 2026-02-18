@@ -149,24 +149,30 @@ class TriggerLookup:
         ]
 
         tau_triggers = [
-            "tau35_medium1_tracktwo",
-            "tau25_medium1_tracktwo_L1TAU20IM_2TAU12IM",
+            "tau20_mediumRNN_tracktwoMVA",
             "tau25_medium1_tracktwo",
-            "tau80_medium1_tracktwo_L1TAU60",
+            "tau25_medium1_tracktwoEF",
+            "tau25_medium1_tracktwo_L1TAU20IM_2TAU12IM",
+            "tau25_medium1_tracktwo_L1DR_TAU20ITAU12I_J25",
+            "tau25_medium1_tracktwoEF_L1DR_TAU20ITAU12I_J25",
+            "tau25_mediumRNN_tracktwoMVA",
+            "tau25_mediumRNN_tracktwoMVA_L1DR_TAU20ITAU12I_J25",
+            "tau35_medium1_tracktwo",
+            "tau35_medium1_tracktwoEF",
+            "tau35_medium1_tracktwoEF_L1TAU12IM_L1TAU60_DR_TAU20ITAU12I",
+            "tau35_medium1_tracktwo_L1TAU12IM_L1TAU60_DR_TAU20ITAU12I",
+            "tau35_mediumRNN_tracktwoMVA",
+            "tau35_mediumRNN_tracktwoMVA_L1TAU12IM_L1TAU60_DR_TAU20ITAU12I",
+            "tau40_mediumRNN_tracktwoMVA",
             "tau50_medium1_tracktwo_L1TAU12",
             "tau60_medium1_tracktwo_L1TAU40",
-            "tau35_medium1_tracktwo_L1TAU12IM_L1TAU60_DR_TAU20ITAU12I",
-            "tau25_medium1_tracktwo_L1DR_TAU20ITAU12I_J25",
-            "tau35_medium1_tracktwoEF",
-            "tau25_medium1_tracktwoEF_L1DR_TAU20ITAU12I_J25",
-            "tau35_mediumRNN_tracktwoMVA",
-            "tau25_mediumRNN_tracktwoMVA_L1DR_TAU20ITAU12I_J25",
-            "tau80_medium1_tracktwoEF_L1TAU60",
             "tau60_medium1_tracktwoEF_L1TAU40",
-            "tau80_mediumRNN_tracktwoMVA_L1TAU60",
+            "tau60_mediumRNN_tracktwoMVA",
             "tau60_mediumRNN_tracktwoMVA_L1TAU40",
-            "tau35_medium1_tracktwoEF_L1TAU12IM_L1TAU60_DR_TAU20ITAU12I",
-            "tau35_mediumRNN_tracktwoMVA_L1TAU12IM_L1TAU60_DR_TAU20ITAU12I",
+            "tau80_medium1_tracktwo_L1TAU60",
+            "tau80_medium1_tracktwoEF_L1TAU60",
+            "tau80_mediumRNN_tracktwoMVA",
+            "tau80_mediumRNN_tracktwoMVA_L1TAU60",
         ]
 
         photon_triggers = [
@@ -258,6 +264,9 @@ class TriggerLookup:
             "e24_lhvloose_L12eEM24L": "e24_lhvloose_L1eEM24L",
             "e17_lhvloose_L12eEM18M": "e17_lhvloose_L1eEM18M",
             "mu14_L1eEM18L_MU8F": "mu14_L1MU8F",
+            "tau50L1TAU12_medium1_tracktwo": "tau50_medium1_tracktwo_L1TAU12",
+            "tau80L1TAU60_medium1_tracktwo": "tau80_medium1_tracktwo_L1TAU60",
+            "tau80L1TAU60_medium1_tracktwoEF": "tau80_medium1_tracktwoEF_L1TAU60",
         }
 
     @property

@@ -791,6 +791,65 @@ class SingleMuonFakesTrigger(TriggerProcessor):
         return {"arrays": arrays}
 
 
+class SingleTauTrigger(TriggerProcessor):
+    triggers: list[Trigger] = [
+        # 2015
+        Trigger("HLT_tau25_medium1_tracktwo", year=15),
+        Trigger("HLT_tau35_medium1_tracktwo", year=15),
+        # 2016
+        Trigger("HLT_tau25_medium1_tracktwo", year=16),
+        Trigger("HLT_tau35_medium1_tracktwo", year=16),
+        Trigger("HLT_tau50_medium1_tracktwo_L1TAU12", year=16),
+        Trigger("HLT_tau80_medium1_tracktwo_L1TAU60", year=16),
+        # 2017
+        Trigger("HLT_tau25_medium1_tracktwo", year=17),
+        Trigger("HLT_tau35_medium1_tracktwo", year=17),
+        Trigger("HLT_tau50_medium1_tracktwo_L1TAU12", year=17),
+        Trigger("HLT_tau80_medium1_tracktwo_L1TAU60", year=17),
+        # 2018
+        Trigger("HLT_tau25_medium1_tracktwoEF", year=18),
+        Trigger("HLT_tau35_medium1_tracktwoEF", year=18),
+        Trigger("HLT_tau80_medium1_tracktwoEF_L1TAU60", year=18),
+        # 2022
+        Trigger("HLT_tau20_mediumRNN_tracktwoMVA", year=22),
+        Trigger("HLT_tau25_mediumRNN_tracktwoMVA", year=22),
+        Trigger("HLT_tau35_mediumRNN_tracktwoMVA", year=22),
+        Trigger("HLT_tau40_mediumRNN_tracktwoMVA", year=22),
+        Trigger("HLT_tau60_mediumRNN_tracktwoMVA", year=22),
+        Trigger("HLT_tau80_mediumRNN_tracktwoMVA", year=22),
+        # 2023
+        Trigger("HLT_tau20_mediumRNN_tracktwoMVA", year=23),
+        Trigger("HLT_tau25_mediumRNN_tracktwoMVA", year=23),
+        Trigger("HLT_tau35_mediumRNN_tracktwoMVA", year=23),
+        Trigger("HLT_tau40_mediumRNN_tracktwoMVA", year=23),
+        Trigger("HLT_tau60_mediumRNN_tracktwoMVA", year=23),
+        Trigger("HLT_tau80_mediumRNN_tracktwoMVA", year=23),
+        # 2024
+        Trigger("HLT_tau20_mediumRNN_tracktwoMVA", year=24),
+        Trigger("HLT_tau25_mediumRNN_tracktwoMVA", year=24),
+        Trigger("HLT_tau35_mediumRNN_tracktwoMVA", year=24),
+        Trigger("HLT_tau40_mediumRNN_tracktwoMVA", year=24),
+        Trigger("HLT_tau60_mediumRNN_tracktwoMVA", year=24),
+        Trigger("HLT_tau80_mediumRNN_tracktwoMVA", year=24),
+    ]
+
+    def __init__(
+        self,
+        name: str = "singleTauTrigger",
+        use_sf: bool = False,
+        trigger_match: bool = True,
+        prescale: bool = False,
+        disable_variations: bool = False,
+    ) -> None:
+        super().__init__(name, use_sf, trigger_match, prescale, disable_variations)
+        self.set_trigger_branches()
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        arrays = self.run_triggers(arrays)
+        return {"arrays": arrays}
+
+
 class DiTauTrigger(TriggerProcessor):
     triggers: list[Trigger] = [
         # 2015
