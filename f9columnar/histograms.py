@@ -9,7 +9,7 @@ from typing import Any
 
 import awkward as ak
 import numpy as np
-from hist import Hist
+from hist import Hist, loc, rebin
 from hist.axis import Regular, Variable
 from hist.storage import Double, Weight
 
@@ -327,6 +327,57 @@ class HistogramProcessor(Processor):
 
         self._attached_hist_branches = True
 
+    @staticmethod
+    def el_abs_eta_crack_edges(n_bins: int = 235) -> np.ndarray:
+        """Equidistant bin edges for electron |eta| in [0, 2.5] excluding crack [1.37, 1.52]."""
+
+        crack_low = 1.37
+        crack_high = 1.52
+        outer_max = 2.5
+
+        barrel_width = crack_low
+        outer_width = outer_max - crack_high
+        total_width = barrel_width + outer_width
+
+        n_barrel = int(n_bins * barrel_width / total_width)
+        n_outer = n_bins - n_barrel
+
+        barrel_edges = np.linspace(0.0, crack_low, n_barrel + 1, dtype=np.float64)
+
+        outer_edges = np.linspace(crack_high, outer_max, n_outer + 1, dtype=np.float64)
+
+        return np.concatenate([barrel_edges, outer_edges])
+
+    @staticmethod
+    def el_eta_crack_edges(n_bins: int = 470) -> np.ndarray:
+        """Equidistant bin edges for electron eta in [-2.5, 2.5] excluding cracks [-1.52, -1.37] and [1.37, 1.52]."""
+
+        if n_bins % 2 != 0:
+            raise ValueError("n_bins must be even for exact symmetry!")
+
+        crack_low = 1.37
+        crack_high = 1.52
+        outer_max = 2.5
+
+        n_pos = n_bins // 2
+
+        barrel_width = crack_low
+        outer_width = outer_max - crack_high
+        total_width = barrel_width + outer_width
+
+        n_barrel = int(n_pos * barrel_width / total_width)
+        n_outer = n_pos - n_barrel  # exact remainder
+
+        barrel_edges = np.linspace(0.0, crack_low, n_barrel + 1, dtype=np.float64)
+        outer_edges = np.linspace(crack_high, outer_max, n_outer + 1, dtype=np.float64)
+
+        pos_edges = np.concatenate([barrel_edges, outer_edges])
+        neg_edges = -pos_edges[::-1]
+
+        full_edges = np.concatenate([neg_edges[:-1], pos_edges])
+
+        return full_edges
+
     def make_hist1d(
         self,
         quantity: str,
@@ -470,6 +521,158 @@ class HistogramProcessor(Processor):
 
     def finalize(self) -> None:
         self.hists_collection.reset()
+
+
+def _match_edge(e: float, edges: np.ndarray) -> int:
+    if np.isinf(e):
+        idx = np.flatnonzero(np.isinf(edges) & (np.sign(edges) == np.sign(e)))
+        return int(idx[0])
+    return int(np.argmin(np.abs(edges - e)))
+
+
+def rebin_axis(h: Hist, axis_name: str, new_edges: np.ndarray | list[float]) -> Hist:
+    """Rebin an N-dimensional hist.Hist along a single axis to new bin edges.
+
+    If new edges are a subset of the existing edges, bins are merged exactly.
+    Otherwise, bin contents are redistributed using fractional overlap, assuming
+    a uniform distribution within each original bin.
+
+    Parameters
+    ----------
+    h : hist.Hist
+        Input histogram (any number of dimensions).
+    axis_name : str
+        Name of the axis to rebin.
+    new_edges : array-like
+        New bin edges.
+
+    Returns
+    -------
+    hist.Hist
+        Rebinned histogram.
+
+    """
+    if isinstance(new_edges, list):
+        new_edges = [np.inf if str(e).lower() == "inf" else e for e in new_edges]
+
+    new_edges = np.asarray(new_edges, dtype=np.float64)
+    old_edges = h.axes[axis_name].edges
+    n_old = len(old_edges) - 1
+    n_new = len(new_edges) - 1
+
+    # check if new edges are a subset of old edges (fast path)
+    edges_aligned = all(np.any(np.isclose(old_edges, e)) for e in new_edges)
+
+    rebin_ax_idx = list(h.axes).index(h.axes[axis_name])
+
+    new_axes = []
+    for ax in h.axes:
+        if ax.name == axis_name:
+            new_axes.append(
+                Variable(new_edges, name=ax.name, underflow=ax.traits.underflow, overflow=ax.traits.overflow)
+            )
+        else:
+            new_axes.append(ax)
+
+    new_h = Hist(*new_axes, storage=h.storage_type())
+
+    old_view = h.view(flow=False)
+    new_view = new_h.view(flow=False)
+
+    # check if the view is a structured array (e.g. Weight storage has "value" and "variance" fields)
+    is_structured = old_view.dtype.names is not None
+
+    if edges_aligned:
+        new_indices = np.array([_match_edge(e, old_edges) for e in new_edges])
+
+        for i in range(n_new):
+            lo, hi = new_indices[i], new_indices[i + 1]
+            src = [slice(None)] * len(h.axes)
+            src[rebin_ax_idx] = slice(lo, hi)
+
+            dst = [slice(None)] * len(h.axes)
+            dst[rebin_ax_idx] = i  # type: ignore[call-overload]
+
+            new_view[tuple(dst)] = old_view[tuple(src)].sum(axis=rebin_ax_idx)
+    else:
+        # general case: fractional overlap redistribution
+        old_widths = np.diff(old_edges)
+
+        for i in range(n_new):
+            new_lo, new_hi = new_edges[i], new_edges[i + 1]
+
+            dst = [slice(None)] * len(h.axes)
+            dst[rebin_ax_idx] = i  # type: ignore[call-overload]
+
+            for j in range(n_old):
+                old_lo, old_hi = old_edges[j], old_edges[j + 1]
+                overlap = max(0.0, min(old_hi, new_hi) - max(old_lo, new_lo))
+
+                if overlap == 0.0:
+                    continue
+
+                frac = 1.0 if np.isinf(old_widths[j]) else overlap / old_widths[j]
+
+                src = [slice(None)] * len(h.axes)
+                src[rebin_ax_idx] = j  # type: ignore[call-overload]
+
+                src_val = old_view[tuple(src)]
+
+                if is_structured:
+                    for field in old_view.dtype.names:  # type: ignore[union-attr]
+                        new_view[field][tuple(dst)] += src_val[field] * frac  # type: ignore[index]
+                else:
+                    new_view[tuple(dst)] += src_val * frac
+
+    return new_h
+
+
+def rebin_axis_by_n(h: Hist, axis_name: str, n_bins: int) -> Hist:
+    """Rebin an N-dimensional hist.Hist along a single axis by merging bins to reach approximately n_bins.
+
+    Parameters
+    ----------
+    h : Hist
+        Input histogram (any number of dimensions).
+    axis_name : str
+        Name of the axis to rebin.
+    n_bins : int
+        Target number of bins. The actual number may differ slightly
+        since only integer rebin factors are supported.
+
+    Returns
+    -------
+    Hist
+        Rebinned histogram.
+
+    """
+    current_n_bins = len(h.axes[axis_name].edges) - 1
+    factor = max(1, current_n_bins // n_bins)
+
+    return Hist(h[{axis_name: slice(None, None, rebin(factor))}])  # type: ignore[arg-type]
+
+
+def slice_axis(h: Hist, axis_name: str, low: float, high: float) -> Hist:
+    """Slice an N-dimensional hist.Hist along a single axis to a new range.
+
+    Parameters
+    ----------
+    h : Hist
+        Input histogram (any number of dimensions).
+    axis_name : str
+        Name of the axis to slice.
+    low : float
+        New lower edge (must coincide with an existing bin edge).
+    high : float
+        New upper edge (must coincide with an existing bin edge).
+
+    Returns
+    -------
+    Hist
+        Sliced histogram.
+
+    """
+    return Hist(h[{axis_name: slice(loc(low), loc(high))}])  # type: ignore[arg-type]
 
 
 def combine_saved_hists(

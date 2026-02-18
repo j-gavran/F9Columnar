@@ -21,6 +21,9 @@ TRIGGER_PT: dict[str, float] = {
     "pt24": 25.0,
     "pt26": 27.0,
     "pt28": 29.0,
+    "pt30": 31.0,
+    "pt40": 42.0,
+    "pt50": 53.0,
     "pt60": 65.0,
     "pt70": 75.0,
     "pt80": 85.0,
@@ -113,12 +116,6 @@ def get_luminosity(campaign: str | None = None, year: int | None = None) -> floa
 
 def get_year_from_campaign(campaign: str) -> int:
     match campaign:
-        case "MC16a":
-            year = 1516
-        case "MC16d":
-            year = 17
-        case "MC16e":
-            year = 18
         case "MC20a":
             year = 1516
         case "MC20d":
@@ -135,3 +132,27 @@ def get_year_from_campaign(campaign: str) -> int:
             raise RuntimeError(f"Unknown campaign: {campaign}!")
 
     return year
+
+
+def get_campaign_from_year(year: int) -> str:
+    match year:
+        case 15:
+            campaign = "MC20a"
+        case 16:
+            campaign = "MC20a"
+        case 1516:
+            campaign = "MC20a"
+        case 17:
+            campaign = "MC20d"
+        case 18:
+            campaign = "MC20e"
+        case 22:
+            campaign = "MC23a"
+        case 23:
+            campaign = "MC23d"
+        case 24:
+            campaign = "MC23e"
+        case _:
+            raise RuntimeError(f"Unknown year: {year}!")
+
+    return campaign

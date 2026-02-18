@@ -44,7 +44,7 @@ class ActInterface:
         return glob.glob(f"{self.jobs_dir}/*.xrsl")
 
     def get_out_jobs(self) -> list[str]:
-        return glob.glob(f"{self.output_dir}/*")
+        return glob.glob(f"{self.output_dir}/f9col_*")
 
     def get_downloaded(self, basename: bool = False) -> list[str]:
         downloaded_dirs = glob.glob(f"{self.output_dir}/*")
@@ -255,6 +255,9 @@ class ActDriver(ActInterface):
             if os.path.isfile(dir_name):
                 continue
 
+            if os.path.basename(dir_name) not in self.all_jobs_dct:
+                continue
+
             if not os.path.isfile(f"{dir_name}/arc/output"):
                 missing.append(os.path.basename(dir_name))
                 if remove:
@@ -389,14 +392,20 @@ class ActDriver(ActInterface):
         logging.info(f"Starting act driver for {self.job_name}!")
         start_time = time.perf_counter()
 
-        n_all_jobs, n_out_jobs, n_steps = len(self.all_jobs), len(self.get_out_jobs()), 0
+        all_jobs = [os.path.basename(j).split(".")[0] for j in self.get_jobs()]
+        out_jobs = [os.path.basename(j) for j in self.get_out_jobs()]
+
+        n_all_jobs, n_out_jobs, n_steps = len(all_jobs), len(out_jobs), 0
 
         if n_all_jobs == n_out_jobs:
             logging.info("[green][bold]All jobs already downloaded![/bold][/green]")
             return self
 
         if n_out_jobs > n_all_jobs:
-            raise RuntimeError("More output jobs than submitted jobs found! Are there any duplicate job names?")
+            raise RuntimeError(
+                f"More output jobs {n_out_jobs} than submitted jobs {n_all_jobs} found! "
+                f"Are there any duplicate job names: {list(set(out_jobs) - set(all_jobs))}?"
+            )
 
         logging.info(f"Total jobs to process: {n_all_jobs}.")
 

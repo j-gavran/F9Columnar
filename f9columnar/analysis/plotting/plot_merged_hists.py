@@ -1,9 +1,5 @@
-import copy
-import os
-import re
-from dataclasses import dataclass
+import logging
 
-import hist
 import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
@@ -11,251 +7,15 @@ from matplotlib.backends.backend_pdf import PdfPages
 from plothist import plot_data_model_comparison, plot_hist, plot_model
 
 from f9columnar.analysis.config.analysis_config import PlotConfig, PlottingConfig
-from f9columnar.analysis.config.samples import DatasetHandler
+from f9columnar.analysis.merge_hists import MergedHistsBuilder
 from f9columnar.analysis.plotting.labels import switch_on_label
 from f9columnar.analysis.plotting.variables import switch_on_variable
-from f9columnar.analysis.utils import get_luminosity
-from f9columnar.utils.helpers import load_pickle
 from f9columnar.utils.loggers import get_progress
 
 
 class MergedHistsPlotter:
-    def __init__(
-        self,
-        saved_hists_path: str,
-        sample_datasets: dict[str, list[str]] | None = None,
-    ) -> None:
-        if not saved_hists_path.endswith(".p"):
-            raise ValueError("The saved_hists_path must point to a .p file.")
-
-        self.merged_hists = load_pickle(saved_hists_path)
-        self.ds_handler = DatasetHandler(sample_datasets=sample_datasets)
-
-    @staticmethod
-    def _transform_hist(
-        h: hist.Hist,
-        hist_range: tuple[float, float] | None = None,
-        hist_bins: int | None = None,
-        hist_edges: list[float] | np.ndarray | None = None,
-    ) -> hist.Hist:
-        # adjust plotting range
-        if hist_range is not None:
-            h = h[hist.loc(hist_range[0]) : hist.loc(hist_range[1])]
-
-        # rebin to N bins (uniform)
-        if hist_bins is not None:
-            axis_edges = h.axes[0].edges
-            hist_range_width = axis_edges[-1] - axis_edges[0]
-            new_bin_width = hist_range_width / hist_bins
-            rebin = int(new_bin_width / h.axes[0].widths[0])
-            h = h[hist.rebin(rebin)]
-
-        # rebin to custom edges
-        if hist_edges is not None:
-            edges = np.asarray(hist_edges)
-            old_edges = h.axes[0].edges
-            old_values = h.values()
-            old_variances = h.variances()
-
-            # create new histogram with custom edges and appropriate storage
-            if old_variances is not None:
-                new_hist = hist.Hist(hist.axis.Variable(edges), storage=hist.storage.Weight())
-            else:
-                new_hist = hist.Hist(hist.axis.Variable(edges))
-
-            # rebin by finding which old bins correspond to which new bins
-            for i in range(len(edges) - 1):
-                new_low, new_high = edges[i], edges[i + 1]
-                # find old bins that overlap with this new bin
-                mask = (old_edges[:-1] >= new_low) & (old_edges[1:] <= new_high)
-
-                if old_variances is not None:
-                    new_hist.view().value[i] = np.sum(old_values[mask])
-                    new_hist.view().variance[i] = np.sum(old_variances[mask])
-                else:
-                    new_hist.view()[i] = np.sum(old_values[mask])
-
-            h = new_hist
-
-        return h
-
-    @staticmethod
-    def _apply_hist_transformations(
-        data_hists: dict[str, hist.Hist],
-        mc_hists: list[hist.Hist],
-        signals_hists: dict[str, hist.Hist],
-        hist_range: tuple[float, float] | None = None,
-        hist_bins: int | None = None,
-        hist_edges: list[float] | np.ndarray | None = None,
-    ) -> None:
-        # apply transformations to all histogram collections
-        for hists_dict in [data_hists, signals_hists]:
-            for key in hists_dict:
-                hists_dict[key] = MergedHistsPlotter._transform_hist(hists_dict[key], hist_range, hist_bins, hist_edges)
-
-        for i in range(len(mc_hists)):
-            mc_hists[i] = MergedHistsPlotter._transform_hist(mc_hists[i], hist_range, hist_bins, hist_edges)
-
-    def _get_dataset_hists(
-        self,
-        variable: str,
-        datasets: list[str] | None,
-        years: list[int] | None,
-        campaigns: list[str] | None,
-        variation: str,
-        group_key: str | None = None,
-    ) -> dict[str, hist.Hist]:
-        available_datasets = list(self.merged_hists.keys())
-        if group_key is not None:
-            available_datasets = [ds for ds in available_datasets if group_key in self.merged_hists[ds]]
-
-        if datasets is None:
-            plot_datasets = available_datasets
-        else:
-            plot_datasets = []
-            for pattern in datasets:
-                regex = re.compile(pattern)
-                plot_datasets.extend([ds for ds in available_datasets if regex.search(ds)])
-
-            plot_datasets = list(set(plot_datasets))
-
-        filtered_datasets = []
-        for ds in plot_datasets:
-            if ds.lower().startswith("data"):
-                if years is not None:
-                    ds_year = int(ds.split("_")[1])
-                    if ds_year in years:
-                        filtered_datasets.append(ds)
-            else:
-                filtered_datasets.append(ds)
-
-        plot_datasets = filtered_datasets
-
-        filtered_datasets = []
-        for ds in plot_datasets:
-            if ds.lower().startswith("data") or ds.lower().startswith("signal_"):
-                filtered_datasets.append(ds)
-            else:
-                if campaigns is not None:
-                    ds_campaign = ds.split("_")[-1]
-                    if ds_campaign in campaigns:
-                        filtered_datasets.append(ds)
-
-        plot_datasets = filtered_datasets
-
-        if len(plot_datasets) == 0:
-            raise ValueError("No valid datasets found to plot.")
-
-        dataset_hists: dict[str, hist.Hist] = {}
-        for dataset in plot_datasets:
-            ds_hists = self.merged_hists[dataset][group_key] if group_key is not None else self.merged_hists[dataset]
-
-            if variation not in ds_hists:
-                raise ValueError(f"Variation '{variation}' not found for variable '{variable}' in dataset '{dataset}'.")
-
-            if variable not in ds_hists[variation]:
-                raise ValueError(f"Variable '{variable}' not found in dataset '{dataset}'.")
-
-            dataset_hists[dataset] = ds_hists[variation][variable]
-
-        return dataset_hists
-
-    @staticmethod
-    def _merge_requested_hists(
-        dataset_hists: dict[str, hist.Hist],
-        plot_signals: list[str] | None = None,
-    ) -> tuple[dict[str, hist.Hist], dict[str, hist.Hist], dict[str, hist.Hist]]:
-        grouped_data_hists: dict[str, hist.Hist] = {}
-        grouped_samples_hists: dict[str, hist.Hist] = {}
-        grouped_signals_hists: dict[str, hist.Hist] = {}
-
-        for ds_name, ds_hist in dataset_hists.items():
-            if ds_name.lower().startswith("signal_"):
-                is_signal = True
-            else:
-                is_signal = False
-
-            if plot_signals is None and is_signal:
-                continue
-
-            if ds_name.lower().startswith("data"):
-                is_data = True
-            else:
-                is_data = False
-
-            if plot_signals is not None and is_signal:
-                signal_name = ds_name.split("_MC")[0]
-
-                if signal_name not in plot_signals:
-                    continue
-
-                if signal_name not in grouped_signals_hists:
-                    grouped_signals_hists[signal_name] = copy.deepcopy(ds_hist)
-                else:
-                    grouped_signals_hists[signal_name] += ds_hist
-
-            elif is_data:
-                if "data" not in grouped_data_hists:
-                    grouped_data_hists["data"] = copy.deepcopy(ds_hist)
-                else:
-                    grouped_data_hists["data"] += ds_hist
-
-            else:
-                ds_mc_name = ds_name.split("_MC")[0]
-
-                if ds_mc_name not in grouped_samples_hists:
-                    grouped_samples_hists[ds_mc_name] = copy.deepcopy(ds_hist)
-                else:
-                    grouped_samples_hists[ds_mc_name] += ds_hist
-
-        return grouped_data_hists, grouped_samples_hists, grouped_signals_hists
-
-    def _group_hists_by_dataset(self, samples_hists: dict[str, hist.Hist]) -> dict[str, hist.Hist]:
-        # first, build a mapping of dataset -> required samples
-        dataset_to_samples: dict[str, set[str]] = {}
-        for sample_name in samples_hists.keys():
-            datasets = self.ds_handler.dataset_from_sample(sample_name)
-            for dataset in datasets:
-                if dataset.dataset_name not in dataset_to_samples:
-                    dataset_to_samples[dataset.dataset_name] = set(dataset.samples)
-
-        # check which datasets have all their required samples present
-        valid_datasets: set[str] = set()
-        for dataset_name, required_samples in dataset_to_samples.items():
-            if required_samples.issubset(samples_hists.keys()):
-                valid_datasets.add(dataset_name)
-
-        # now group only the valid datasets
-        grouped_hists: dict[str, hist.Hist] = {}
-        for sample_name, sample_hist in samples_hists.items():
-            datasets = self.ds_handler.dataset_from_sample(sample_name)
-
-            for dataset in datasets:
-                if dataset.dataset_name in valid_datasets:
-                    if dataset.dataset_name not in grouped_hists:
-                        grouped_hists[dataset.dataset_name] = copy.deepcopy(sample_hist)
-                    else:
-                        grouped_hists[dataset.dataset_name] += sample_hist
-
-        return grouped_hists
-
-    @staticmethod
-    def _get_total_luminosity_from_mc(campaigns: list[str]) -> float:
-        total_luminosity = 0.0
-
-        for campaign in campaigns:
-            total_luminosity += get_luminosity(campaign=campaign)
-
-        return total_luminosity / 1000.0  # convert from pb^-1 to fb^-1
-
-    @staticmethod
-    def _get_total_luminosity_from_data(years: list[int]) -> float:
-        total_luminosity = 0.0
-
-        for year in years:
-            total_luminosity += get_luminosity(year=year)
-
-        return total_luminosity / 1000.0  # convert from pb^-1 to fb^-1
+    def __init__(self, builder: MergedHistsBuilder) -> None:
+        self.builder = builder
 
     def plot(
         self,
@@ -271,12 +31,14 @@ class MergedHistsPlotter:
         if plot_config is None:
             plot_config = PlotConfig()
 
-        dataset_hists = self._get_dataset_hists(
+        dataset_hists = self.builder.get_dataset_hists(
             variable, datasets, years, campaigns, variation, group_key=plot_config.group_key
         )
 
-        data_hists, samples_hists, signals_hists = self._merge_requested_hists(dataset_hists, plot_signals=plot_signals)
-        grouped_samples_hists = self._group_hists_by_dataset(samples_hists)
+        data_hists, samples_hists, signals_hists = self.builder.merge_requested_hists(
+            dataset_hists, plot_signals=plot_signals
+        )
+        grouped_samples_hists = self.builder.group_hists_by_dataset(samples_hists)
 
         mc_names, mc_hists = list(grouped_samples_hists.keys()), list(grouped_samples_hists.values())
 
@@ -285,7 +47,7 @@ class MergedHistsPlotter:
 
         mc_names, mc_hists = [mc_names[i] for i in sorted_idx], [mc_hists[i] for i in sorted_idx]
 
-        self._apply_hist_transformations(
+        self.builder.apply_hist_transformations(
             data_hists,
             mc_hists,
             signals_hists,
@@ -318,11 +80,16 @@ class MergedHistsPlotter:
         ylabel = plot_config.ylabel if plot_config.ylabel is not None else "Events"
 
         if has_mc:
-            mc_labels, mc_colors = [], []
+            mc_labels: list[str] = []
+            mc_colors: list[str] = []
             for name in mc_names:
                 label = switch_on_label(name)
                 mc_labels.append(label.latex_name)
-                mc_colors.append(label.color)
+
+                color = label.color
+                if color is None:
+                    color = "C" + str(len(mc_colors))
+                mc_colors.append(color)
 
         if has_data and has_mc:
             fig, ax, ax_comparison = plot_data_model_comparison(
@@ -431,9 +198,9 @@ class MergedHistsPlotter:
             ax.set_ylim(*plot_config.ylim)
 
         if campaigns is not None:
-            total_luminosity = self._get_total_luminosity_from_mc(campaigns)
+            total_luminosity = self.builder.get_total_luminosity_from_mc(campaigns)
         elif years is not None:
-            total_luminosity = self._get_total_luminosity_from_data(years)
+            total_luminosity = self.builder.get_total_luminosity_from_data(years)
         else:
             total_luminosity = None
 
@@ -499,9 +266,14 @@ class MergedHistsPlotter:
 
         variables = list(plot_configs.keys())
 
+        if len(variables) == 0:
+            raise ValueError("No variables defined in plotting config to plot!")
+
         progress = get_progress()
         progress.start()
         task = progress.add_task("Creating plots", total=len(variables))
+
+        logging.info(f"Saving plots to {save_path}...")
 
         with PdfPages(save_path) as pdf:
             for variable in variables:

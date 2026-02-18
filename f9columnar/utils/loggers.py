@@ -194,6 +194,37 @@ def get_progress(transient: bool = False) -> Progress:
     return Progress(*progress_columns, auto_refresh=True, transient=transient)
 
 
+class SpeedColumn(ProgressColumn):
+    def __init__(self, default_unit: str = "ev/s") -> None:
+        self.default_unit = default_unit
+        super().__init__()
+
+    def render(self, task: Any) -> RenderableType:
+        unit = task.fields.get("unit", self.default_unit)
+        if not unit:
+            return Text("")
+        speed = task.finished_speed or task.speed
+        if speed is None:
+            return Text(f"- {unit}", style="progress.data.speed")
+        return Text(f"{speed:,.0f} {unit}", style="progress.data.speed")
+
+
+def get_progress_events(transient: bool = False) -> Progress:
+    progress_columns = (
+        SpinnerColumn(style="green"),
+        TextColumn("[progress.description]{task.description}"),
+        TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
+        BarColumn(bar_width=None),
+        MofNCompleteColumn(),
+        SpeedColumn(default_unit="ev/s"),
+        TextColumn("Elapsed:"),
+        TimeElapsedColumn(),
+        TextColumn("Remaining:"),
+        TimeRemainingColumn(),
+    )
+    return Progress(*progress_columns, auto_refresh=True, transient=transient)
+
+
 class BatchesProcessedColumn(ProgressColumn):
     def __init__(self, style: str | Style) -> None:
         self.style = style

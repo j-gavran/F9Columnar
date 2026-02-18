@@ -40,7 +40,8 @@ class TimeFlow:
         self.mc_counts: dict[str, float] = {}
         self.data_counts: dict[str, float] = {}
 
-        self._n_updates = 0
+        self._n_mc_updates = 0
+        self._n_data_updates = 0
 
     def update(self, fitted_processors: dict[str, Processor], is_data: bool) -> None:
         acc_dct = self.data_counts if is_data else self.mc_counts
@@ -51,9 +52,12 @@ class TimeFlow:
 
             acc_dct[proc_name] += proc.delta_time
 
-        self._n_updates += 1
+        if is_data:
+            self._n_data_updates += 1
+        else:
+            self._n_mc_updates += 1
 
-    def update_from_dict(self, time_dct: dict[str, float], is_data: bool) -> None:
+    def update_from_dict(self, time_dct: dict[str, float], is_data: bool, n_workers: int = 1) -> None:
         acc_dct = self.data_counts if is_data else self.mc_counts
 
         for proc_name, delta_time in time_dct.items():
@@ -62,10 +66,14 @@ class TimeFlow:
 
             acc_dct[proc_name] += delta_time
 
-        self._n_updates += 1
+        if is_data:
+            self._n_data_updates += n_workers
+        else:
+            self._n_mc_updates += n_workers
 
     def reset(self, update_only: bool = False) -> Self:
-        self._n_updates = 0
+        self._n_mc_updates = 0
+        self._n_data_updates = 0
 
         if update_only:
             return self
@@ -81,8 +89,10 @@ class TimeFlow:
 
         sorted_items = sorted(acc_dct.items(), key=lambda x: x[1], reverse=True)
 
+        n_updates = self._n_data_updates if is_data else self._n_mc_updates
+
         proc_names = [name for name, _ in sorted_items]
-        times = [t / self._n_updates for _, t in sorted_items]
+        times = [t / n_updates for _, t in sorted_items]
 
         n_procs = len(proc_names)
         max_label_len = max(len(p) for p in proc_names)
@@ -111,7 +121,7 @@ class TimeFlow:
 
         total_time = sum(times)
 
-        events_per_second = n_events / (total_time * self._n_updates)
+        events_per_second = n_events / (total_time * n_updates)
         combined_per_second = n_events / combined_time
 
         ax.text(
@@ -161,11 +171,12 @@ class TimeFlow:
         label = "Data" if is_data else "MC"
 
         if not disable_dump:
-            logging.info(f"Dumping time flow for {dataset_name} {label}...")
+            n_workers = self._n_data_updates if is_data else self._n_mc_updates
             dump_json(
                 {
                     "n_events": n_events,
                     "combined_time": combined_time,
+                    "n_workers": n_workers,
                     "time_flow": self.data_counts if is_data else self.mc_counts,
                 },
                 os.path.join(self.save_path, f"time_flow_{dataset_name}_{label.lower()}.json"),
@@ -474,22 +485,6 @@ class CutFlow:
                 weight="bold",
             )
 
-        passed_end = 0
-        for end in sorted(ends, reverse=False):
-            if end != 0 and end != starts[0]:
-                passed_end = end
-                break
-
-        ax.text(
-            0,
-            starts[0] * 1.05,
-            f"Passed: {passed_end}/{starts[0]}",
-            ha="left",
-            va="bottom",
-            fontsize=9 * s,
-            color="k",
-        )
-
         ax.legend(fontsize=9 * s)
 
         xlim = ax.get_xlim()
@@ -539,7 +534,6 @@ class CutFlow:
         label = "Data" if is_data else "MC"
 
         if not disable_dump:
-            logging.info(f"Dumping cut flow for {dataset_name} {label}...")
             dump_json(
                 {"cut_flow": self.data_counts if is_data else self.mc_counts},
                 os.path.join(self.save_path, f"cut_flow_{dataset_name}_{label.lower()}.json"),

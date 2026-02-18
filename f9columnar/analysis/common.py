@@ -139,13 +139,12 @@ class FinalEventWeight(Processor):
         weight_pileup = arrays["weight", self.weight_pileup]
         weight_pileup = ak.where((np.abs(weight_pileup) > 1000.0) | (weight_pileup == 0.0), 1.0, weight_pileup)
 
-        return (
-            arrays["weight", self.weight_mc]
-            * total_weight
-            * weight_pileup
-            * arrays["weight", self.weight_beamspot]
-            * sample_weight
-        )
+        prod = arrays["weight", self.weight_mc] * total_weight * weight_pileup * sample_weight
+
+        if self.weight_beamspot in arrays.fields:
+            prod = prod * arrays["weight", self.weight_beamspot]
+
+        return prod
 
     @vary("arrays")
     def run(self, arrays: GroupArrays) -> dict[str, ak.Array]:

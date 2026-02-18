@@ -3,7 +3,9 @@ from __future__ import annotations
 import gc
 import logging
 import os
+import shutil
 import time
+from pathlib import Path
 from typing import Sequence
 
 from torch.utils.data import DataLoader
@@ -11,7 +13,7 @@ from torch.utils.data import DataLoader
 from f9columnar.dataset_builder import PhysicsDataset
 from f9columnar.processors import PostprocessorsGraph, Processor, ProcessorsGraph
 from f9columnar.utils.cut_flow import CutFlow, TimeFlow
-from f9columnar.utils.loggers import Progress, get_progress, timeit
+from f9columnar.utils.loggers import Progress, get_progress_events, timeit
 
 
 class ColumnarEventLoop:
@@ -24,6 +26,7 @@ class ColumnarEventLoop:
         cut_flow: bool = False,
         no_plot_cut_flow: bool = False,
         disable_rich: bool = False,
+        local_job_name: str | None = None,
         save_path: str | None = None,
     ) -> None:
         """Event processing pipeline for physics datasets with fitted processors and postprocessors.
@@ -56,6 +59,8 @@ class ColumnarEventLoop:
         disable_rich : bool, optional
             Disable the rich progress bar visualization. Useful for non-interactive environments
             or logging to files. Default is False.
+        local_job_name : str | None, optional
+            Optional name for the local job, used for organizing output directories.
         save_path : str | None, optional
             Directory path where fitted processors and postprocessor results will be saved.
             If None, no results are saved to disk. The directory will be created if it doesn't exist.
@@ -66,9 +71,9 @@ class ColumnarEventLoop:
         use_cut_flow : bool
             Internal flag indicating whether cut/time flow tracking is active.
         cut_flow : CutFlow
-            Cut flow tracker instance (only if use_cut_flow is True).
+            Cut flow tracker instance (only if `use_cut_flow` is True).
         time_flow : TimeFlow
-            Time flow tracker instance (only if use_cut_flow is True).
+            Time flow tracker instance (only if `use_cut_flow` is True).
 
         Methods
         -------
@@ -90,6 +95,13 @@ class ColumnarEventLoop:
 
         self.no_plot_cut_flow = no_plot_cut_flow
         self.disable_rich = disable_rich
+        self.local_job_name = local_job_name
+
+        if self.local_job_name is not None and self.save_path is not None:
+            out_path = Path(self.save_path) / "out"
+
+            shutil.rmtree(out_path, ignore_errors=True)
+            out_path.mkdir(parents=True, exist_ok=True)
 
     def _fit_postprocessors(self, fitted_processors: dict[str, Processor], is_data: bool) -> None:
         if self.postprocessors_graph is None:
@@ -108,8 +120,20 @@ class ColumnarEventLoop:
             else:
                 save_name = f"ds_{dataset_name}_id_{worker_id}"
 
+            if self.local_job_name is not None:
+                i = 0
+                while True:
+                    local_save_dir = f"f9col_{dataset_name}_{self.local_job_name}_{i}"
+                    save_path = os.path.join(self.save_path, "out", local_save_dir, "out")
+                    if not os.path.exists(save_path):
+                        os.makedirs(save_path, exist_ok=True)
+                        break
+                    i += 1
+            else:
+                save_path = self.save_path
+
             for proc in fitted_processors.values():
-                proc.save(save_path=self.save_path, save_name=f"proc_{proc.name}_{save_name}")
+                proc.save(save_path=save_path, save_name=f"proc_{proc.name}_{save_name}")
 
         for proc in fitted_processors.values():
             proc.finalize()
@@ -159,9 +183,9 @@ class ColumnarEventLoop:
 
     def _iterate_dataloaders(self, datasets: Sequence[PhysicsDataset], is_data: bool) -> ColumnarEventLoop:
         if not self.disable_rich:
-            progress = get_progress()
+            progress = get_progress_events()
             progress.start()
-            ds_bar = progress.add_task("Iterating datasets", total=len(datasets))
+            ds_bar = progress.add_task("Iterating datasets", total=len(datasets), unit="")
         else:
             progress = None
 
@@ -179,7 +203,7 @@ class ColumnarEventLoop:
 
             if self.use_cut_flow:
                 only_dump = self.no_plot_cut_flow
-                self.time_flow.plot(is_data, dataset.name, total, total_time, only_dump).reset(update_only=True)
+                self.time_flow.plot(is_data, dataset.name, total, total_time, only_dump).reset()
                 self.cut_flow.plot(is_data, dataset.name, only_dump).reset()
 
             dataset.dataloader, dataset.file_desc_dct = None, None  # type: ignore[assignment]

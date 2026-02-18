@@ -29,11 +29,19 @@ class ProcessDirectory:
     def get_hists(self) -> list[str]:
         return [f for f in self._files if f.endswith("_hists.p")]
 
-    def get_json_files(self) -> list[str]:
-        return [f for f in self._files if f.endswith(".json")]
+    def get_json_files(self) -> tuple[list[str], bool]:
+        alternative_location = False
+        json_files = [f for f in self._files if f.endswith(".json")]
 
-    def get_cut_flow(self) -> tuple[list[str], list[str]]:
-        json_files = self.get_json_files()
+        if len(json_files) == 0:
+            alternative_location = True
+            other_json_dir = Path(self._files[0]).parents[3]
+            json_files = [str(f) for f in other_json_dir.glob("*.json")]
+
+        return json_files, alternative_location
+
+    def get_cut_flow(self) -> tuple[list[str], list[str], bool]:
+        json_files, alternative_location = self.get_json_files()
 
         cut_flow_files, time_flow_files = [], []
         for f in json_files:
@@ -44,14 +52,13 @@ class ProcessDirectory:
             else:
                 continue
 
-        return cut_flow_files, time_flow_files
+        return cut_flow_files, time_flow_files, alternative_location
 
 
 class ActMerger:
-    def __init__(self, submit_dir: str, job_name: str, atlas_label: str | None = None) -> None:
+    def __init__(self, submit_dir: str, job_name, atlas_label: str | None = None) -> None:
         job_submit_dir = os.path.join(submit_dir, job_name)
 
-        self.jobs_dir = os.path.join(job_submit_dir, "jobs")
         self.job_name = job_name
 
         self.output_dir = os.path.join(job_submit_dir, "out")
@@ -72,7 +79,7 @@ class ActMerger:
         try:
             with tarfile.open(file_path, "r:gz") as tar:
                 tar.extractall(path=output_dir)
-        except Exception as e:
+        except Exception:
             return False
 
         return True
@@ -109,11 +116,14 @@ class ActMerger:
         total_mc_n_events, total_mc_combined_time = 0, 0.0
         total_data_n_events, total_data_combined_time = 0, 0.0
 
+        skip_plotting = True
         for process_name, process_dir in grouped_by_process.items():
-            cut_flow_files, time_flow_files = process_dir.get_cut_flow()
+            cut_flow_files, time_flow_files, alternative_location = process_dir.get_cut_flow()
 
             if len(cut_flow_files) == 0 and len(time_flow_files) == 0:
                 continue
+            else:
+                skip_plotting = False
 
             if per_sample:
                 merged_cut_flow = CutFlow(self.merged_dir, atlas_label=self.atlas_label)
@@ -122,14 +132,20 @@ class ActMerger:
             n_mc_events, combined_mc_time = 0, 0.0
             n_data_events, combined_data_time = 0, 0.0
 
-            for cut_flow_file, time_flow_file in zip(cut_flow_files, time_flow_files):
-                is_data = "data" in process_name.lower()
-
+            for cut_flow_file in cut_flow_files:
+                is_data = "data" in os.path.basename(cut_flow_file).lower()
                 cut_flow_dct = load_json(cut_flow_file)["cut_flow"]
 
-                time_dct = load_json(time_flow_file)
+                if per_sample:
+                    merged_cut_flow.update_from_dict(cut_flow_dct, is_data)
 
+                total_merged_cut_flow.update_from_dict(cut_flow_dct, is_data)
+
+            for time_flow_file in time_flow_files:
+                is_data = "data" in os.path.basename(time_flow_file).lower()
+                time_dct = load_json(time_flow_file)
                 time_flow_dct = time_dct["time_flow"]
+                n_workers = time_dct.get("n_workers", 1)
 
                 if is_data:
                     n_data_events += time_dct["n_events"]
@@ -139,11 +155,9 @@ class ActMerger:
                     combined_mc_time += time_dct["combined_time"]
 
                 if per_sample:
-                    merged_cut_flow.update_from_dict(cut_flow_dct, is_data)
-                    merged_time_flow.update_from_dict(time_flow_dct, is_data)
+                    merged_time_flow.update_from_dict(time_flow_dct, is_data, n_workers=n_workers)
 
-                total_merged_cut_flow.update_from_dict(cut_flow_dct, is_data)
-                total_merged_time_flow.update_from_dict(time_flow_dct, is_data)
+                total_merged_time_flow.update_from_dict(time_flow_dct, is_data, n_workers=n_workers)
 
             if per_sample:
                 for is_data in [False, True]:
@@ -161,6 +175,13 @@ class ActMerger:
 
             total_mc_n_events += n_mc_events
             total_mc_combined_time += combined_mc_time
+
+            if alternative_location:
+                break
+
+        if skip_plotting:
+            logging.info("No cut flow or time flow data found to merge.")
+            return None
 
         for is_data in [False, True]:
             total_merged_cut_flow.plot(is_data, dataset_name="total", disable_dump=True)

@@ -101,7 +101,7 @@ class RootFiles:
                         f"Stop entry {stop} for file {os.path.basename(file_name)} exceeds "
                         f"total entries ({total_entries}). Skipping..."
                     )
-                    continue
+                    stop = total_entries
                 if start >= stop:
                     logging.warning(
                         f"Start entry {start} must be less than stop entry {stop} "

@@ -296,6 +296,13 @@ def switch_on_label(key: str) -> Label:
                 "Background",
                 color=get_color("Gray").hex,
             )
+        case "fakes":
+            return Label(
+                key,
+                "Fakes",
+                "Fakes",
+                color=get_color("Pink").hex,
+            )
         case "data":
             return Label(key, "Data", "Data")
         case "signal":

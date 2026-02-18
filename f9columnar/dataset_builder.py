@@ -17,7 +17,6 @@ from f9columnar.hdf5_dataloader import get_hdf5_dataloader
 from f9columnar.processors import ProcessorsGraph
 from f9columnar.root_dataloader import get_root_dataloader
 from f9columnar.utils.helpers import dump_pickle, load_pickle, split_by_chunk
-from f9columnar.utils.loggers import get_progress
 
 
 class PhysicsDataset(ABC):
@@ -46,8 +45,16 @@ class PhysicsDataset(ABC):
 
 
 class RootPhysicsDataset(PhysicsDataset):
-    def __init__(self, name: str, root_files: list[str] | str, is_data: bool) -> None:
+    def __init__(
+        self,
+        name: str,
+        root_files: list[str] | str,
+        is_data: bool,
+        extra_desc_dct: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(name, is_data=is_data)
+
+        self.extra_desc_dct = {} if extra_desc_dct is None else extra_desc_dct
 
         if type(root_files) is list:
             self.root_files = root_files
@@ -71,8 +78,9 @@ class RootPhysicsDataset(PhysicsDataset):
         return self
 
     def _setup_file_desc_dct(self) -> dict[str, Any]:
-        exclude_attrs = {"root_files", "dataloader", "num_entries", "file_desc_dct"}
+        exclude_attrs = {"root_files", "dataloader", "num_entries", "file_desc_dct", "extra_desc_dct"}
         base_dct = {k: v for k, v in self.__dict__.items() if k not in exclude_attrs}
+        base_dct.update(self.extra_desc_dct)
         return {os.path.basename(root_file): base_dct.copy() for root_file in self.root_files}
 
     def setup_dataloader(self, **kwargs: Any) -> RootPhysicsDataset:
@@ -206,9 +214,17 @@ class NtuplePhysicsDataset(PhysicsDataset):
             if year is None:
                 year = get_year_from_campaign(campaign)
 
+            if year in {15, 16, 1516, 17, 18}:
+                run_name = 2
+            elif year in {22, 23, 24}:
+                run_name = 3
+            else:
+                raise RuntimeError(f"Unrecognized year '{year}'!")
+
             extra_info = {
                 "year": year,
                 "dsid": dsid,
+                "run_name": run_name,
                 "campaign": campaign,
                 "user": user,
                 "is_ntuples": True,

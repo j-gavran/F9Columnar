@@ -10,6 +10,8 @@ from f9columnar.analysis.utils import VALID_VARIATIONS
 from f9columnar.submit.act_driver import ACT_CLUSTERS
 
 ALLOWED_CONFIG_KEYS = {
+    "user",
+    "user_config",
     "common",
     "common_config",
     "samples",
@@ -30,6 +32,18 @@ class BaseConfig:
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in asdict(self).items()}
+
+
+@dataclass
+class UserConfig(BaseConfig):
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(name, value)
+
+    def get(self, name: str, default: Any = None) -> Any:
+        return getattr(self, name, default)
+
+    def __getattr__(self, name: str) -> Any:
+        raise AttributeError(name)
 
 
 @dataclass
@@ -293,6 +307,7 @@ class PlottingConfig(BaseConfig):
 
 @dataclass
 class AnalysisConfig:
+    user_config: UserConfig = field(default_factory=UserConfig)
     common: CommonConfig = field(default_factory=CommonConfig)
     samples: SamplesConfig = field(default_factory=SamplesConfig)
     dataloader: DataLoaderConfig = field(default_factory=DataLoaderConfig)
@@ -355,6 +370,19 @@ class AnalysisConfigBuilder:
     def _check_config(self, config_dict: dict[str, Any], check_conf: type[BaseConfig]) -> None:
         self._check_valid_keys(config_dict, check_conf)
         self._report_missing_keys(config_dict, check_conf)
+
+    def _build_user_config(self, raw_config: dict[str, Any]) -> UserConfig:
+        user_dct = raw_config.get("user", raw_config.get("user_config", {}))
+
+        if len(user_dct) == 0:
+            return UserConfig()
+
+        user_config = UserConfig()
+
+        for k, v in user_dct.items():
+            setattr(user_config, k, v)
+
+        return user_config
 
     def _build_common_config(self, raw_config: dict[str, Any]) -> CommonConfig:
         common_dct = raw_config.get("common", raw_config.get("common_config"))
@@ -478,6 +506,7 @@ class AnalysisConfigBuilder:
     def build(self) -> AnalysisConfig:
         raw_config = self._load_yaml()
 
+        user_config = self._build_user_config(raw_config)
         common_config = self._build_common_config(raw_config)
         samples_config = self._build_samples_config(raw_config)
         dataloader_config = self._build_dataloader_config(raw_config)
@@ -490,6 +519,7 @@ class AnalysisConfigBuilder:
             dataloader_config.num_workers = num_workers if num_workers > 1 else 0
 
         return AnalysisConfig(
+            user_config=user_config,
             common=common_config,
             samples=samples_config,
             dataloader=dataloader_config,

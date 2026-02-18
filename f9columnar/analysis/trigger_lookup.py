@@ -39,6 +39,7 @@ class TriggerLookup:
             "mu24_ivarmedium_OR_mu50",
             "mu24_ivarmedium_L1MU14FCH_OR_mu50_L1MU14FCH",
             "mu26",
+            "mu26_L1MU14FCH",  # fakes
             "mu24",
             "mu24_L1MU14FCH",
             "mu22",
@@ -62,6 +63,7 @@ class TriggerLookup:
             "mu14_ivarloose_L1MU8F",
             "mu10",
             "mu10_L1MU8F",
+            "mu10_l2mt_L1MU10BOM",  # fakes
             "mu10_ivarmedium_L1MU8F",
             "mu8noL1",
             "mu8noL1_FSNOSEED",
@@ -236,6 +238,21 @@ class TriggerLookup:
             "e70_lhvloose_nod0",
             "e80_lhvloose_nod0",
             "e100_lhvloose_nod0",
+            "e20_lhvloose_L1EM15VH",
+            "e30_lhvloose_L1EM22VHI",
+            "e40_lhvloose_L1EM22VHI",
+            "e60_lhvloose_L1EM22VHI",
+            "e80_lhvloose_L1EM22VHI",
+            "e100_lhvloose_L1EM22VHI",
+            "e120_lhvloose_L1EM22VHI",
+            "e10_lhvloose_L1eEM9",
+            "e20_lhvloose_L1eEM18L",
+            "e30_lhvloose_L1eEM26M",
+            "e40_lhvloose_L1eEM26M",
+            "e60_lhvloose_L1eEM26M",
+            "e80_lhvloose_L1eEM26M",
+            "e100_lhvloose_L1eEM26M",
+            "e120_lhvloose_L1eEM26M",
         ]
 
         trigger_names = muon_triggers + electron_triggers + tau_triggers + photon_triggers + fakes_electron_triggers

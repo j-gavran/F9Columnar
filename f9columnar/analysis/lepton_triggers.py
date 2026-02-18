@@ -716,6 +716,36 @@ class SingleElectronFakesTrigger(TriggerProcessor):
         Trigger("HLT_e140_lhvloose_nod0", year=18, pt_low="pt140", pt_high="pt160", prescale=True),
         Trigger("HLT_e160_lhvloose_nod0", year=18, pt_low="pt160", pt_high="ptUnprescaledEl", prescale=True),
         Trigger("HLT_e300_etcut", year=18, pt_low="ptUnprescaledEl", pt_high="ptMax", prescale=True),
+        # 2022
+        Trigger("HLT_e10_lhvloose_L1EM7", year=22, pt_low="ptBaselineLow", pt_high="pt20", prescale=True),
+        Trigger("HLT_e20_lhvloose_L1EM15VH", year=22, pt_low="pt20", pt_high="pt30", prescale=True),
+        Trigger("HLT_e30_lhvloose_L1EM22VHI", year=22, pt_low="pt30", pt_high="pt40", prescale=True),
+        Trigger("HLT_e40_lhvloose_L1EM22VHI", year=22, pt_low="pt40", pt_high="pt60", prescale=True),
+        Trigger("HLT_e60_lhvloose_L1EM22VHI", year=22, pt_low="pt60", pt_high="pt80", prescale=True),
+        Trigger("HLT_e80_lhvloose_L1EM22VHI", year=22, pt_low="pt80", pt_high="pt100", prescale=True),
+        Trigger("HLT_e100_lhvloose_L1EM22VHI", year=22, pt_low="pt100", pt_high="pt120", prescale=True),
+        Trigger("HLT_e120_lhvloose_L1EM22VHI", year=22, pt_low="pt120", pt_high="ptUnprescaledEl", prescale=True),
+        Trigger("HLT_e300_etcut_L1eEM26M", year=22, pt_low="ptUnprescaledEl", pt_high="ptMax", prescale=True),
+        # 2023
+        Trigger("HLT_e10_lhvloose_L1eEM9", year=23, pt_low="ptBaselineLow", pt_high="pt20", prescale=True),
+        Trigger("HLT_e20_lhvloose_L1eEM18L", year=23, pt_low="pt20", pt_high="pt30", prescale=True),
+        Trigger("HLT_e30_lhvloose_L1eEM26M", year=23, pt_low="pt30", pt_high="pt40", prescale=True),
+        Trigger("HLT_e40_lhvloose_L1eEM26M", year=23, pt_low="pt40", pt_high="pt60", prescale=True),
+        Trigger("HLT_e60_lhvloose_L1eEM26M", year=23, pt_low="pt60", pt_high="pt80", prescale=True),
+        Trigger("HLT_e80_lhvloose_L1eEM26M", year=23, pt_low="pt80", pt_high="pt100", prescale=True),
+        Trigger("HLT_e100_lhvloose_L1eEM26M", year=23, pt_low="pt100", pt_high="pt120", prescale=True),
+        Trigger("HLT_e120_lhvloose_L1eEM26M", year=23, pt_low="pt120", pt_high="ptUnprescaledEl", prescale=True),
+        Trigger("HLT_e300_etcut_L1eEM26M", year=23, pt_low="ptUnprescaledEl", pt_high="ptMax", prescale=True),
+        # 2024
+        Trigger("HLT_e10_lhvloose_L1eEM9", year=24, pt_low="ptBaselineLow", pt_high="pt20", prescale=True),
+        Trigger("HLT_e20_lhvloose_L1eEM18L", year=24, pt_low="pt20", pt_high="pt30", prescale=True),
+        Trigger("HLT_e30_lhvloose_L1eEM26M", year=24, pt_low="pt30", pt_high="pt40", prescale=True),
+        Trigger("HLT_e40_lhvloose_L1eEM26M", year=24, pt_low="pt40", pt_high="pt60", prescale=True),
+        Trigger("HLT_e60_lhvloose_L1eEM26M", year=24, pt_low="pt60", pt_high="pt80", prescale=True),
+        Trigger("HLT_e80_lhvloose_L1eEM26M", year=24, pt_low="pt80", pt_high="pt100", prescale=True),
+        Trigger("HLT_e100_lhvloose_L1eEM26M", year=24, pt_low="pt100", pt_high="pt120", prescale=True),
+        Trigger("HLT_e120_lhvloose_L1eEM26M", year=24, pt_low="pt120", pt_high="ptUnprescaledEl", prescale=True),
+        Trigger("HLT_e300_etcut_L1eEM26M", year=24, pt_low="ptUnprescaledEl", pt_high="ptMax", prescale=True),
     ]
 
     def __init__(
@@ -770,6 +800,23 @@ class SingleMuonFakesTrigger(TriggerProcessor):
         Trigger("HLT_mu22", year=18, pt_low="pt22", pt_high="pt24", prescale=True),
         Trigger("HLT_mu24", year=18, pt_low="pt24", pt_high="ptUnprescaledMu", prescale=True),
         Trigger("HLT_mu50", year=18, pt_low="ptUnprescaledMu", pt_high="ptMax", prescale=True),
+        # 2022
+        Trigger("HLT_mu10_l2mt_L1MU10BOM", year=22, pt_low="ptBaselineLow", pt_high="pt22", prescale=True),
+        Trigger("HLT_mu22_L1MU14FCH", year=22, pt_low="pt22", pt_high="pt26", prescale=True),
+        Trigger("HLT_mu26_L1MU14FCH", year=22, pt_low="pt26", pt_high="pt50", prescale=True),
+        Trigger("HLT_mu50_L1MU14FCH", year=22, pt_low="pt50", pt_high="ptMax", prescale=True),
+        # 2023
+        Trigger("HLT_mu10_l2mt_L1MU10BOM", year=23, pt_low="ptBaselineLow", pt_high="pt22", prescale=True),
+        Trigger("HLT_mu22_L1MU14FCH", year=23, pt_low="pt22", pt_high="pt24", prescale=True),
+        Trigger("HLT_mu24_L1MU14FCH", year=23, pt_low="pt24", pt_high="pt26", prescale=True),
+        Trigger("HLT_mu26_L1MU14FCH", year=23, pt_low="pt26", pt_high="pt50", prescale=True),
+        Trigger("HLT_mu50_L1MU14FCH", year=23, pt_low="pt50", pt_high="ptMax", prescale=True),
+        # 2024
+        Trigger("HLT_mu10_l2mt_L1MU10BOM", year=24, pt_low="ptBaselineLow", pt_high="pt22", prescale=True),
+        Trigger("HLT_mu22_L1MU14FCH", year=24, pt_low="pt22", pt_high="pt24", prescale=True),
+        Trigger("HLT_mu24_L1MU14FCH", year=24, pt_low="pt24", pt_high="pt26", prescale=True),
+        Trigger("HLT_mu26_L1MU14FCH", year=24, pt_low="pt26", pt_high="pt50", prescale=True),
+        Trigger("HLT_mu50_L1MU14FCH", year=24, pt_low="pt50", pt_high="ptMax", prescale=True),
     ]
 
     def __init__(

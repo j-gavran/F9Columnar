@@ -1,13 +1,17 @@
 import os
 
 import awkward as ak
+import numpy as np
 import pytest
 from f9columnar.dataset_builder import RootPhysicsDataset
-from f9columnar.histograms import HistogramProcessor
+from f9columnar.histograms import HistogramProcessor, rebin_axis, rebin_axis_by_n, slice_axis
 from f9columnar.processors import CheckpointProcessor, ProcessorsGraph
 from f9columnar.processors_collection import ProcessorsCollection, decorate_branches
 from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.helpers import load_pickle
+from hist import Hist
+from hist.axis import Regular, Variable
+from hist.storage import Weight
 
 from tests.conftest import FileDataset, test_data_dir
 
@@ -137,3 +141,131 @@ def test_histogram_processor(num_workers: int, simple_ntuples: FileDataset) -> N
         else:
             assert hist_dct["mc"][hist_key].values().shape == (30,)
             assert hist_dct["data"][hist_key].values().shape == (30,)
+
+
+@pytest.fixture
+def hist_1d() -> Hist:
+    """1D histogram with 10 bins [0, 10), Weight storage, filled with known data."""
+    h = Hist(Regular(10, 0, 10, name="x"), storage=Weight())
+    # fill each bin with its index+1 so values = [1, 2, ..., 10]
+    for i in range(10):
+        center = i + 0.5
+        h.fill(np.full(i + 1, center), weight=np.ones(i + 1))
+    return h
+
+
+@pytest.fixture
+def hist_3d() -> Hist:
+    """3D histogram (pt, eta, met) with Weight storage, filled with known data."""
+    h = Hist(
+        Variable([0, 5, 10, 20, 50, 100], name="pt"),
+        Variable([0.0, 1.0, 2.0, 2.5], name="eta"),
+        Regular(4, 0, 200, name="met"),
+        storage=Weight(),
+    )
+    rng = np.random.default_rng(42)
+    pt = rng.uniform(0, 100, 10000)
+    eta = rng.uniform(0, 2.5, 10000)
+    met = rng.uniform(0, 200, 10000)
+    h.fill(pt, eta, met)
+    return h
+
+
+class TestRebinAxis:
+    def test_1d_merges_bins(self, hist_1d: Hist) -> None:
+        # merge pairs: [0,1], [2,3], [4,5], [6,7], [8,9] -> 5 bins
+        new_edges = [0, 2, 4, 6, 8, 10]
+        rebinned = rebin_axis(hist_1d, "x", new_edges)  # type: ignore
+
+        assert len(rebinned.axes["x"].edges) - 1 == 5
+        np.testing.assert_allclose(rebinned.values().sum(), hist_1d.values().sum())
+        np.testing.assert_allclose(rebinned.variances().sum(), hist_1d.variances().sum())  # type: ignore
+        # first new bin should be sum of old bins 0 and 1
+        np.testing.assert_allclose(
+            rebinned.values()[0],
+            hist_1d.values()[0] + hist_1d.values()[1],
+        )
+
+    def test_1d_identity(self, hist_1d: Hist) -> None:
+        # same edges -> same histogram
+        old_edges = hist_1d.axes["x"].edges
+        rebinned = rebin_axis(hist_1d, "x", old_edges)
+
+        np.testing.assert_allclose(rebinned.values(), hist_1d.values())
+        np.testing.assert_allclose(rebinned.variances(), hist_1d.variances())  # type: ignore
+
+    def test_1d_arbitrary_edges(self, hist_1d: Hist) -> None:
+        # new edges not aligned with old edges -> fractional overlap path
+        # old edges: [0, 1, 2, ..., 10], new edges split at 3.5
+        rebinned = rebin_axis(hist_1d, "x", [0, 3.5, 10])
+
+        assert len(rebinned.axes["x"].edges) - 1 == 2
+        # total should be conserved
+        np.testing.assert_allclose(rebinned.values().sum(), hist_1d.values().sum())
+        np.testing.assert_allclose(rebinned.variances().sum(), hist_1d.variances().sum())  # type: ignore
+        # first bin [0, 3.5] = bins 0,1,2 fully + 0.5 of bin 3
+        expected_first = hist_1d.values()[:3].sum() + 0.5 * hist_1d.values()[3]
+        np.testing.assert_allclose(rebinned.values()[0], expected_first)
+
+    def test_3d_arbitrary_edges(self, hist_3d: Hist) -> None:
+        # pt old edges: [0, 5, 10, 20, 50, 100], new edges: [0, 7, 30, 100]
+        rebinned = rebin_axis(hist_3d, "pt", [0, 7, 30, 100])
+
+        assert rebinned.values().shape == (3, 3, 4)
+        np.testing.assert_allclose(rebinned.values().sum(), hist_3d.values().sum(), rtol=1e-10)
+
+    def test_3d_rebin_pt(self, hist_3d: Hist) -> None:
+        # merge first two pt bins: [0,5,10] -> [0,10] and keep rest -> [0,10,20,50,100]
+        new_edges = [0, 10, 20, 50, 100]
+        rebinned = rebin_axis(hist_3d, "pt", new_edges)  # type: ignore
+
+        assert rebinned.values().shape == (4, 3, 4)
+        np.testing.assert_allclose(rebinned.values().sum(), hist_3d.values().sum())
+        np.testing.assert_allclose(rebinned.variances().sum(), hist_3d.variances().sum())  # type: ignore
+        # first new pt bin = sum of old bins 0 and 1
+        np.testing.assert_allclose(
+            rebinned.values()[0, :, :],
+            hist_3d.values()[0, :, :] + hist_3d.values()[1, :, :],
+        )
+
+    def test_3d_rebin_eta(self, hist_3d: Hist) -> None:
+        new_edges = [0.0, 2.0, 2.5]
+        rebinned = rebin_axis(hist_3d, "eta", new_edges)
+
+        assert rebinned.values().shape == (5, 2, 4)
+        np.testing.assert_allclose(rebinned.values().sum(), hist_3d.values().sum())
+
+
+class TestRebinAxisByN:
+    def test_1d(self, hist_1d: Hist) -> None:
+        rebinned = rebin_axis_by_n(hist_1d, "x", 5)
+
+        assert len(rebinned.axes["x"].edges) - 1 == 5
+        np.testing.assert_allclose(rebinned.values().sum(), hist_1d.values().sum())
+        np.testing.assert_allclose(rebinned.variances().sum(), hist_1d.variances().sum())  # type: ignore
+
+    def test_3d(self, hist_3d: Hist) -> None:
+        rebinned = rebin_axis_by_n(hist_3d, "met", 2)
+
+        assert len(rebinned.axes["met"].edges) - 1 == 2
+        np.testing.assert_allclose(rebinned.values().sum(), hist_3d.values().sum())
+        np.testing.assert_allclose(rebinned.variances().sum(), hist_3d.variances().sum())  # type: ignore
+
+
+class TestSliceAxis:
+    def test_1d(self, hist_1d: Hist) -> None:
+        sliced = slice_axis(hist_1d, "x", 2.0, 8.0)
+
+        assert sliced.axes["x"].edges[0] == pytest.approx(2.0)
+        assert sliced.axes["x"].edges[-1] == pytest.approx(8.0)
+        assert len(sliced.axes["x"].edges) - 1 == 6
+        np.testing.assert_allclose(sliced.values(), hist_1d.values()[2:8])
+
+    def test_3d(self, hist_3d: Hist) -> None:
+        sliced = slice_axis(hist_3d, "pt", 10.0, 100.0)
+
+        assert sliced.axes["pt"].edges[0] == pytest.approx(10.0)
+        assert sliced.axes["pt"].edges[-1] == pytest.approx(100.0)
+        # pt bins [10,20,50,100] -> 3 bins, other axes unchanged
+        assert sliced.values().shape == (3, 3, 4)
+        np.testing.assert_allclose(sliced.values(), hist_3d.values()[2:, :, :])

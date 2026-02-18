@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import glob
 import inspect
 import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Type
@@ -38,8 +40,9 @@ from f9columnar.analysis.leptons import (
 from f9columnar.analysis.regions import ElectronType, MuonType, SelectRegion
 from f9columnar.analysis.trigger_efficiency import TriggerEfficiency
 from f9columnar.analysis.truth_matching import LeptonTruthMatching
+from f9columnar.analysis.utils import get_year_from_campaign
 from f9columnar.arrays import ArraysProcessor
-from f9columnar.dataset_builder import NtupleDatasetBuilder
+from f9columnar.dataset_builder import NtupleDatasetBuilder, RootPhysicsDataset
 from f9columnar.processors import (
     CheckpointPostprocessor,
     CheckpointProcessor,
@@ -51,6 +54,7 @@ from f9columnar.processors_collection import ProcessorsCollection
 from f9columnar.root_writer import RootWriterPostprocessor
 from f9columnar.run import ColumnarEventLoop
 from f9columnar.submit.act_handler import ActBatchHandler
+from f9columnar.utils.regex_helpers import extract_campaign_from_file, extract_year_from_file
 from f9columnar.variations import StartVariations, VariationsProcessor
 
 ANALYSIS_PROCESSORS = {
@@ -644,7 +648,18 @@ class PhysicsAnalysis:
             self._mc_only = True if len(data_ntuple_datasets) == 0 and len(mc_ntuple_datasets) > 0 else False
         else:
             if self.code_dir is None:
-                code_dir = str(Path(inspect.stack()[-1].filename).resolve().parent)
+                _start = Path(inspect.stack()[-1].filename).resolve().parent
+                _current = _start
+                while _current != _current.parent:
+                    if (_current / "F9Columnar").is_dir():
+                        break
+                    _current = _current.parent
+                else:
+                    raise RuntimeError(
+                        f"Could not find a directory containing 'F9Columnar' when walking up from {_start}. "
+                        "Pass code_dir explicitly to PhysicsAnalysis."
+                    )
+                code_dir = str(_current)
             else:
                 code_dir = self.code_dir
 
@@ -670,4 +685,220 @@ class PhysicsAnalysis:
         else:
             raise ValueError("Analysis must be initialized before running!")
 
+        return self
+
+
+class PreselectionPhysicsAnalysis:
+    def __init__(
+        self,
+        config_file: str,
+        local_job_name: str = "preselection",
+        save_subdir: str | None = None,
+    ) -> None:
+        """High-level interface for running a columnar physics analysis on local pre-selected ntuples.
+
+        Similar to `PhysicsAnalysis` but bypasses RUCIO/grid infrastructure and reads ROOT files
+        directly from a local directory. Files are grouped by dataset and campaign using filename
+        conventions and fed into the same `ColumnarEventLoop` used for normal local runs.
+
+        The workflow is in three steps: `build()` -> `initialize()` -> `run()`.
+
+        Parameters
+        ----------
+        config_file : str
+            Path to the YAML analysis configuration file.
+        local_job_name : str, optional
+            Label passed to `ColumnarEventLoop` as `local_job_name`.
+        save_subdir : str or None, optional
+            Subdirectory under `results_path` where outputs are written.
+            Defaults to `local_job_name` when `None`.
+
+        Attributes
+        ----------
+        analysis_config : AnalysisConfig or None
+            Populated by `build_analysis_config()`.
+        processors_graph : ProcessorsGraph or None
+            Populated by `build_analysis_graph()`.
+        postprocessors_graph : PostprocessorsGraph or None
+            Populated by `build_analysis_graph()`.
+        event_loop : ColumnarEventLoop or None
+            Set by `initialize()`.
+
+        """
+        if not os.path.isfile(config_file):
+            raise ValueError(f"Config file '{config_file}' does not exist!")
+
+        self.config_file = config_file
+        self.config_name = os.path.basename(config_file).rsplit(".", 1)[0]
+        self.local_job_name = local_job_name
+        self.save_subdir = save_subdir if save_subdir is not None else local_job_name
+
+        self.analysis_config: AnalysisConfig | None = None
+        self.processors_graph: ProcessorsGraph | None = None
+        self.postprocessors_graph: PostprocessorsGraph | None = None
+        self.event_loop: ColumnarEventLoop | None = None
+
+        self._built: bool = False
+
+    @staticmethod
+    def _make_group_files(file_list: list[str]) -> dict[str, list[str]]:
+        file_pattern = re.compile(r"f9col_(?:(?P<dataset>.+?)_)?(?P<campaign>MC\d{2}[a-z]|Data_\d{2})_.+?_\d+_.*")
+
+        groups: dict[str, list[str]] = {}
+        for f in file_list:
+            match = file_pattern.search(Path(f).name)
+            if match:
+                dataset, campaign = match.group("dataset"), match.group("campaign")
+                dataset_campaign = f"{dataset}_{campaign}" if dataset else campaign
+
+                if dataset_campaign not in groups:
+                    groups[dataset_campaign] = []
+
+                groups[dataset_campaign].append(f)
+
+        return groups
+
+    def _setup_local_inputs(self, ntuple_location: str) -> tuple[list, list]:
+        """Discover and classify ROOT files from *ntuple_location* into MC / data datasets."""
+
+        logging.info(f"Setting up local inputs from: {ntuple_location}")
+
+        root_files = glob.glob(os.path.join(ntuple_location, "*.root"))
+        grouped_files = self._make_group_files(root_files)
+
+        mc_datasets: list[RootPhysicsDataset] = []
+        data_datasets: list[RootPhysicsDataset] = []
+
+        if self.analysis_config is None:
+            raise ValueError("Analysis config must be built before setting up local inputs!")
+
+        valid_years = set(self.analysis_config.samples.years)
+
+        for dataset_campaign, files in grouped_files.items():
+            is_data = "data" in dataset_campaign.lower()
+
+            if is_data:
+                year = extract_year_from_file(dataset_campaign)
+                if year is None:
+                    raise RuntimeError(f"Could not extract year from dataset campaign: {dataset_campaign}")
+                campaign = None
+            else:
+                campaign = extract_campaign_from_file(dataset_campaign)
+                if campaign is None:
+                    raise RuntimeError(f"Could not extract campaign from dataset campaign: {dataset_campaign}")
+                year = get_year_from_campaign(campaign)
+
+            if year not in valid_years:
+                continue
+
+            if year in {15, 16, 1516, 17, 18}:
+                run_name = 2
+            elif year in {22, 23, 24}:
+                run_name = 3
+            else:
+                raise RuntimeError(f"Unrecognized year '{year}' extracted from dataset campaign '{dataset_campaign}'.")
+
+            dataset = RootPhysicsDataset(
+                name=dataset_campaign,
+                root_files=files,
+                is_data=is_data,
+                extra_desc_dct={
+                    "year": year,
+                    "campaign": campaign,
+                    "run_name": run_name,
+                    "dsid": 999999,
+                    "user": "local",
+                    "sample_weight": 1.0,
+                    "is_ntuples": True,
+                },
+            )
+
+            if is_data:
+                data_datasets.append(dataset)
+            else:
+                mc_datasets.append(dataset)
+
+        return mc_datasets, data_datasets
+
+    def build_analysis_config(self) -> AnalysisConfig:
+        logging.info(f"Building analysis config from '{self.config_file}'.")
+
+        self.analysis_config = AnalysisConfigBuilder(self.config_file).build()
+        return self.analysis_config
+
+    def build_analysis_graph(
+        self, extra_processors: list[Type[Processor]] | None = None
+    ) -> tuple[ProcessorsGraph, PostprocessorsGraph | None]:
+        logging.info("Building analysis graph.")
+
+        analysis_builder = AnalysisBuilder(self.config_file)
+        if extra_processors is not None:
+            analysis_builder.add_processors(*extra_processors)
+
+        self.processors_graph, self.postprocessors_graph = analysis_builder.build()
+
+        return self.processors_graph, self.postprocessors_graph
+
+    def build(self, extra_processors: list[Type[Processor]] | None = None) -> PreselectionPhysicsAnalysis:
+        if self._built:
+            raise RuntimeError("build() has already been called!")
+
+        self.build_analysis_config()
+        self.processors_graph, self.postprocessors_graph = self.build_analysis_graph(extra_processors)
+
+        self._built = True
+        return self
+
+    def initialize(self) -> PreselectionPhysicsAnalysis:
+        if self.analysis_config is None:
+            raise ValueError("Analysis config must be built before initialization!")
+
+        if self.processors_graph is None:
+            raise ValueError("Processors graph must be built before initialization!")
+
+        ntuple_location = self.analysis_config.submit.ntuple_location
+        if ntuple_location is None:
+            ntuple_location = self.analysis_config.user_config.get("ntuple_location", None)
+
+        if ntuple_location is None:
+            raise ValueError("Ntuple location not specified! Set it in submit config or user_config.")
+
+        mc_datasets, data_datasets = self._setup_local_inputs(ntuple_location)
+
+        self.processors_graph.draw(f"{self.analysis_config.common.results_path}/{self.config_name}_graph.svg")
+
+        analysis_collection = ProcessorsCollection(
+            "preselectionAnalysisCollection",
+            nominal_only=self.analysis_config.systematics.nominal_only,
+            filter_out_variations=self.analysis_config.systematics.filter_variations,
+        )
+        for proc in self.processors_graph.processors.values():
+            analysis_collection += proc
+
+        dataloader_kwargs = self.analysis_config.dataloader.to_dict()
+        dataloader_kwargs["num_workers"] = self.analysis_config.dataloader.num_workers
+        dataloader_kwargs["filter_name"] = analysis_collection.get_branch_name_filter()
+
+        for ds in mc_datasets + data_datasets:
+            ds.setup_dataloader(**dataloader_kwargs)
+            ds.init_dataloader(self.processors_graph)
+
+        save_path = os.path.join(self.analysis_config.common.results_path, self.save_subdir)
+
+        self.event_loop = ColumnarEventLoop(
+            mc_datasets=mc_datasets if mc_datasets else None,
+            data_datasets=data_datasets if data_datasets else None,
+            postprocessors_graph=self.postprocessors_graph,
+            cut_flow=self.analysis_config.common.cut_flow,
+            no_plot_cut_flow=True,
+            local_job_name=self.local_job_name,
+            save_path=save_path,
+        )
+        return self
+
+    def run(self) -> PreselectionPhysicsAnalysis:
+        if self.event_loop is None:
+            raise ValueError("Analysis must be initialized before running!")
+
+        self.event_loop.run()
         return self

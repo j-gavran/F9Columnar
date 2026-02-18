@@ -829,6 +829,12 @@ class TriggerProcessor(Processor):
 
         apply_matching = self.trigger_match and trigger.name not in self._disable_matching_triggers
 
+        if self.reports is None:
+            raise RuntimeError("TriggerProcessor requires reports to determine run_name for prescale handling!")
+
+        if trigger.prescale and self.reports["run_name"] == 3:
+            apply_matching = False
+
         # apply trigger matching if enabled
         if apply_matching:
             _, first_match_branch, second_match_branch = trigger.trigger_branches
