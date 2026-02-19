@@ -24,7 +24,6 @@ def _server_loop(
 
     for key, model in models.items():
         models[key] = model.to(device).eval()
-        logging.info(f"Loaded model '{key}' on {device}.")
 
     with torch.inference_mode():
         while True:
