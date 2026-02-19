@@ -60,10 +60,12 @@ include = ["f9columnar/**/*.py", "f9columnar/py.typed"]
 [[tool.uv.index]]
 name = "torch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [[tool.uv.index]]
 name = "torch-cuda"
 url = "https://download.pytorch.org/whl/cu128"
+explicit = true
 
 [project.optional-dependencies]
 torch-cpu = ["torch>=2.9.0,<2.10"]
@@ -79,10 +81,18 @@ dev = [
 ]
 pygraphviz = ["pygraphviz>=1.14,<2"]
 
+[tool.uv]
+conflicts = [
+    [
+        { extra = "torch-cpu" },
+        { extra = "torch-cuda" },
+    ],
+]
+
 [tool.uv.sources]
 torch = [
-    { index = "torch-cpu", marker = "extra == 'torch-cpu'" },
-    { index = "torch-cuda", marker = "extra != 'torch-cpu' and extra == 'torch-cuda'" },
+    { index = "torch-cpu", extra = "torch-cpu" },
+    { index = "torch-cuda", extra = "torch-cuda" },
 ]
 act-client = { git = "https://github.com/ARCControlTower/aCT.git", subdirectory = "src/act/client/aCT-client", rev = "test" }
 

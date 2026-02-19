@@ -313,7 +313,9 @@ class AnalysisBuilder:
             f"Found {len(chain_sections)} chain sections but no 'connect' section to define how they are linked."
         )
 
-    def build(self) -> tuple[ProcessorsGraph, PostprocessorsGraph | None]:
+    def build(
+        self, global_attributes: dict[str, Any] | None = None
+    ) -> tuple[ProcessorsGraph, PostprocessorsGraph | None]:
         """Build the full analysis graph from the loaded config.
 
         Returns
@@ -435,6 +437,8 @@ class AnalysisBuilder:
                 post_edges.append(("postInput", proc.name))
 
             postprocessors_graph.connect(post_edges)
+
+        unified_graph.global_attributes = global_attributes
 
         return unified_graph, postprocessors_graph
 
@@ -758,7 +762,7 @@ class PreselectionPhysicsAnalysis:
 
         return groups
 
-    def _setup_local_inputs(self, ntuple_location: str) -> tuple[list, list]:
+    def _setup_local_inputs(self, ntuple_location: str, n_debug: int | None = None) -> tuple[list, list]:
         """Discover and classify ROOT files from *ntuple_location* into MC / data datasets."""
 
         logging.info(f"Setting up local inputs from: {ntuple_location}")
@@ -818,6 +822,9 @@ class PreselectionPhysicsAnalysis:
             else:
                 mc_datasets.append(dataset)
 
+        if n_debug is not None:
+            return mc_datasets[:n_debug], data_datasets[:n_debug]
+
         return mc_datasets, data_datasets
 
     def build_analysis_config(self) -> AnalysisConfig:
@@ -849,7 +856,7 @@ class PreselectionPhysicsAnalysis:
         self._built = True
         return self
 
-    def initialize(self) -> PreselectionPhysicsAnalysis:
+    def initialize(self, n_debug: int | None = None) -> PreselectionPhysicsAnalysis:
         if self.analysis_config is None:
             raise ValueError("Analysis config must be built before initialization!")
 
@@ -863,7 +870,7 @@ class PreselectionPhysicsAnalysis:
         if ntuple_location is None:
             raise ValueError("Ntuple location not specified! Set it in submit config or user_config.")
 
-        mc_datasets, data_datasets = self._setup_local_inputs(ntuple_location)
+        mc_datasets, data_datasets = self._setup_local_inputs(ntuple_location, n_debug=n_debug)
 
         self.processors_graph.draw(f"{self.analysis_config.common.results_path}/{self.config_name}_graph.svg")
 
