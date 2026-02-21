@@ -144,7 +144,9 @@ class MergedHistsBuilder:
                 raise ValueError(f"Variation '{variation}' not found for variable '{variable}' in dataset '{dataset}'.")
 
             if variable not in ds_hists[variation]:
-                raise ValueError(f"Variable '{variable}' not found in dataset '{dataset}'.")
+                raise ValueError(
+                    f"Variable '{variable}' not found in dataset '{dataset}'. Have: {list(ds_hists[variation].keys())}."
+                )
 
             dataset_hists[dataset] = ds_hists[variation][variable]
 

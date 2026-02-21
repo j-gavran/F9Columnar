@@ -659,6 +659,9 @@ def get_root_dataloader(
         dl_workers = 0
         logging.info(f"Using single-threaded DataLoader, setting num_workers to {dl_workers}.")
 
+    if dl_workers == 0:
+        dataloader_kwargs.pop("prefetch_factor", None)
+
     root_dataloader = DataLoader(
         root_iterable_dataset,
         batch_size=None,
