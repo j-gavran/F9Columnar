@@ -485,12 +485,11 @@ class Hdf5IterableDataset(IterableDataset):
         self.total_stage_split: int = 0
 
         if stage_split_piles is not None:
-            if isinstance(stage_split_piles[list(stage_split_piles.keys())[0]], list):
-                self.stage_idx, self.total_stage_split = self._get_stage_split_piles_from_lst(stage_split_piles, stage)  # type: ignore
-            elif isinstance(stage_split_piles[list(stage_split_piles.keys())[0]], int):
-                self.stage_idx, self.total_stage_split = self._get_stage_split_piles_from_int(stage_split_piles, stage)  # type: ignore
+            if isinstance(stage_split_piles[list(stage_split_piles.keys())[0]], int):
+                self.stage_idx, self.total_stage_split = self._get_stage_split_piles_from_int(stage_split_piles, stage)  # type: ignore[arg-type]
             else:
-                raise TypeError("stage_split_piles must be a dictionary with lists or integers as values!")
+                logging.info("Using custom stage split piles.")
+                self.stage_idx, self.total_stage_split = self._get_stage_split_piles_from_lst(stage_split_piles, stage)  # type: ignore[arg-type]
 
         self.processors = processors
         self.metadata: dict[str, dict[str, Any]] = {}
@@ -511,8 +510,8 @@ class Hdf5IterableDataset(IterableDataset):
     def _get_stage_split_piles_from_lst(
         self, stage_split_piles: dict[str, list[int]], stage: str
     ) -> tuple[list[int], int]:
-        valid_idx = stage_split_piles[stage]
-        return valid_idx, sum([len(v) for v in stage_split_piles.values()])
+        valid_idx = list(stage_split_piles[stage])
+        return valid_idx, len(valid_idx)
 
     def _get_stage_split_piles_from_int(self, stage_split_piles: dict[str, int], stage: str) -> tuple[list[int], int]:
         _split_n_piles, current_idx = {}, 0

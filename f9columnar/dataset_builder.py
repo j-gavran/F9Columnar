@@ -108,7 +108,7 @@ class RootPhysicsDataset(PhysicsDataset):
             filter_name=self.dataloader_config.pop("filter_name", None),
             root_files_desc_dct=self.file_desc_dct,
             partition_size=self.dataloader_config.pop("partition_size", None),
-            **self.dataloader_config,
+            dataloader_kwargs=self.dataloader_config,
         )
 
         return self
@@ -275,7 +275,7 @@ class NtuplePhysicsDataset(PhysicsDataset):
             root_files_desc_dct=self.file_desc_dct,
             partition_size=self.dataloader_config.pop("partition_size", None),
             file_entry_ranges=root_file_ranges,
-            **self.dataloader_config,
+            dataloader_kwargs=self.dataloader_config,
         )
 
         return self
@@ -362,7 +362,7 @@ class NtupleMergedPhysicsDataset:
             filter_name=self.dataloader_config.pop("filter_name", None),
             root_files_desc_dct=self.file_desc_dct,
             partition_size=self.dataloader_config.pop("partition_size", None),
-            **self.dataloader_config,
+            dataloader_kwargs=self.dataloader_config,
         )
 
         return self

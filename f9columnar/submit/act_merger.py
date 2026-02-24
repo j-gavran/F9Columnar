@@ -56,7 +56,7 @@ class ProcessDirectory:
 
 
 class ActMerger:
-    def __init__(self, submit_dir: str, job_name, atlas_label: str | None = None) -> None:
+    def __init__(self, submit_dir: str, job_name: str, atlas_label: str | None = None) -> None:
         job_submit_dir = os.path.join(submit_dir, job_name)
 
         self.job_name = job_name

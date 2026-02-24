@@ -50,7 +50,7 @@ def _server_loop(
 
             response_q.put((request_id, output))
 
-    logging.info(f"Inference server on {device} shut down.")
+    logging.info(f"Inference server on {device.split(':')[0]} shut down.")
 
 
 class InferenceServer:

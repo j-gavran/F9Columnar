@@ -53,11 +53,12 @@ class MergedHistsBuilder:
             else:
                 new_hist = hist.Hist(hist.axis.Variable(edges))
 
-            # rebin by finding which old bins correspond to which new bins
+            # assign each old bin to a new bin based on its center
+            old_centers = (old_edges[:-1] + old_edges[1:]) / 2
+            bin_indices = np.searchsorted(edges, old_centers, side="right") - 1
+
             for i in range(len(edges) - 1):
-                new_low, new_high = edges[i], edges[i + 1]
-                # find old bins that overlap with this new bin
-                mask = (old_edges[:-1] >= new_low) & (old_edges[1:] <= new_high)
+                mask = bin_indices == i
 
                 if old_variances is not None:
                     new_hist.view().value[i] = np.sum(old_values[mask])

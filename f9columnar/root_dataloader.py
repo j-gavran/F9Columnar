@@ -648,8 +648,6 @@ def get_root_dataloader(
     if dataloader_kwargs is None:
         dataloader_kwargs = {}
 
-    prefetch_factor = dataloader_kwargs.get("prefetch_factor", None)
-
     if partition_size is None:
         dl_workers = num_workers
     else:
@@ -666,7 +664,6 @@ def get_root_dataloader(
         root_iterable_dataset,
         batch_size=None,
         num_workers=dl_workers,
-        prefetch_factor=prefetch_factor,
         persistent_workers=True if dl_workers > 0 else False,
         **dataloader_kwargs,
     )

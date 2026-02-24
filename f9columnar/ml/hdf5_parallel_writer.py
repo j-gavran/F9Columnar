@@ -38,10 +38,12 @@ class ProcessorArraysHdf5Writer(ArraysHdf5Writer):
 
 
 class Hdf5WriterProcessor(Processor):
+    _skip_auto_count = True
+
     def __init__(
         self,
-        file_path: str,
-        postprocessor_name: str = "hdf5WriterProcessor",
+        output_files_path: str,
+        name: str = "hdf5WriterProcessor",
         flat_column_names: list[str] | None = None,
         jagged_column_names: dict[str, list[str]] | None = None,
         default_chunk_shape: int = 1000,
@@ -53,14 +55,15 @@ class Hdf5WriterProcessor(Processor):
         enforce_dtypes: dict[str, str] | None = None,
         full_metadata: bool = False,
         max_workers: int | None = None,
+        append: bool = False,
         **hdf5_kwargs,
     ) -> None:
         """HDF5 writer for physics objects. It supports both flat and jagged arrays.
 
         Parameters
         ----------
-        file_path : str
-            Path to the created HDF5 file.
+        output_files_path : str
+            Path to the output HDF5 files.
         postprocessor_name : str, optional
             Name of the postprocessor to use in the graph. Default is "hdf5WriterProcessor".
         flat_column_names : list[str] | None, optional
@@ -96,10 +99,13 @@ class Hdf5WriterProcessor(Processor):
             Default is False.
         max_workers : int, optional
             Number of workers to use for writing the data. Default is 1.
+        append : bool, optional
+            If True, data will be appended to existing datasets if the file already exists. If False (default),
+            existing datasets will be overwritten.
         **hdf5_kwargs : Any
             Additional keyword arguments to be passed to the h5py.File.create_dataset method.
         """
-        super().__init__(name=postprocessor_name)
+        super().__init__(name=name)
         if flat_column_names is not None and len(flat_column_names) == 0:
             logging.warning("flat_column_names is an empty list, no flat arrays will be saved.")
             flat_column_names = None
@@ -119,7 +125,12 @@ class Hdf5WriterProcessor(Processor):
         else:
             logging.info("Reduced metadata enabled.")
 
-        self.file_path = file_path
+        if ".hdf5" in output_files_path.lower():
+            raise ValueError("output_files_path should be a directory, not a file path!")
+
+        os.makedirs(output_files_path, exist_ok=True)
+        self.output_files_path = output_files_path
+
         self.chunk_shape = default_chunk_shape
         self.custom_chunk_shape_dct = custom_chunk_shape_dct
 
@@ -138,6 +149,7 @@ class Hdf5WriterProcessor(Processor):
         self.pile_assignment = pile_assignment
         self.enforce_dtypes = enforce_dtypes
         self.full_metadata = full_metadata
+        self.append = append
 
         self.hdf5_kwargs = hdf5_kwargs
 
@@ -239,6 +251,17 @@ class Hdf5WriterProcessor(Processor):
 
         return metadata
 
+    @staticmethod
+    def _get_primitive_from_type(type_obj: Any) -> Any:
+        """Traverse the awkward type hierarchy to find the innermost primitive dtype.
+
+        Handles both flat (N * dtype) and jagged (N * var * dtype) layouts.
+        """
+        content = type_obj.content
+        while not hasattr(content, "primitive"):
+            content = content.content
+        return content.primitive
+
     def _get_flat_dtypes(self, arrays: ak.Array) -> np.dtype:
         dtypes_dct: dict[str, Any] = {"names": [], "formats": []}
 
@@ -254,7 +277,7 @@ class Hdf5WriterProcessor(Processor):
             if self.enforce_dtypes is not None and column_name in self.enforce_dtypes:
                 dtypes_dct["formats"].append(self.enforce_dtypes[column_name])
             else:
-                dtypes_dct["formats"].append(ak.type(arrays[column_name]).content.primitive)
+                dtypes_dct["formats"].append(self._get_primitive_from_type(ak.type(arrays[column_name])))
 
         return np.dtype(dtypes_dct)  # type: ignore
 
@@ -276,7 +299,7 @@ class Hdf5WriterProcessor(Processor):
                 if self.enforce_dtypes is not None and column_name in self.enforce_dtypes:
                     dct["formats"].append(self.enforce_dtypes[column_name])
                 else:
-                    dct["formats"].append(ak.type(arrays[column_name]).content.content.primitive)
+                    dct["formats"].append(self._get_primitive_from_type(ak.type(arrays[column_name])))
 
             dtypes_dct[physics_object_name] = np.dtype(dct)  # type: ignore
 
@@ -290,27 +313,36 @@ class Hdf5WriterProcessor(Processor):
         metadata: dict[str, Any] = {}
 
         for i in self._piles_lst:
-            file_name = os.path.join(os.path.dirname(self.file_path), f"p{i}.hdf5")
+            file_name = os.path.join(self.output_files_path, f"p{i}.hdf5")
             writers.append(ProcessorArraysHdf5Writer(file_name))
 
-        for w in writers:
-            w.create_datasets(
-                dataset_names=["events"],
-                mode="w",
-                shape=(self.chunk_shape,),
-                maxshape=(None,),
-                dtype=dtype,
-                **self.hdf5_kwargs,
-            )
+        self.object_piles_info_dct["events"] = {}
+
+        for p, w in zip(self._piles_lst, writers):
+            if self.append and os.path.isfile(w.file_path):
+                with h5py.File(w.file_path, "r") as f:
+                    existing_size = f["events"].shape[0]
+
+                self.object_piles_info_dct["events"][p] = {
+                    "current_idx": existing_size,
+                    "current_shape": existing_size,
+                }
+            else:
+                w.create_datasets(
+                    dataset_names=["events"],
+                    mode="w",
+                    shape=(self.chunk_shape,),
+                    maxshape=(None,),
+                    dtype=dtype,
+                    **self.hdf5_kwargs,
+                )
+                self.object_piles_info_dct["events"][p] = {
+                    "current_idx": 0,
+                    "current_shape": self.chunk_shape,
+                }
+                self._writers_with_new_datasets.add(w.file_path)
 
         metadata["events_columns"] = self.flat_column_names
-
-        self.object_piles_info_dct["events"] = {}
-        for p in self._piles_lst:
-            self.object_piles_info_dct["events"][p] = {
-                "current_idx": 0,
-                "current_shape": self.chunk_shape,
-            }
 
         self.object_column_names_dct["events"] = self.flat_column_names
 
@@ -335,32 +367,48 @@ class Hdf5WriterProcessor(Processor):
         for i, (physics_object_name, physics_object_column_names) in enumerate(self.jagged_column_names.items()):
             if i == 0 and not has_writers:
                 for p in self._piles_lst:
-                    file_name = os.path.join(os.path.dirname(self.file_path), f"p{p}.hdf5")
+                    file_name = os.path.join(self.output_files_path, f"p{p}.hdf5")
                     writers.append(ProcessorArraysHdf5Writer(file_name))
 
             max_length = self.max_lengths[physics_object_name]
             physics_object_dtype = dtype[physics_object_name]
 
-            mode = "a" if has_writers or i != 0 else "w"
+            self.object_piles_info_dct[physics_object_name] = {}
 
-            for w in writers:
-                w.create_datasets(
-                    dataset_names=[physics_object_name],
-                    mode=mode,
-                    shape=(self.chunk_shape, max_length),
-                    maxshape=(None, max_length),
-                    dtype=physics_object_dtype,
-                    **self.hdf5_kwargs,
-                )
+            for p, w in zip(self._piles_lst, writers):
+                file_exists = self.append and os.path.isfile(w.file_path)
+                if file_exists:
+                    with h5py.File(w.file_path, "r") as f:
+                        dataset_exists = physics_object_name in f
+                else:
+                    dataset_exists = False
+
+                if dataset_exists:
+                    with h5py.File(w.file_path, "r") as f:
+                        existing_size = f[physics_object_name].shape[0]
+
+                    self.object_piles_info_dct[physics_object_name][p] = {
+                        "current_idx": existing_size,
+                        "current_shape": existing_size,
+                    }
+                else:
+                    mode = "a" if has_writers or i != 0 else "w"
+                    w.create_datasets(
+                        dataset_names=[physics_object_name],
+                        mode=mode,
+                        shape=(self.chunk_shape, max_length),
+                        maxshape=(None, max_length),
+                        dtype=physics_object_dtype,
+                        **self.hdf5_kwargs,
+                    )
+                    self.object_piles_info_dct[physics_object_name][p] = {
+                        "current_idx": 0,
+                        "current_shape": self.chunk_shape,
+                    }
+                    self._writers_with_new_datasets.add(w.file_path)
 
             metadata[f"{physics_object_name}_columns"] = physics_object_column_names
 
-            self.object_piles_info_dct[physics_object_name] = {}
-            for p in self._piles_lst:
-                self.object_piles_info_dct[physics_object_name][p] = {
-                    "current_idx": 0,
-                    "current_shape": self.chunk_shape,
-                }
             piles_metadata[physics_object_name] = [f"p{i}" for i in self._piles_lst]
 
             self.object_column_names_dct[physics_object_name] = physics_object_column_names
@@ -450,6 +498,8 @@ class Hdf5WriterProcessor(Processor):
         self._current_dataset_name = dataset_name
 
         if not self._created_datasets:
+            self._writers_with_new_datasets: set[str] = set()
+
             if self.write_flat:
                 flat_dtypes = self._get_flat_dtypes(arrays)
                 events_metadata = self._create_events_datasets(flat_dtypes)
@@ -465,7 +515,8 @@ class Hdf5WriterProcessor(Processor):
             metadata = self._make_metadata(events_metadata, jagged_metadata)
 
             for w in self.writers:
-                w.add_metadata(metadata)
+                if w.file_path in self._writers_with_new_datasets:
+                    w.add_metadata(metadata)
 
             self._created_datasets = True
 
@@ -515,8 +566,8 @@ class Hdf5WriterProcessor(Processor):
 
             writer.add_data(chunk_arrays_dct, current_dataset_name, idx=(start_idx, stop_idx), resize=resize)
 
-    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        if len(arrays) == 0:
+    def run(self, arrays: ak.Array | None) -> dict[str, ak.Array | None]:
+        if arrays is None or len(arrays) == 0:
             return {"arrays": arrays}
 
         worker_id = self.reports["worker_id"]  # type: ignore[index]

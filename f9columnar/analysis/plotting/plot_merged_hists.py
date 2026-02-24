@@ -165,7 +165,7 @@ class MergedHistsPlotter:
                     ylabel=ylabel,
                 )
 
-        ax.legend(loc="upper right", fontsize=8, ncol=2)
+        ax.legend(loc="upper right", fontsize=10, ncol=2)
 
         w, h = plot_config.figsize_inch
         if ax_comparison is None:
@@ -213,6 +213,10 @@ class MergedHistsPlotter:
                 fontsize=11,
                 ax=ax,
             )
+
+        if plot_config.title is not None:
+            title_loc = plot_config.title_loc if plot_config.title_loc is not None else "center"
+            ax.set_title(plot_config.title, loc=title_loc, fontsize=12)
 
         if save_path is not None:
             fig.tight_layout()

@@ -43,6 +43,7 @@ from f9columnar.analysis.truth_matching import LeptonTruthMatching
 from f9columnar.analysis.utils import get_year_from_campaign
 from f9columnar.arrays import ArraysProcessor
 from f9columnar.dataset_builder import NtupleDatasetBuilder, RootPhysicsDataset
+from f9columnar.ml.hdf5_parallel_writer import Hdf5WriterProcessor as MLHdf5WriterProcessor
 from f9columnar.processors import (
     CheckpointPostprocessor,
     CheckpointProcessor,
@@ -86,6 +87,7 @@ ANALYSIS_PROCESSORS = {
     "CheckpointProcessor": CheckpointProcessor,
     "ArraysProcessor": ArraysProcessor,
     "RootWriterPostprocessor": RootWriterPostprocessor,
+    "MLHdf5WriterProcessor": MLHdf5WriterProcessor,
 }
 
 
@@ -777,6 +779,7 @@ class PreselectionPhysicsAnalysis:
             raise ValueError("Analysis config must be built before setting up local inputs!")
 
         valid_years = set(self.analysis_config.samples.years)
+        valid_campaigns = set(self.analysis_config.samples.campaigns)
 
         for dataset_campaign, files in grouped_files.items():
             is_data = "data" in dataset_campaign.lower()
@@ -792,7 +795,12 @@ class PreselectionPhysicsAnalysis:
                     raise RuntimeError(f"Could not extract campaign from dataset campaign: {dataset_campaign}")
                 year = get_year_from_campaign(campaign)
 
-            if year not in valid_years:
+            if is_data and year not in valid_years:
+                logging.warning(f"Skipping data dataset '{dataset_campaign}' with year {year} not in config.")
+                continue
+
+            if not is_data and campaign not in valid_campaigns:
+                logging.warning(f"Skipping MC dataset '{dataset_campaign}' with campaign '{campaign}' not in config.")
                 continue
 
             if year in {15, 16, 1516, 17, 18}:

@@ -84,6 +84,8 @@ class DataLoaderConfig(BaseConfig):
     step_size: int = -1
     key: str = ""
     num_workers: int = 1
+    prefetch_factor: int = 2
+    pin_memory: bool = False
 
     @classmethod
     def required(self) -> set[str]:
@@ -259,6 +261,8 @@ class PlotConfig(BaseConfig):
     hist_edges: list[float] | np.ndarray | None = None
     xlabel: str | None = None
     ylabel: str | None = None
+    title: str | None = None
+    title_loc: str | None = None
     mc_only: bool = False
     data_only: bool = False
     group_key: str | None = None
@@ -423,10 +427,14 @@ class AnalysisConfigBuilder:
         if dataloader_dct is None:
             raise ValueError("DataLoader configuration not found in config file!")
 
+        self._check_config(dataloader_dct, DataLoaderConfig)
+
         return DataLoaderConfig(
             step_size=dataloader_dct["step_size"],
             key=dataloader_dct["key"],
             num_workers=dataloader_dct.get("num_workers", 1),
+            prefetch_factor=dataloader_dct.get("prefetch_factor", 2),
+            pin_memory=dataloader_dct.get("pin_memory", False),
         )
 
     def _build_submit_config(self, raw_config: dict[str, Any]) -> SubmitConfig:
