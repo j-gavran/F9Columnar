@@ -838,46 +838,218 @@ class SingleMuonFakesTrigger(TriggerProcessor):
         return {"arrays": arrays}
 
 
+class SingleLeptonTrigger(TriggerProcessor):
+    triggers: list[Trigger] = [
+        # 2015
+        Trigger(
+            "HLT_e24_lhmedium_L1EM20VH",
+            year=15,
+            leg1_eff="SINGLE_E_2015_e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose_2016_2018_e26_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e60_lhmedium",
+            year=15,
+            leg1_eff="SINGLE_E_2015_e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose_2016_2018_e26_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e120_lhloose",
+            year=15,
+            leg1_eff="SINGLE_E_2015_e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose_2016_2018_e26_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu20_iloose_L1MU15",
+            year=15,
+            leg1_eff="HLT_mu20_iloose_L1MU15_OR_HLT_mu40",
+        ),
+        Trigger(
+            "HLT_mu40",
+            year=15,
+            leg1_eff="HLT_mu20_iloose_L1MU15_OR_HLT_mu40",
+        ),
+        # 2016
+        Trigger(
+            "HLT_e26_lhtight_nod0_ivarloose",
+            year=16,
+            leg1_eff="SINGLE_E_2015_e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose_2016_2018_e26_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e60_lhmedium_nod0",
+            year=16,
+            leg1_eff="SINGLE_E_2015_e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose_2016_2018_e26_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e140_lhloose_nod0",
+            year=16,
+            leg1_eff="SINGLE_E_2015_e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose_2016_2018_e26_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu26_ivarmedium",
+            year=16,
+            leg1_eff="HLT_mu26_ivarmedium_OR_HLT_mu50",
+        ),
+        Trigger(
+            "HLT_mu50",
+            year=16,
+            leg1_eff="HLT_mu26_ivarmedium_OR_HLT_mu50",
+        ),
+        # 2017 (same as 2016)
+        Trigger(
+            "HLT_e26_lhtight_nod0_ivarloose",
+            year=17,
+            leg1_eff="SINGLE_E_2015_e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose_2016_2018_e26_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e60_lhmedium_nod0",
+            year=17,
+            leg1_eff="SINGLE_E_2015_e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose_2016_2018_e26_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e140_lhloose_nod0",
+            year=17,
+            leg1_eff="SINGLE_E_2015_e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose_2016_2018_e26_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu26_ivarmedium",
+            year=17,
+            leg1_eff="HLT_mu26_ivarmedium_OR_HLT_mu50",
+        ),
+        Trigger(
+            "HLT_mu50",
+            year=17,
+            leg1_eff="HLT_mu26_ivarmedium_OR_HLT_mu50",
+        ),
+        # 2018 (same as 2016)
+        Trigger(
+            "HLT_e26_lhtight_nod0_ivarloose",
+            year=18,
+            leg1_eff="SINGLE_E_2015_e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose_2016_2018_e26_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e60_lhmedium_nod0",
+            year=18,
+            leg1_eff="SINGLE_E_2015_e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose_2016_2018_e26_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_e140_lhloose_nod0",
+            year=18,
+            leg1_eff="SINGLE_E_2015_e24_lhmedium_L1EM20VH_OR_e60_lhmedium_OR_e120_lhloose_2016_2018_e26_lhtight_nod0_ivarloose_OR_e60_lhmedium_nod0_OR_e140_lhloose_nod0",
+            leg1_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu26_ivarmedium",
+            year=18,
+            leg1_eff="HLT_mu26_ivarmedium_OR_HLT_mu50",
+        ),
+        Trigger(
+            "HLT_mu50",
+            year=18,
+            leg1_eff="HLT_mu26_ivarmedium_OR_HLT_mu50",
+        ),
+    ]
+
+    def __init__(
+        self,
+        name: str = "singleLeptonTrigger",
+        el_id: str | None = None,
+        el_iso: str | None = None,
+        mu_reco: str | None = None,
+        use_sf: bool = True,
+        trigger_match: bool = True,
+        prescale: bool = False,
+        disable_variations: bool = False,
+    ) -> None:
+        super().__init__(name, use_sf, trigger_match, prescale, disable_variations)
+        self.set_working_points(el_id=el_id, el_iso=el_iso, mu_reco=mu_reco)
+        self.set_trigger_branches()
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        arrays = self.run_triggers(arrays)
+        return {"arrays": arrays}
+
+
 class SingleTauTrigger(TriggerProcessor):
     triggers: list[Trigger] = [
         # 2015
-        Trigger("HLT_tau25_medium1_tracktwo", year=15),
-        Trigger("HLT_tau35_medium1_tracktwo", year=15),
+        Trigger(
+            "HLT_tau25_medium1_tracktwo",
+            year=15,
+            leg1_eff="HLT_tau25_medium1_tracktwo",
+        ),
+        Trigger(
+            "HLT_tau35_medium1_tracktwo",
+            year=15,
+            leg1_eff="HLT_tau35_medium1_tracktwo",
+        ),
         # 2016
-        Trigger("HLT_tau25_medium1_tracktwo", year=16),
-        Trigger("HLT_tau35_medium1_tracktwo", year=16),
-        Trigger("HLT_tau50_medium1_tracktwo_L1TAU12", year=16),
-        Trigger("HLT_tau80_medium1_tracktwo_L1TAU60", year=16),
+        Trigger(
+            "HLT_tau25_medium1_tracktwo",
+            year=16,
+            leg1_eff="HLT_tau25_medium1_tracktwo",
+        ),
+        Trigger(
+            "HLT_tau35_medium1_tracktwo",
+            year=16,
+            leg1_eff="HLT_tau35_medium1_tracktwo",
+        ),
+        Trigger(
+            "HLT_tau50_medium1_tracktwo_L1TAU12",
+            year=16,
+            leg1_eff="HLT_tau50L1TAU12_medium1_tracktwo",
+        ),
+        Trigger(
+            "HLT_tau80_medium1_tracktwo_L1TAU60",
+            year=16,
+            leg1_eff="HLT_tau80L1TAU60_medium1_tracktwo",
+        ),
         # 2017
-        Trigger("HLT_tau25_medium1_tracktwo", year=17),
-        Trigger("HLT_tau35_medium1_tracktwo", year=17),
-        Trigger("HLT_tau50_medium1_tracktwo_L1TAU12", year=17),
-        Trigger("HLT_tau80_medium1_tracktwo_L1TAU60", year=17),
+        Trigger(
+            "HLT_tau25_medium1_tracktwo",
+            year=17,
+            leg1_eff="HLT_tau25_medium1_tracktwo",
+        ),
+        Trigger(
+            "HLT_tau35_medium1_tracktwo",
+            year=17,
+            leg1_eff="HLT_tau35_medium1_tracktwo",
+        ),
+        Trigger(
+            "HLT_tau50_medium1_tracktwo_L1TAU12",
+            year=17,
+            leg1_eff="HLT_tau50L1TAU12_medium1_tracktwo",
+        ),
+        Trigger(
+            "HLT_tau80_medium1_tracktwo_L1TAU60",
+            year=17,
+            leg1_eff="HLT_tau80L1TAU60_medium1_tracktwo",
+        ),
         # 2018
-        Trigger("HLT_tau25_medium1_tracktwoEF", year=18),
-        Trigger("HLT_tau35_medium1_tracktwoEF", year=18),
-        Trigger("HLT_tau80_medium1_tracktwoEF_L1TAU60", year=18),
-        # 2022
-        Trigger("HLT_tau20_mediumRNN_tracktwoMVA", year=22),
-        Trigger("HLT_tau25_mediumRNN_tracktwoMVA", year=22),
-        Trigger("HLT_tau35_mediumRNN_tracktwoMVA", year=22),
-        Trigger("HLT_tau40_mediumRNN_tracktwoMVA", year=22),
-        Trigger("HLT_tau60_mediumRNN_tracktwoMVA", year=22),
-        Trigger("HLT_tau80_mediumRNN_tracktwoMVA", year=22),
-        # 2023
-        Trigger("HLT_tau20_mediumRNN_tracktwoMVA", year=23),
-        Trigger("HLT_tau25_mediumRNN_tracktwoMVA", year=23),
-        Trigger("HLT_tau35_mediumRNN_tracktwoMVA", year=23),
-        Trigger("HLT_tau40_mediumRNN_tracktwoMVA", year=23),
-        Trigger("HLT_tau60_mediumRNN_tracktwoMVA", year=23),
-        Trigger("HLT_tau80_mediumRNN_tracktwoMVA", year=23),
-        # 2024
-        Trigger("HLT_tau20_mediumRNN_tracktwoMVA", year=24),
-        Trigger("HLT_tau25_mediumRNN_tracktwoMVA", year=24),
-        Trigger("HLT_tau35_mediumRNN_tracktwoMVA", year=24),
-        Trigger("HLT_tau40_mediumRNN_tracktwoMVA", year=24),
-        Trigger("HLT_tau60_mediumRNN_tracktwoMVA", year=24),
-        Trigger("HLT_tau80_mediumRNN_tracktwoMVA", year=24),
+        Trigger(
+            "HLT_tau25_medium1_tracktwoEF",
+            year=18,
+            leg1_eff="HLT_tau25_medium1_tracktwoEF",
+        ),
+        Trigger(
+            "HLT_tau35_medium1_tracktwoEF",
+            year=18,
+            leg1_eff="HLT_tau35_medium1_tracktwoEF",
+        ),
+        Trigger(
+            "HLT_tau80_medium1_tracktwoEF_L1TAU60",
+            year=18,
+            leg1_eff="HLT_tau80L1TAU60_medium1_tracktwoEF",
+        ),
     ]
 
     def __init__(
