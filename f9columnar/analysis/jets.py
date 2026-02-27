@@ -28,6 +28,9 @@ class JetSelection(Processor):
         self.n_jet = self._normalize_multiplicity(n_jet) if n_jet is not None else None
         self.forward_jets = forward_jets
 
+        if self.pt_cut is not None:
+            self.pt_cut = self.pt_cut * 1000.0
+
         if not self.sel_jet and self.n_jet is None and self.pt_cut is None:
             raise ValueError("At least one of sel_jet, pt_cut, or n_jet must be specified!")
 

@@ -15,7 +15,6 @@
         "--disable-error-code=import-untyped",
         "--ignore-missing-imports"
     ],
-    "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python3",
     "python.terminal.activateEnvironment": true,
     "python.testing.pytestArgs": [
         "."

@@ -10,6 +10,7 @@ import pandas as pd
 import uproot
 
 from f9columnar.utils.helpers import load_json
+from f9columnar.utils.loggers import get_progress
 from f9columnar.utils.regex_helpers import (
     extract_campaign_from_file,
     extract_dsid_from_file,
@@ -62,7 +63,7 @@ class HistMCFile:
         with uproot.open(self.file_path) as root_file:
             weight_key = None
             for k in root_file.keys():
-                if "CutBookkeeper" in k:
+                if "CutBookkeeper" in k and "NOSYS" in k:  # TODO: handle theory systematics
                     weight_key = k
                     break
 
@@ -175,8 +176,11 @@ class RucioHistDataset:
         if len(data_files) == 0:
             raise ValueError("No data files found in dataset path!")
 
-        for data_file in data_files:
-            self._setup_hist_files(data_file, n_events_dct=n_events_dct)
+        with get_progress(transient=True) as progress:
+            task = progress.add_task(f"Setting up {self._full_dataset_name.split('.')[-2]}", total=len(data_files))
+            for data_file in data_files:
+                self._setup_hist_files(data_file, n_events_dct=n_events_dct)
+                progress.advance(task)
 
     @property
     def dataset_name(self) -> str:
@@ -231,7 +235,12 @@ class RucioHistDataset:
 
 class RucioDB:
     def __init__(
-        self, data_path: str | None = None, latest: bool = True, merge: bool = True, add_n_events: bool = True
+        self,
+        data_path: str | None = None,
+        metadata_path: str | None = None,
+        latest: bool = True,
+        merge: bool = True,
+        add_n_events: bool = True,
     ) -> None:
         """A database manager for Rucio histogram datasets (metadata).
 
@@ -250,6 +259,8 @@ class RucioDB:
         data_path : str or None, optional
             Path to the root directory containing histogram datasets. If None, the path
             is read from the COLUMNAR_DATA_PATH environment variable. Default is None.
+        metadata_path : str or None, optional
+            Path to the directory containing metadata files. If None, uses data_path. Default is None.
         latest : bool, optional
             If True, only keeps the latest version of each dataset when multiple versions
             exist. Versions are determined lexicographically. Default is True.
@@ -294,6 +305,8 @@ class RucioDB:
         else:
             self.data_path = data_path
 
+        self.metadata_path = metadata_path if metadata_path is not None else self.data_path
+
         self.latest = latest
         self.merge = merge
         self.add_n_events = add_n_events
@@ -301,12 +314,12 @@ class RucioDB:
         self.datasets: list[RucioHistDataset] = []
 
     def _build_hists(self, hists_dir: str = "hists") -> Self:
-        hists_path = f"{self.data_path}/{hists_dir}"
+        hists_path = f"{self.metadata_path}/{hists_dir}"
         hists_dirs = glob(f"{hists_path}/*/", recursive=True)
 
         if self.add_n_events:
             logging.info("Loading number of events.")
-            n_events_dct = load_json(f"{self.data_path}/events_per_file.json")["n_events"]
+            n_events_dct = load_json(f"{self.metadata_path}/events_per_file.json")["n_events"]
         else:
             n_events_dct = None
 
@@ -351,7 +364,7 @@ class RucioDB:
             rucio_df = rucio_df.replace({"NULL": np.nan})
             return rucio_df
 
-        logging.info("Building Rucio DB from Rucio hists datasets.")
+        logging.info(f"Building Rucio DB from Rucio hists datasets using {self.metadata_path} metadata.")
         self._build_hists(hists_dir=hists_dir)
 
         df_lst = []

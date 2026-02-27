@@ -8,12 +8,18 @@ from io import StringIO
 import pandas as pd
 import uproot
 
+from f9columnar.analysis.rucio.clean_metadata import clean_metadata_root_files
 from f9columnar.utils.helpers import dump_json, load_json
 from f9columnar.utils.loggers import get_progress
 
 
 class RucioHandler:
-    def __init__(self, data_path: str | None = None, dataset_scope: str | None = None) -> None:
+    def __init__(
+        self,
+        data_path: str | None = None,
+        metadata_path: str | None = None,
+        dataset_scope: str | None = None,
+    ) -> None:
         """Handler for managing Rucio data downloads and operations.
 
         This class provides utilities for downloading and managing datasets from Rucio,
@@ -24,6 +30,8 @@ class RucioHandler:
         data_path : str or None, optional
             Path where data will be stored. If None, uses the COLUMNAR_DATA_PATH
             environment variable. Default is None.
+        metadata_path : str or None, optional
+            Path where metadata will be stored. If None, uses the same path as data_path. Default is None.
         dataset_scope : str or None, optional
             Rucio sample identifier string. If None, uses the COLUMNAR_RUCIO_DATASET_SCOPE
             environment variable. Default is None.
@@ -68,6 +76,8 @@ class RucioHandler:
         else:
             self.data_path = data_path
 
+        self.metadata_path = metadata_path if metadata_path is not None else self.data_path
+
         if dataset_scope is None:
             env_dataset_scope = os.environ.get("COLUMNAR_RUCIO_DATASET_SCOPE", None)
 
@@ -81,7 +91,7 @@ class RucioHandler:
         os.makedirs(self.data_path, exist_ok=True)
 
     def get_hists_dids(self) -> list[str]:
-        hists_path = f"{self.data_path}/hists"
+        hists_path = f"{self.metadata_path}/hists"
         os.makedirs(hists_path, exist_ok=True)
 
         dids_file_path = f"{hists_path}/hists_dids.txt"
@@ -124,12 +134,12 @@ class RucioHandler:
 
         return dids
 
-    def get_hists(self) -> list[str]:
-        hists_path = f"{self.data_path}/hists"
+    def get_hists(self, overwrite: bool = False, clean_patterns: list[str] | None = None) -> list[str]:
+        hists_path = f"{self.metadata_path}/hists"
 
         hists_dirs = glob(f"{hists_path}/*/", recursive=True)
 
-        if len(hists_dirs) > 0:
+        if len(hists_dirs) > 0 and not overwrite:
             logging.info("Hists metadata already downloaded.")
             return hists_dirs
 
@@ -156,10 +166,14 @@ class RucioHandler:
         if len(hists_dirs) == 0:
             raise ValueError("No hists downloaded!")
 
+        if clean_patterns is not None:
+            logging.info("Cleaning metadata root files.")
+            clean_metadata_root_files(hists_path, clean_patterns)
+
         return hists_dirs
 
     def make_rse_files(self, rse: str = "SIGNET_LOCALGROUPDISK") -> list[str]:
-        rse_file_path = f"{self.data_path}/rse_files.txt"
+        rse_file_path = f"{self.metadata_path}/rse_files.txt"
 
         if not os.path.exists(rse_file_path):
             logging.info("Generating RSE files list using Rucio.")
@@ -188,9 +202,9 @@ class RucioHandler:
         return rse_files
 
     def get_replicas(self, rse: str = "SIGNET_LOCALGROUPDISK") -> pd.DataFrame:
-        if os.path.exists(f"{self.data_path}/rucio_replicas.csv"):
+        if os.path.exists(f"{self.metadata_path}/rucio_replicas.csv"):
             logging.info("Rucio replicas file already exists.")
-            return pd.read_csv(f"{self.data_path}/rucio_replicas.csv")
+            return pd.read_csv(f"{self.metadata_path}/rucio_replicas.csv")
 
         hists_dirs = self.get_hists()
 
@@ -244,7 +258,7 @@ class RucioHandler:
         progress.stop()
 
         full_df = pd.concat(dfs, ignore_index=True)
-        full_df.to_csv(f"{self.data_path}/rucio_replicas.csv", index=False)
+        full_df.to_csv(f"{self.metadata_path}/rucio_replicas.csv", index=False)
 
         return full_df
 
@@ -282,7 +296,7 @@ class RucioHandler:
         return file_lst
 
     def get_events_per_file(self) -> dict[str, int]:
-        file_path = f"{self.data_path}/events_per_file.json"
+        file_path = f"{self.metadata_path}/events_per_file.json"
 
         if os.path.exists(file_path):
             logging.info("Events per file data already exists.")
@@ -292,15 +306,36 @@ class RucioHandler:
 
         logging.info("Getting events per file from histogram metadata.")
 
+        progress = get_progress()
+        progress.start()
+        task = progress.add_task("Counting events per file", total=len(hists_dirs))
+
         events_per_file: dict[str, int] = {}
         for hist_dir in hists_dirs:
             root_files = glob(f"{hist_dir}/*.tree_metadata.root", recursive=True)
+            subtask = progress.add_task("Reading root files", total=len(root_files))
 
             for root_file in root_files:
                 with uproot.open(root_file) as f:
-                    events_per_file[root_file] = int(f["EventLoop_EventCount"].values()[-1])
+                    has_event_count = False
+                    for k in f.keys():
+                        if "EventLoop_EventCount" in k:
+                            events_per_file[root_file] = int(f[k].values()[-1])
+                            has_event_count = True
+                            break
 
-        dump_json({"n_events": events_per_file}, f"{self.data_path}/events_per_file.json")
+                    if not has_event_count:
+                        logging.warning(f"Setting event count to 0 for {root_file}. No EventLoop_EventCount found.")
+                        events_per_file[root_file] = 0
+
+                progress.advance(subtask)
+
+            progress.remove_task(subtask)
+            progress.advance(task)
+
+        progress.stop()
+
+        dump_json({"n_events": events_per_file}, f"{self.metadata_path}/events_per_file.json")
 
         return events_per_file
 

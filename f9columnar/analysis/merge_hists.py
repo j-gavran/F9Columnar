@@ -21,6 +21,44 @@ class MergedHistsBuilder:
         self.merged_hists = load_pickle(saved_hists_path)
         self.ds_handler = DatasetHandler(sample_datasets=sample_datasets)
 
+    def print_summary(self) -> None:
+        from rich.console import Console
+        from rich.table import Table
+
+        console = Console()
+
+        groups: dict[str, dict] = {}
+        for dataset, group_hists in sorted(self.merged_hists.items()):
+            if not isinstance(group_hists, dict):
+                entry = groups.setdefault("_ungrouped", {"datasets": [], "variations": set(), "variables": set()})
+                entry["datasets"].append(dataset)
+                continue
+            for group_key, variations in sorted(group_hists.items()):
+                entry = groups.setdefault(group_key, {"datasets": [], "variations": set(), "variables": set()})
+                entry["datasets"].append(dataset)
+                if not isinstance(variations, dict):
+                    continue
+                entry["variations"].update(variations.keys())
+                first_val = next(iter(variations.values()))
+                if isinstance(first_val, dict):
+                    entry["variables"].update(first_val.keys())
+
+        for group_key, info in groups.items():
+            table = Table(title=f"Group key — {group_key}", show_lines=True)
+            table.add_column("Datasets", style="cyan")
+            table.add_column("Variations", style="yellow")
+            table.add_column("Variables", style="magenta")
+            datasets_str = "\n".join(info["datasets"])
+            var_names = sorted(info["variations"])
+            n_var = len(var_names)
+            var_str = "\n".join(var_names[:5])
+            if n_var > 5:
+                var_str += f"\n... ({n_var} total)"
+            variables_str = "\n".join(sorted(info["variables"]))
+            table.add_row(datasets_str, var_str, variables_str)
+            console.print(table)
+            console.print()
+
     @staticmethod
     def transform_hist(
         h: hist.Hist,

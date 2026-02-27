@@ -36,6 +36,7 @@ class SamplesConfigBuilder:
     def __init__(
         self,
         data_path: str | None = None,
+        metadata_path: str | None = None,
         df_id: str = "hists",
         force: bool = False,
         dump_to_yaml: bool = True,
@@ -52,6 +53,8 @@ class SamplesConfigBuilder:
         data_path : str or None, optional
             Path to the data directory. If None, uses COLUMNAR_DATA_PATH
             environment variable.
+        metadata_path : str or None, optional
+            Path to the metadata directory. If None, uses data_path.
         df_id : str, default="hists"
             Identifier for the DataFrame to load from RucioDB.
         force : bool, default=False
@@ -94,9 +97,11 @@ class SamplesConfigBuilder:
         else:
             self.data_path = data_path
 
+        self.metadata_path = metadata_path if metadata_path is not None else self.data_path
+
         self.dump_to_yaml = dump_to_yaml
 
-        self.rucio_db = RucioDB(self.data_path).to_dataframe(df_id, force, hists_dir)
+        self.rucio_db = RucioDB(self.data_path, self.metadata_path).to_dataframe(df_id, force, hists_dir)
         self.default_config: SamplesConfig | None = None
 
     def load_default_config(self) -> SamplesConfig:

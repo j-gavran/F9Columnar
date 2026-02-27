@@ -46,7 +46,12 @@ class RootFile:
 
         self.file_name = f"{self.file_name}:{self.key}"
 
-    def open(self) -> uproot.TTree:
+    def open_metadata(self) -> RootFile:
+        with uproot.open(self.file_name, object_cache=None, array_cache=None) as root_file:
+            self.num_entries = root_file.num_entries
+        return self
+
+    def open(self) -> RootFile:
         self.tree = uproot.open(self.file_name)
         self.num_entries = self.tree.num_entries
         return self
@@ -81,7 +86,7 @@ class RootFiles:
                 raise ValueError(f"Key {self.key} is not a valid type.")
 
             try:
-                root_file = root_file.open()
+                root_file = root_file.open_metadata()
             except KeyInFileError:
                 logging.warning(f"Key {self.key} not found in file {os.path.basename(file_name)}. Skipping...")
                 continue
@@ -114,8 +119,6 @@ class RootFiles:
             else:
                 num_entries = total_entries
                 self.entry_ranges_dct[file_name] = (0, total_entries)
-
-            root_file.close()
 
             if num_entries == 0:
                 logging.warning(f"File {os.path.basename(file_name)} has zero entries. Skipping...")
@@ -217,15 +220,27 @@ class UprootIteratorsDfMaker:
 
         jobs_idx_split = np.array_split(np.arange(len(self.files)), self.prepare_num_workers)
 
-        with ProcessPoolExecutor(max_workers=self.prepare_num_workers) as executor:
-            futures = []
-            for job_idx in jobs_idx_split:
-                files_lst = [self.files[i] for i in job_idx]
-                futures.append(executor.submit(self._run_get_root_files, files_lst, self.key, self.file_entry_ranges))
+        if self.prepare_num_workers <= 1:
+            logging.info("Using single-threaded preparation of ROOT files.")
+            root_files_results = [self._run_get_root_files(self.files, self.key, self.file_entry_ranges)]
+        else:
+            logging.info(f"Using {self.prepare_num_workers} workers for parallel preparation of ROOT files.")
+            with ProcessPoolExecutor(max_workers=self.prepare_num_workers) as executor:
+                futures = []
+                for job_idx in jobs_idx_split:
+                    files_lst = [self.files[i] for i in job_idx]
+                    futures.append(
+                        executor.submit(
+                            self._run_get_root_files,
+                            files_lst,
+                            self.key,
+                            self.file_entry_ranges,
+                        )
+                    )
 
-        root_files_results = []
-        for future in futures:
-            root_files_results.append(future.result())
+            root_files_results = []
+            for future in futures:
+                root_files_results.append(future.result())
 
         root_files = self._join_root_files(root_files_results)
 

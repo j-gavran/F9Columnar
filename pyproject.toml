@@ -82,12 +82,7 @@ dev = [
 pygraphviz = ["pygraphviz>=1.14,<2"]
 
 [tool.uv]
-conflicts = [
-    [
-        { extra = "torch-cpu" },
-        { extra = "torch-cuda" },
-    ],
-]
+conflicts = [[{ extra = "torch-cpu" }, { extra = "torch-cuda" }]]
 
 [tool.uv.sources]
 torch = [
@@ -172,3 +167,4 @@ disable_error_code = ["import-untyped"]
 act_submit = "f9columnar.submit.act_submit:main"
 act_monitor = "f9columnar.submit.act_monitor:main"
 make_branches_json = "f9columnar.utils.variations_json:main"
+prepare_analysis_inputs = "f9columnar.analysis.rucio.prepare_inputs:main"

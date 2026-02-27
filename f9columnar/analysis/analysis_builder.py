@@ -553,6 +553,7 @@ class PhysicsAnalysis:
 
         sample_builder = SamplesConfigBuilder(
             data_path=self.analysis_config.common.data_path,
+            metadata_path=self.analysis_config.common.metadata_path,
             df_id="hists",
             force=rebuild_config,
         )
@@ -633,6 +634,7 @@ class PhysicsAnalysis:
             samples_config=self.samples_config,
             xsec_config=self.xsec_config,
             data_path=self.analysis_config.common.data_path,
+            metadata_path=self.analysis_config.common.metadata_path,
             ntuple_location=self.analysis_config.submit.ntuple_location,
             max_root_files=self.analysis_config.submit.max_root_files,
             events_per_job=self.analysis_config.submit.events_per_job,

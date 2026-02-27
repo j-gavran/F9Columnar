@@ -369,8 +369,9 @@ class NtupleMergedPhysicsDataset:
 
 
 class DatasetBuilder(ABC):
-    def __init__(self, data_path: str | None = None) -> None:
+    def __init__(self, data_path: str | None = None, metadata_path: str | None = None) -> None:
         self.data_path = data_path
+        self.metadata_path = metadata_path if metadata_path is not None else data_path
 
     @abstractmethod
     def build_mc_datasets(self):
@@ -409,13 +410,14 @@ class NtupleDatasetBuilder(DatasetBuilder):
         samples_config: SamplesConfig | None = None,
         xsec_config: XsecConfig | None = None,
         data_path: str | None = None,
+        metadata_path: str | None = None,
         ntuple_location: str | None = None,
         max_root_files: int | None = None,
         events_per_job: int | None = None,
         df_id: str = "hists",
         pickle_path: str | None = None,
     ) -> None:
-        super().__init__(data_path)
+        super().__init__(data_path, metadata_path)
 
         if max_root_files is not None and events_per_job is not None:
             raise ValueError("Only one of max_root_files and events_per_job can be set!")
@@ -458,7 +460,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
 
             self.ntuple_location = env_ntuple_location
 
-        rucio_df = RucioDB(self.data_path).to_dataframe(self.df_id)
+        rucio_df = RucioDB(self.data_path, self.metadata_path).to_dataframe(self.df_id)
         self.rucio_df = apply_sample_config_selection(samples_config, rucio_df)
 
         self.xsec_config = xsec_config
@@ -488,6 +490,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
         self.max_root_files = pickle_dct["max_root_files"]
         self.df_id = pickle_dct["df_id"]
         self.data_path = data_path
+        self.metadata_path = pickle_dct["metadata_path"]
 
         return self
 

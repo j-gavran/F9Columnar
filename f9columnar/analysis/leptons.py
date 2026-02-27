@@ -70,7 +70,7 @@ class LeptonSelection(SelectionProcessor):
         el_pt_cut: float | None = None,
         mu_pt_cut: float | None = None,
         tau_pt_cut: float | None = None,
-        high_pt_threshold: float | None = None,
+        mu_high_pt_threshold: float | None = None,
         use_calo_cluster_eta: bool = False,
         prefix: str = "",
     ) -> None:
@@ -78,8 +78,19 @@ class LeptonSelection(SelectionProcessor):
 
         self.sel_el, self.sel_mu, self.sel_tau = sel_el, sel_mu, sel_tau
         self.el_pt_cut, self.mu_pt_cut, self.tau_pt_cut = el_pt_cut, mu_pt_cut, tau_pt_cut
+        self.mu_high_pt_threshold = mu_high_pt_threshold
 
-        self.high_pt_threshold = high_pt_threshold
+        if self.el_pt_cut is not None:
+            self.el_pt_cut = self.el_pt_cut * 1000.0
+
+        if self.mu_pt_cut is not None:
+            self.mu_pt_cut = self.mu_pt_cut * 1000.0
+
+        if self.tau_pt_cut is not None:
+            self.tau_pt_cut = self.tau_pt_cut * 1000.0
+
+        if self.mu_high_pt_threshold is not None:
+            self.mu_high_pt_threshold = self.mu_high_pt_threshold * 1000.0
 
         if self.sel_el and el_pt_cut is not None:
             self.attach_branch(("el_pt_NOSYS", "el_pt"), is_varied=True)
@@ -87,7 +98,7 @@ class LeptonSelection(SelectionProcessor):
         if self.sel_mu and mu_pt_cut is not None:
             self.attach_branch(("mu_pt_NOSYS", "mu_pt"), is_varied=True)
 
-        if self.sel_mu and self.high_pt_threshold is not None:
+        if self.sel_mu and self.mu_high_pt_threshold is not None:
             self.attach_branch(("mu_HighPt_NOSYS", "mu_is_high_pt"), is_varied=True)
             self.attach_branch(("mu_is_high_pt_flag_NOSYS", "is_high_pt_flag"), is_varied=True, is_created=True)
 
@@ -120,17 +131,17 @@ class LeptonSelection(SelectionProcessor):
 
             mask = mask & (np.abs(mu[self.mu_eta]) <= 2.5)
 
-            if self.high_pt_threshold is not None:
-                above_threshold = mu[self.mu_pt] >= self.high_pt_threshold
+            if self.mu_high_pt_threshold is not None:
+                above_threshold = mu[self.mu_pt] >= self.mu_high_pt_threshold
                 # muons below the threshold are always kept
                 # but muons above it must pass the HighPt reconstruction quality
                 mask = mask & ~(above_threshold & (mu[self.mu_is_high_pt] == 0))
 
             arrays["mu"] = mu[mask]
 
-            if self.high_pt_threshold is not None:
+            if self.mu_high_pt_threshold is not None:
                 filtered_mu = arrays["mu"]
-                is_high_pt = (filtered_mu[self.mu_pt] >= self.high_pt_threshold) & (
+                is_high_pt = (filtered_mu[self.mu_pt] >= self.mu_high_pt_threshold) & (
                     filtered_mu[self.mu_is_high_pt] == 1
                 )
                 arrays.add_varied_array(
@@ -278,7 +289,7 @@ class BadMuonVeto(Processor):
     bad_muon_high_pt: str
     is_high_pt_flag: str
 
-    def __init__(self, quality_wp: str, high_pt_threshold: float | None = None, prefix: str = "") -> None:
+    def __init__(self, quality_wp: str, use_mu_high_pt_threshold: bool = False, prefix: str = "") -> None:
         super().__init__(name=f"{prefix}badMuonVeto")
         quality_wps = {
             "Medium": "mu_isBadMuon_Medium_NOSYS",
@@ -290,7 +301,7 @@ class BadMuonVeto(Processor):
 
         self.attach_branch((quality_wps[quality_wp], "bad_muon"), is_varied=True)
 
-        if high_pt_threshold is not None and quality_wp != "HighPt":
+        if use_mu_high_pt_threshold and quality_wp != "HighPt":
             self.attach_branch(("mu_isBadMuon_HighPt_NOSYS", "bad_muon_high_pt"), is_varied=True)
             self.attach_branch(("mu_is_high_pt_flag_NOSYS", "is_high_pt_flag"), is_varied=True)
             self.hybrid = True
@@ -401,7 +412,7 @@ class MuonScaleFactors(Processor):
         self,
         quality_wp: str,
         iso_wp: str,
-        high_pt_threshold: float | None = None,
+        use_mu_high_pt_threshold: bool = False,
         save_weights: bool = False,
         prefix: str = "",
     ) -> None:
@@ -416,7 +427,7 @@ class MuonScaleFactors(Processor):
             self.attach_branch(("mu_effSF_Reco_HighPt_NOSYS", "reco_high_pt_sf"), is_varied=True)
             self.attach_branch(("mu_effSF_BadMuonVeto_HighPt_NOSYS", "bad_muon_high_pt_sf"), is_varied=True)
             self.mode = "high_pt"
-        elif high_pt_threshold is not None:
+        elif use_mu_high_pt_threshold:
             self.attach_branch((f"mu_effSF_Reco_{quality_wp}_NOSYS", "reco_sf"), is_varied=True)
             self.attach_branch(("mu_effSF_Reco_HighPt_NOSYS", "reco_high_pt_sf"), is_varied=True)
             self.attach_branch(("mu_effSF_BadMuonVeto_HighPt_NOSYS", "bad_muon_high_pt_sf"), is_varied=True)

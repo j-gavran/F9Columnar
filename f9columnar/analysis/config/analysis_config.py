@@ -50,6 +50,7 @@ class UserConfig(BaseConfig):
 class CommonConfig(BaseConfig):
     results_path: str = ""
     data_path: str = ""
+    metadata_path: str = ""
     cut_flow: bool = False
     no_plot_cut_flow: bool = False
     disable_progress_bar: bool = False
@@ -399,6 +400,7 @@ class AnalysisConfigBuilder:
         return CommonConfig(
             results_path=common_dct["results_path"],
             data_path=common_dct["data_path"],
+            metadata_path=common_dct.get("metadata_path", common_dct["data_path"]),
             cut_flow=common_dct.get("cut_flow", False),
             no_plot_cut_flow=common_dct.get("no_plot_cut_flow", False),
             disable_progress_bar=common_dct.get("disable_progress_bar", False),

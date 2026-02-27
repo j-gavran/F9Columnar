@@ -839,10 +839,10 @@ class TriggerProcessor(Processor):
         if apply_matching:
             _, first_match_branch, second_match_branch = trigger.trigger_branches
 
-            first_match = arrays[first_match_branch]
+            first_match = arrays["other", first_match_branch]
 
             if trigger.trigger_info_dct["dilepton"]:
-                second_match = arrays[second_match_branch]
+                second_match = arrays["other", second_match_branch]
 
             if trigger.trigger_info_dct["dilepton"]:
                 # check if ANY pair passes validation
