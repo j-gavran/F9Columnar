@@ -133,7 +133,7 @@ class RucioHistDataset:
         self._user: str | None = None
         self._data: list[HistDataFile | HistMCFile] = []
 
-    def _setup_hist_files(self, data_file: str, n_events_dct: dict[str, int]) -> None:
+    def _setup_hist_files(self, data_file: str, n_events_dct: dict[str, int], ignore_files: set[str] | None) -> None:
         dsid = extract_dsid_from_file(data_file)
         campaign = extract_campaign_from_file(data_file)
         year = extract_year_from_file(data_file)
@@ -153,9 +153,15 @@ class RucioHistDataset:
 
             h = HistMCFile(file_path=data_file, dsid=dsid, campaign=campaign, n_events=n_events)
 
+        if ignore_files is not None:
+            for ignore_file in ignore_files:
+                if ignore_file == h.full_file_name:
+                    logging.info(f"Ignoring file {ignore_file} as it is in the ignore list.")
+                    return None
+
         self._data.append(h)
 
-    def setup_hist(self, n_events_dct: dict[str, int] | None = None) -> None:
+    def setup_hist(self, n_events_dct: dict[str, int] | None = None, ignore_files: set[str] | None = None) -> None:
         if n_events_dct is None:
             n_events_dct = {}
 
@@ -179,7 +185,7 @@ class RucioHistDataset:
         with get_progress(transient=True) as progress:
             task = progress.add_task(f"Setting up {self._full_dataset_name.split('.')[-2]}", total=len(data_files))
             for data_file in data_files:
-                self._setup_hist_files(data_file, n_events_dct=n_events_dct)
+                self._setup_hist_files(data_file, n_events_dct, ignore_files)
                 progress.advance(task)
 
     @property
@@ -311,7 +317,19 @@ class RucioDB:
         self.merge = merge
         self.add_n_events = add_n_events
 
+        self.ignore_files: set[str] | None = self._get_ignored_files()
+
         self.datasets: list[RucioHistDataset] = []
+
+    def _get_ignored_files(self) -> set[str] | None:
+        ignore_txt = f"{self.metadata_path}/ignore_files.txt"
+        if not os.path.exists(ignore_txt):
+            return None
+
+        with open(ignore_txt, "r") as f:
+            ignore_lst = [line.strip() for line in f if line.strip()]
+
+        return set(ignore_lst)
 
     def _build_hists(self, hists_dir: str = "hists") -> Self:
         hists_path = f"{self.metadata_path}/{hists_dir}"
@@ -323,9 +341,12 @@ class RucioDB:
         else:
             n_events_dct = None
 
+        if self.ignore_files is not None:
+            logging.info(f"Found ignore_files.txt with {len(self.ignore_files)} entries.")
+
         for dataset_path in hists_dirs:
             ds = RucioHistDataset(dataset_path=dataset_path)
-            ds.setup_hist(n_events_dct=n_events_dct)
+            ds.setup_hist(n_events_dct=n_events_dct, ignore_files=self.ignore_files)
             self.datasets.append(ds)
 
         return self

@@ -19,16 +19,6 @@ build-image:
   rules:
     - if: '$CI_PROJECT_NAMESPACE != "ijs-f9-ljubljana"'
       when: never
-    - if: '$CI_PIPELINE_SOURCE == "merge_request"'
-      changes:
-        - Dockerfile
-        - pyproject.toml
-        - uv.lock
-    - if: '$CI_COMMIT_BRANCH == "main"'
-      changes:
-        - Dockerfile
-        - pyproject.toml
-        - uv.lock
     - if: '$CI_COMMIT_BRANCH'
       changes:
         - Dockerfile

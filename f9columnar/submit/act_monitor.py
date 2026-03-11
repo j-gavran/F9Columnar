@@ -854,10 +854,9 @@ def main() -> None:
                     monitor.drivers.pop(name, None)
                 else:
                     logging.info(f"Driver for '{name}' finished. Merging outputs.")
-
-                merger = ActMerger(submit_dir, name)
-                merger.merge()
-                logging.info(f"Merge complete for '{name}'.")
+                    merger = ActMerger(submit_dir, name)
+                    merger.merge()
+                    logging.info(f"Merge complete for '{name}'.")
 
             thread = threading.Thread(
                 target=_run_driver,

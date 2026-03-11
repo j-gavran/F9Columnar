@@ -145,6 +145,8 @@ class TriggerLookup:
             "e9_lhloose",
             "e9_lhloose_nod0",
             "e9_lhvloose",
+            "e17_lhmedium_nod0",  # to be aliased
+            "e17_lhmedium_nod0_ivarloose",  # to be aliased
             "e7_lhmedium_nod0",
             "e7_lhmedium",
             "e7_lhmedium_L1eEM5",
@@ -175,6 +177,9 @@ class TriggerLookup:
             "tau80_medium1_tracktwoEF_L1TAU60",
             "tau80_mediumRNN_tracktwoMVA",
             "tau80_mediumRNN_tracktwoMVA_L1TAU60",
+            "tau50L1TAU12_medium1_tracktwo",  # to be aliased
+            "tau80L1TAU60_medium1_tracktwo",  # to be aliased
+            "tau80L1TAU60_medium1_tracktwoEF",  # to be aliased
         ]
 
         photon_triggers = [
@@ -284,6 +289,8 @@ class TriggerLookup:
             "tau50L1TAU12_medium1_tracktwo": "tau50_medium1_tracktwo_L1TAU12",
             "tau80L1TAU60_medium1_tracktwo": "tau80_medium1_tracktwo_L1TAU60",
             "tau80L1TAU60_medium1_tracktwoEF": "tau80_medium1_tracktwoEF_L1TAU60",
+            "e17_lhmedium_nod0_ivarloose": "e17_lhmedium_nod0_L1EM15HI",
+            "e17_lhmedium_nod0": "e17_lhmedium_nod0_L1EM15HI",
         }
 
     @property

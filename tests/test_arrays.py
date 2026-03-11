@@ -169,7 +169,7 @@ def test_arrays_processor(use_groups: bool, simple_ntuples: FileDataset) -> None
     dataloader_config = {
         "step_size": 2**10,
         "key": simple_ntuples.key,
-        "num_workers": 1,
+        "num_workers": 0,
         "filter_name": analysis_collection.get_branch_name_filter(),
     }
 

@@ -327,57 +327,6 @@ class HistogramProcessor(Processor):
 
         self._attached_hist_branches = True
 
-    @staticmethod
-    def el_abs_eta_crack_edges(n_bins: int = 235) -> np.ndarray:
-        """Equidistant bin edges for electron |eta| in [0, 2.5] excluding crack [1.37, 1.52]."""
-
-        crack_low = 1.37
-        crack_high = 1.52
-        outer_max = 2.5
-
-        barrel_width = crack_low
-        outer_width = outer_max - crack_high
-        total_width = barrel_width + outer_width
-
-        n_barrel = int(n_bins * barrel_width / total_width)
-        n_outer = n_bins - n_barrel
-
-        barrel_edges = np.linspace(0.0, crack_low, n_barrel + 1, dtype=np.float64)
-
-        outer_edges = np.linspace(crack_high, outer_max, n_outer + 1, dtype=np.float64)
-
-        return np.concatenate([barrel_edges, outer_edges])
-
-    @staticmethod
-    def el_eta_crack_edges(n_bins: int = 470) -> np.ndarray:
-        """Equidistant bin edges for electron eta in [-2.5, 2.5] excluding cracks [-1.52, -1.37] and [1.37, 1.52]."""
-
-        if n_bins % 2 != 0:
-            raise ValueError("n_bins must be even for exact symmetry!")
-
-        crack_low = 1.37
-        crack_high = 1.52
-        outer_max = 2.5
-
-        n_pos = n_bins // 2
-
-        barrel_width = crack_low
-        outer_width = outer_max - crack_high
-        total_width = barrel_width + outer_width
-
-        n_barrel = int(n_pos * barrel_width / total_width)
-        n_outer = n_pos - n_barrel  # exact remainder
-
-        barrel_edges = np.linspace(0.0, crack_low, n_barrel + 1, dtype=np.float64)
-        outer_edges = np.linspace(crack_high, outer_max, n_outer + 1, dtype=np.float64)
-
-        pos_edges = np.concatenate([barrel_edges, outer_edges])
-        neg_edges = -pos_edges[::-1]
-
-        full_edges = np.concatenate([neg_edges[:-1], pos_edges])
-
-        return full_edges
-
     def make_hist1d(
         self,
         quantity: str,
@@ -520,6 +469,7 @@ class HistogramProcessor(Processor):
         self.hists_collection.save_hists(file_path)
 
     def finalize(self) -> None:
+        self.delta_time, self.delta_n = 0.0, {}
         self.hists_collection.reset()
 
 

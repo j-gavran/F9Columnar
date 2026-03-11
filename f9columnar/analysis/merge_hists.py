@@ -3,6 +3,8 @@ import re
 
 import hist
 import numpy as np
+from rich.console import Console
+from rich.table import Table
 
 from f9columnar.analysis.config.samples import DatasetHandler
 from f9columnar.analysis.utils import get_luminosity
@@ -22,9 +24,6 @@ class MergedHistsBuilder:
         self.ds_handler = DatasetHandler(sample_datasets=sample_datasets)
 
     def print_summary(self) -> None:
-        from rich.console import Console
-        from rich.table import Table
-
         console = Console()
 
         groups: dict[str, dict] = {}

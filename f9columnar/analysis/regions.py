@@ -125,6 +125,71 @@ class MuonType(Processor):
         return {"arrays": arrays}
 
 
+class TauType(Processor):
+    id_wp: str
+    eveto: str
+
+    def __init__(self, id_wp: str, use_eveto: bool = False, prefix: str = "") -> None:
+        """Classify taus into tight and strictly loose (anti-tau) types.
+
+        Tight taus pass the tau ID working point and electron veto.
+        Strictly loose (anti-tau) taus fail either requirement.
+
+        Parameters
+        ----------
+        id_wp : str
+            Tau ID working point. Options are "Loose", "Medium", and "Tight".
+        use_eveto : bool, optional
+            Require electron veto for tight classification. Default is False.
+        prefix : str, optional
+            Prefix for the processor name, by default "".
+
+        """
+        super().__init__(name=f"{prefix}tauType")
+        id_wps = {
+            "Loose": "tau_isLoose_NOSYS",
+            "Medium": "tau_isMedium_NOSYS",
+            "Tight": "tau_isTight_NOSYS",
+        }
+
+        self.use_eveto = use_eveto
+
+        self.attach_branch((id_wps[id_wp], "id_wp"), is_varied=True)
+
+        if self.use_eveto:
+            self.attach_branch(("tau_eVeto_NOSYS", "eveto"), is_varied=True)
+
+        self.attach_branch(("tau_type_NOSYS", "tau_type"), is_varied=True, is_created=True)
+
+        self.tight_idx, self.strictly_loose_idx = int(RegionsMode.TIGHT), int(RegionsMode.STRICTLYLOOSE)
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        id_wp_mask = ak.values_astype(arrays[self.id_wp], bool)
+
+        if self.use_eveto:
+            eveto_mask = ak.values_astype(arrays[self.eveto], bool)
+            type_mask = id_wp_mask & eveto_mask
+        else:
+            type_mask = id_wp_mask
+
+        if self.tight_idx == 0:
+            tau_type = ak.zeros_like(type_mask, dtype=int)
+        else:
+            tau_type = ak.ones_like(type_mask, dtype=int) * self.tight_idx
+
+        tau_type = ak.where(~type_mask, self.strictly_loose_idx, tau_type)
+
+        arrays.add_varied_array(
+            tau_type,
+            "tau_type",
+            variation="nominal" if self.current_variation is None else self.current_variation,
+            variation_map=self.variation_map,
+        )
+
+        return {"arrays": arrays}
+
+
 class SelectRegion(Processor):
     type_branch: str
 

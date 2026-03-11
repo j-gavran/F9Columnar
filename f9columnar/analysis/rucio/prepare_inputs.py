@@ -73,7 +73,7 @@ def main() -> None:
     if args.download_metadata:
         if not args.skip_hists_download:
             for rucio_handler in rucio_handlers:
-                rucio_handler.get_hists(overwrite=True, clean_patterns=[r"^cflow", r"^systematics_unused"])
+                rucio_handler.get_hists(overwrite=True, clean_patterns=None)
 
         rucio_handlers[0].get_events_per_file()
 

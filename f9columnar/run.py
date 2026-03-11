@@ -170,11 +170,12 @@ class ColumnarEventLoop:
 
         for worker_id, completed_graph in fitted_graphs.items():
             completed_processors = completed_graph.processors
-            self._run_on_completed(completed_processors, is_data, dataset_name, worker_id)
 
             if self.use_cut_flow:
                 self.cut_flow.update(completed_processors, is_data)
                 self.time_flow.update(completed_processors, is_data)
+
+            self._run_on_completed(completed_processors, is_data, dataset_name, worker_id)
 
         if progress is not None:
             progress.remove_task(dl_bar)

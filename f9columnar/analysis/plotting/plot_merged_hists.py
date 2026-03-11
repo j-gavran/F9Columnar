@@ -190,7 +190,7 @@ class MergedHistsPlotter:
         if plot_config.auto_ylim:
             _, ymax = ax.get_ylim()
             if plot_config.yscale == "log":
-                ax.set_ylim(0.01, ymax * 10)
+                ax.set_ylim(0.01, ymax * 100)
             else:
                 ax.set_ylim(0, ymax * 1.2)
 
@@ -216,7 +216,7 @@ class MergedHistsPlotter:
 
         if plot_config.title is not None:
             title_loc = plot_config.title_loc if plot_config.title_loc is not None else "center"
-            ax.set_title(plot_config.title, loc=title_loc, fontsize=12)
+            ax.set_title(plot_config.title, loc=title_loc, fontsize=16)
 
         if save_path is not None:
             fig.tight_layout()

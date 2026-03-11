@@ -1,4 +1,4 @@
-from f9columnar.analysis.triggers import Trigger, TriggerProcessor
+from f9columnar.analysis.trigger.triggers import Trigger, TriggerProcessor
 from f9columnar.arrays import GroupArrays
 from f9columnar.variations import vary
 
@@ -927,7 +927,7 @@ class SingleLeptonTrigger(TriggerProcessor):
             year=17,
             leg1_eff="HLT_mu26_ivarmedium_OR_HLT_mu50",
         ),
-        # 2018 (same as 2016)
+        # 2018 (same as 2017)
         Trigger(
             "HLT_e26_lhtight_nod0_ivarloose",
             year=18,
@@ -979,88 +979,178 @@ class SingleLeptonTrigger(TriggerProcessor):
         return {"arrays": arrays}
 
 
-class SingleTauTrigger(TriggerProcessor):
+class LeptonTauTrigger(TriggerProcessor):
     triggers: list[Trigger] = [
-        # 2015
+        # 2015 - electron+tau
         Trigger(
-            "HLT_tau25_medium1_tracktwo",
+            "HLT_e17_lhmedium_nod0_tau25_medium1_tracktwo",
             year=15,
-            leg1_eff="HLT_tau25_medium1_tracktwo",
+            leg1_eff="E_TAU_2015_2016_e17_lhmedium_nod0_L1EM15HI_2017_2018_e17_lhmedium_nod0_AND_e17_lhvloose_nod0_L1EM15VHI",
+            leg2_eff="HLT_tau25_medium1_tracktwo",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
         ),
+        # 2015 - muon+tau
         Trigger(
-            "HLT_tau35_medium1_tracktwo",
+            "HLT_mu14_tau25_medium1_tracktwo",
             year=15,
-            leg1_eff="HLT_tau35_medium1_tracktwo",
+            leg1_eff="HLT_mu14",
+            leg2_eff="HLT_tau25_medium1_tracktwo",
+            leg2_use_eff_sf=True,
         ),
-        # 2016
         Trigger(
-            "HLT_tau25_medium1_tracktwo",
+            "HLT_mu14_tau35_medium1_tracktwo",
+            year=15,
+            leg1_eff="HLT_mu14",
+            leg2_eff="HLT_tau35_medium1_tracktwo",
+            leg2_use_eff_sf=True,
+        ),
+        # 2016 - electron+tau
+        Trigger(
+            "HLT_e17_lhmedium_nod0_ivarloose_tau25_medium1_tracktwo",
             year=16,
-            leg1_eff="HLT_tau25_medium1_tracktwo",
+            leg1_eff="E_TAU_2015_2016_e17_lhmedium_nod0_L1EM15HI_2017_2018_e17_lhmedium_nod0_AND_e17_lhvloose_nod0_L1EM15VHI",
+            leg2_eff="HLT_tau25_medium1_tracktwo",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
         ),
+        # 2016 - muon+tau
         Trigger(
-            "HLT_tau35_medium1_tracktwo",
+            "HLT_mu14_tau25_medium1_tracktwo",
             year=16,
-            leg1_eff="HLT_tau35_medium1_tracktwo",
+            leg1_eff="HLT_mu14",
+            leg2_eff="HLT_tau25_medium1_tracktwo",
+            leg2_use_eff_sf=True,
         ),
         Trigger(
-            "HLT_tau50_medium1_tracktwo_L1TAU12",
+            "HLT_mu14_tau35_medium1_tracktwo",
             year=16,
-            leg1_eff="HLT_tau50L1TAU12_medium1_tracktwo",
+            leg1_eff="HLT_mu14",
+            leg2_eff="HLT_tau35_medium1_tracktwo",
+            leg2_use_eff_sf=True,
         ),
         Trigger(
-            "HLT_tau80_medium1_tracktwo_L1TAU60",
+            "HLT_mu14_ivarloose_tau25_medium1_tracktwo",
             year=16,
-            leg1_eff="HLT_tau80L1TAU60_medium1_tracktwo",
+            leg1_eff="HLT_mu14_ivarloose",
+            leg2_eff="HLT_tau25_medium1_tracktwo",
+            leg2_use_eff_sf=True,
         ),
-        # 2017
         Trigger(
-            "HLT_tau25_medium1_tracktwo",
+            "HLT_mu14_ivarloose_tau35_medium1_tracktwo",
+            year=16,
+            leg1_eff="HLT_mu14_ivarloose",
+            leg2_eff="HLT_tau35_medium1_tracktwo",
+            leg2_use_eff_sf=True,
+        ),
+        # 2017 - electron+tau
+        Trigger(
+            "HLT_e17_lhmedium_nod0_ivarloose_tau25_medium1_tracktwo",
             year=17,
-            leg1_eff="HLT_tau25_medium1_tracktwo",
+            leg1_eff="E_TAU_2015_2016_e17_lhmedium_nod0_L1EM15HI_2017_2018_e17_lhmedium_nod0_AND_e17_lhvloose_nod0_L1EM15VHI",
+            leg2_eff="HLT_tau25_medium1_tracktwo",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
         ),
         Trigger(
-            "HLT_tau35_medium1_tracktwo",
+            "HLT_e17_lhmedium_nod0_ivarloose_tau25_medium1_tracktwoEF",
             year=17,
-            leg1_eff="HLT_tau35_medium1_tracktwo",
+            leg1_eff="E_TAU_2015_2016_e17_lhmedium_nod0_L1EM15HI_2017_2018_e17_lhmedium_nod0_AND_e17_lhvloose_nod0_L1EM15VHI",
+            leg2_eff="HLT_tau25_medium1_tracktwoEF",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
         ),
+        # 2017 - muon+tau
         Trigger(
-            "HLT_tau50_medium1_tracktwo_L1TAU12",
+            "HLT_mu14_ivarloose_tau25_medium1_tracktwo",
             year=17,
-            leg1_eff="HLT_tau50L1TAU12_medium1_tracktwo",
+            leg1_eff="HLT_mu14_ivarloose",
+            leg2_eff="HLT_tau25_medium1_tracktwo",
+            leg2_use_eff_sf=True,
         ),
         Trigger(
-            "HLT_tau80_medium1_tracktwo_L1TAU60",
+            "HLT_mu14_ivarloose_tau25_medium1_tracktwoEF",
             year=17,
-            leg1_eff="HLT_tau80L1TAU60_medium1_tracktwo",
+            leg1_eff="HLT_mu14_ivarloose",
+            leg2_eff="HLT_tau25_medium1_tracktwoEF",
+            leg2_use_eff_sf=True,
         ),
-        # 2018
         Trigger(
-            "HLT_tau25_medium1_tracktwoEF",
+            "HLT_mu14_ivarloose_tau35_medium1_tracktwo",
+            year=17,
+            leg1_eff="HLT_mu14_ivarloose",
+            leg2_eff="HLT_tau35_medium1_tracktwo",
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu14_ivarloose_tau35_medium1_tracktwoEF",
+            year=17,
+            leg1_eff="HLT_mu14_ivarloose",
+            leg2_eff="HLT_tau35_medium1_tracktwoEF",
+            leg2_use_eff_sf=True,
+        ),
+        # 2018 - electron+tau
+        Trigger(
+            "HLT_e17_lhmedium_nod0_ivarloose_tau25_medium1_tracktwo",
             year=18,
-            leg1_eff="HLT_tau25_medium1_tracktwoEF",
+            leg1_eff="E_TAU_2015_2016_e17_lhmedium_nod0_L1EM15HI_2017_2018_e17_lhmedium_nod0_AND_e17_lhvloose_nod0_L1EM15VHI",
+            leg2_eff="HLT_tau25_medium1_tracktwo",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
         ),
         Trigger(
-            "HLT_tau35_medium1_tracktwoEF",
+            "HLT_e17_lhmedium_nod0_ivarloose_tau25_medium1_tracktwoEF",
             year=18,
-            leg1_eff="HLT_tau35_medium1_tracktwoEF",
+            leg1_eff="E_TAU_2015_2016_e17_lhmedium_nod0_L1EM15HI_2017_2018_e17_lhmedium_nod0_AND_e17_lhvloose_nod0_L1EM15VHI",
+            leg2_eff="HLT_tau25_medium1_tracktwoEF",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        # 2018 - muon+tau
+        Trigger(
+            "HLT_mu14_ivarloose_tau25_medium1_tracktwo",
+            year=18,
+            leg1_eff="HLT_mu14_ivarloose",
+            leg2_eff="HLT_tau25_medium1_tracktwo",
+            leg2_use_eff_sf=True,
         ),
         Trigger(
-            "HLT_tau80_medium1_tracktwoEF_L1TAU60",
+            "HLT_mu14_ivarloose_tau25_medium1_tracktwoEF",
             year=18,
-            leg1_eff="HLT_tau80L1TAU60_medium1_tracktwoEF",
+            leg1_eff="HLT_mu14_ivarloose",
+            leg2_eff="HLT_tau25_medium1_tracktwoEF",
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu14_ivarloose_tau35_medium1_tracktwo",
+            year=18,
+            leg1_eff="HLT_mu14_ivarloose",
+            leg2_eff="HLT_tau35_medium1_tracktwo",
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
+            "HLT_mu14_ivarloose_tau35_medium1_tracktwoEF",
+            year=18,
+            leg1_eff="HLT_mu14_ivarloose",
+            leg2_eff="HLT_tau35_medium1_tracktwoEF",
+            leg2_use_eff_sf=True,
         ),
     ]
 
     def __init__(
         self,
-        name: str = "singleTauTrigger",
+        name: str = "leptonTauTrigger",
+        el_id: str | None = None,
+        el_iso: str | None = None,
+        mu_reco: str | None = None,
+        tau_id: str | None = None,
         use_sf: bool = False,
         trigger_match: bool = True,
         prescale: bool = False,
         disable_variations: bool = False,
     ) -> None:
         super().__init__(name, use_sf, trigger_match, prescale, disable_variations)
+        self.set_working_points(el_id=el_id, el_iso=el_iso, mu_reco=mu_reco, tau_id=tau_id)
         self.set_trigger_branches()
 
     @vary("arrays")
@@ -1075,69 +1165,81 @@ class DiTauTrigger(TriggerProcessor):
         Trigger(
             "HLT_tau35_medium1_tracktwo_tau25_medium1_tracktwo_L1TAU20IM_2TAU12IM",
             year=15,
+            leg1_eff="HLT_tau35_medium1_tracktwo",
+            leg2_eff="HLT_tau25_medium1_tracktwo",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
         ),
         # 2016
         Trigger(
             "HLT_tau35_medium1_tracktwo_tau25_medium1_tracktwo",
             year=16,
+            leg1_eff="HLT_tau35_medium1_tracktwo",
+            leg2_eff="HLT_tau25_medium1_tracktwo",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
         ),
         Trigger(
             "HLT_tau80_medium1_tracktwo_L1TAU60_tau50_medium1_tracktwo_L1TAU12",
             year=16,
+            leg1_eff="HLT_tau80L1TAU60_medium1_tracktwo",
+            leg2_eff="HLT_tau50L1TAU12_medium1_tracktwo",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
         ),
         # 2017
         Trigger(
+            "HLT_tau35_medium1_tracktwo_tau25_medium1_tracktwo",
+            year=17,
+            leg1_eff="HLT_tau35_medium1_tracktwo",
+            leg2_eff="HLT_tau25_medium1_tracktwo",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
+        ),
+        Trigger(
             "HLT_tau80_medium1_tracktwo_L1TAU60_tau50_medium1_tracktwo_L1TAU12",
             year=17,
+            leg1_eff="HLT_tau80L1TAU60_medium1_tracktwo",
+            leg2_eff="HLT_tau50L1TAU12_medium1_tracktwo",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
         ),
         Trigger(
             "HLT_tau80_medium1_tracktwo_L1TAU60_tau60_medium1_tracktwo_L1TAU40",
             year=17,
+            # no tau60 L1TAU40 SF branch available in ntuples
         ),
         Trigger(
             "HLT_tau80_medium1_tracktwo_L1TAU60_tau35_medium1_tracktwo_L1TAU12IM_L1TAU60_DR_TAU20ITAU12I",
             year=17,
-        ),
-        Trigger(
-            "HLT_tau35_medium1_tracktwo_tau25_medium1_tracktwo_L1DR_TAU20ITAU12I_J25",
-            year=17,
-        ),
-        # 2018
-        Trigger(
-            "HLT_tau35_medium1_tracktwoEF_tau25_medium1_tracktwoEF_L1DR_TAU20ITAU12I_J25",
-            year=18,
-        ),
-        Trigger(
-            "HLT_tau35_mediumRNN_tracktwoMVA_tau25_mediumRNN_tracktwoMVA_L1DR_TAU20ITAU12I_J25",
-            year=18,
+            leg1_eff="HLT_tau80L1TAU60_medium1_tracktwo",
+            leg2_eff="HLT_tau35_medium1_tracktwo",
+            leg1_use_eff_sf=True,
+            leg2_use_eff_sf=True,
         ),
         Trigger(
             "HLT_tau80_medium1_tracktwoEF_L1TAU60_tau60_medium1_tracktwoEF_L1TAU40",
             year=18,
+            # no tau60 L1TAU40 SF branch available in ntuples
         ),
         Trigger(
             "HLT_tau80_mediumRNN_tracktwoMVA_L1TAU60_tau60_mediumRNN_tracktwoMVA_L1TAU40",
             year=18,
-        ),
-        Trigger(
-            "HLT_tau80_medium1_tracktwoEF_L1TAU60_tau35_medium1_tracktwoEF_L1TAU12IM_L1TAU60_DR_TAU20ITAU12I",
-            year=18,
-        ),
-        Trigger(
-            "HLT_tau80_mediumRNN_tracktwoMVA_L1TAU60_tau35_mediumRNN_tracktwoMVA_L1TAU12IM_L1TAU60_DR_TAU20ITAU12I",
-            year=18,
+            # no mediumRNN SF branches available in ntuples
         ),
     ]
 
     def __init__(
         self,
         name: str = "diTauTrigger",
+        tau_id: str | None = None,
         use_sf: bool = False,
         trigger_match: bool = True,
         prescale: bool = False,
         disable_variations: bool = False,
     ) -> None:
         super().__init__(name, use_sf, trigger_match, prescale, disable_variations)
+        self.set_working_points(tau_id=tau_id)
         self.set_trigger_branches()
 
     @vary("arrays")

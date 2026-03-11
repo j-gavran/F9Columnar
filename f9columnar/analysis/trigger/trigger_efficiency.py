@@ -2,9 +2,9 @@ import awkward as ak
 import numba as nb
 import numpy as np
 
-from f9columnar.analysis.trigger_hierarchy import construct_trigger_hierarchies
-from f9columnar.analysis.trigger_lookup import TriggerLookup
-from f9columnar.analysis.triggers import Trigger, TriggerProcessor
+from f9columnar.analysis.trigger.trigger_hierarchy import construct_trigger_hierarchies
+from f9columnar.analysis.trigger.trigger_lookup import TriggerLookup
+from f9columnar.analysis.trigger.triggers import Trigger, TriggerProcessor
 from f9columnar.arrays import GroupArrays
 from f9columnar.processors import Processor
 from f9columnar.variations import vary
@@ -639,7 +639,6 @@ class TriggerEfficiency(Processor):
                 loosest_effs = ak.zeros_like(pt, dtype=np.float64)
                 tightest_effs = ak.zeros_like(pt, dtype=np.float64)
 
-                # Use integer IDs for fast comparison
                 for trigger in triggers:
                     lepton_effs = self._get_lepton_efficiencies(arrays, trigger, valid_mask, eff_type=eff_type)
 
@@ -688,7 +687,6 @@ class TriggerEfficiency(Processor):
                 h1_loosest = self.hierarchy.select_leg(pt_el, legs1, select_loosest=True)
                 h2_loosest = self.hierarchy.select_leg(pt_mu, legs2, select_loosest=True)
 
-                # Use integer IDs for fast comparison
                 h1_el_effs = ak.zeros_like(pt_el, dtype=np.float64)
                 h2_mu_effs = ak.zeros_like(pt_mu, dtype=np.float64)
                 for trigger in triggers:
@@ -811,14 +809,12 @@ class TriggerEfficiency(Processor):
 
         return ak.Array(eff_result_np)
 
-    @vary("arrays")
-    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
-        if self.is_data:
-            return {"arrays": arrays}
-
+    def _run_calculate_eff_sf(self, arrays: GroupArrays, trigger_proc: TriggerProcessor | None = None) -> ak.Array:
         # get trigger processor and configuration
         if self._lepton_grouped_triggers is None:
-            trigger_proc = self._get_trigger_processor()
+            if trigger_proc is None:
+                trigger_proc = self._get_trigger_processor()
+
             matching_triggers = self._get_matching_triggers(trigger_proc)
             self._lepton_grouped_triggers = self._group_triggers_by_lepton(matching_triggers)
 
@@ -836,6 +832,14 @@ class TriggerEfficiency(Processor):
         if not self.allow_zero_sf:
             eff_sf = ak.where(eff_sf == 0.0, 1.0, eff_sf)
 
+        return eff_sf
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays] | ak.Array:
+        if self.is_data:
+            return {"arrays": arrays}
+
+        eff_sf = self._run_calculate_eff_sf(arrays)
         arrays["total_weight"] = arrays["total_weight"] * eff_sf
 
         if self.save_weights:

@@ -21,8 +21,6 @@ test:
         - tests/test_trigger_hierarchy.py
         - tests/test_root_writer.py
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request"'
-    - if: '$CI_COMMIT_BRANCH == "main"'
     - if: '$CI_COMMIT_BRANCH'
   artifacts:
     when: always
@@ -60,6 +58,4 @@ coverage:
     expire_in: 1 week
   coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request"'
-    - if: '$CI_COMMIT_BRANCH == "main"'
     - if: '$CI_COMMIT_BRANCH'

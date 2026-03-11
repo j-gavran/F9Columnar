@@ -1,11 +1,11 @@
 import numpy as np
-from f9columnar.analysis.trigger_hierarchy import (
+from f9columnar.analysis.trigger.trigger_hierarchy import (
     HierarchyRule,
     PtRange,
     TriggerHierarchy,
     construct_trigger_hierarchies,
 )
-from f9columnar.analysis.trigger_lookup import TriggerLookup
+from f9columnar.analysis.trigger.trigger_lookup import TriggerLookup
 
 
 class TestPtRange:

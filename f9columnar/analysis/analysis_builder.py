@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import glob
 import inspect
 import logging
@@ -20,15 +21,8 @@ from f9columnar.analysis.config import (
     XsecBuilder,
     XsecConfig,
 )
-from f9columnar.analysis.config.analysis_config import ALLOWED_CONFIG_KEYS
+from f9columnar.analysis.config.analysis_config import ALLOWED_CONFIG_KEYS, resolve_yaml_inserts
 from f9columnar.analysis.jets import JetScaleFactors, JetSelection, PCFTbJetVeto, PCFTcJetVeto
-from f9columnar.analysis.lepton_triggers import (
-    DiLeptonCompleteTrigger,
-    DiLeptonLooseTrigger,
-    DiTauTrigger,
-    SingleElectronFakesTrigger,
-    SingleMuonFakesTrigger,
-)
 from f9columnar.analysis.leptons import (
     BadMuonVeto,
     ElectronCrackVeto,
@@ -36,9 +30,21 @@ from f9columnar.analysis.leptons import (
     LeptonMultiplicity,
     LeptonSelection,
     MuonScaleFactors,
+    TauPassMuonOLR,
+    TauScaleFactors,
 )
-from f9columnar.analysis.regions import ElectronType, MuonType, SelectRegion
-from f9columnar.analysis.trigger_efficiency import TriggerEfficiency
+from f9columnar.analysis.regions import ElectronType, MuonType, SelectRegion, TauType
+from f9columnar.analysis.trigger.lepton_trigger_cascade import TriggerCascade
+from f9columnar.analysis.trigger.lepton_triggers import (
+    DiLeptonCompleteTrigger,
+    DiLeptonLooseTrigger,
+    DiTauTrigger,
+    LeptonTauTrigger,
+    SingleElectronFakesTrigger,
+    SingleLeptonTrigger,
+    SingleMuonFakesTrigger,
+)
+from f9columnar.analysis.trigger.trigger_efficiency import TriggerEfficiency
 from f9columnar.analysis.truth_matching import LeptonTruthMatching
 from f9columnar.analysis.utils import get_year_from_campaign
 from f9columnar.arrays import ArraysProcessor
@@ -71,14 +77,20 @@ ANALYSIS_PROCESSORS = {
     "DiTauTrigger": DiTauTrigger,
     "SingleElectronFakesTrigger": SingleElectronFakesTrigger,
     "SingleMuonFakesTrigger": SingleMuonFakesTrigger,
+    "SingleLeptonTrigger": SingleLeptonTrigger,
+    "LeptonTauTrigger": LeptonTauTrigger,
+    "TriggerCascade": TriggerCascade,
     "BadMuonVeto": BadMuonVeto,
     "ElectronCrackVeto": ElectronCrackVeto,
     "ElectronScaleFactors": ElectronScaleFactors,
     "LeptonMultiplicity": LeptonMultiplicity,
     "LeptonSelection": LeptonSelection,
     "MuonScaleFactors": MuonScaleFactors,
+    "TauScaleFactors": TauScaleFactors,
+    "TauPassMuonOLR": TauPassMuonOLR,
     "ElectronType": ElectronType,
     "MuonType": MuonType,
+    "TauType": TauType,
     "SelectRegion": SelectRegion,
     "TriggerEfficiency": TriggerEfficiency,
     "LeptonTruthMatching": LeptonTruthMatching,
@@ -126,8 +138,11 @@ class AnalysisBuilder:
 
         """
         if isinstance(config, (str, Path)):
-            with open(config) as f:
-                self._config: dict[str, Any] = yaml.safe_load(f)
+            config_path = str(config)
+            with open(config_path) as f:
+                raw_text = f.read()
+            raw_text = resolve_yaml_inserts(raw_text, config_path)
+            self._config: dict[str, Any] = yaml.safe_load(raw_text)
         else:
             self._config = dict(config)
 
@@ -217,6 +232,7 @@ class AnalysisBuilder:
 
         if graph_suffix:
             proc.name = f"{proc.name}{graph_suffix}"
+            proc._graph_identifier = graph_suffix
 
         return proc
 
@@ -362,9 +378,10 @@ class AnalysisBuilder:
         _connect_included = dict(connect)
         _connect_included.pop("postprocessors", None)
 
-        _connect_key = list(_connect_included.keys())[0]
-        connect_included = set(_connect_included[_connect_key])
-        connect_included.add(_connect_key)
+        connect_included: set[str] = set()
+        for _key, _targets in _connect_included.items():
+            connect_included.add(_key)
+            connect_included.update(_targets)
 
         # identify root subgraphs (don't need name suffix)
         subgraph_names = set(chain_sections.keys())
@@ -375,7 +392,18 @@ class AnalysisBuilder:
                 f"Multiple root subgraphs detected: {root_graphs}. Ensure their processor names don't conflict."
             )
 
-        # parse chain subgraphs
+        # resolve aliased references: connect targets like "l_2L_analysis_graph"
+        # that don't match a chain section are treated as prefixed aliases of
+        # the base chain section "2L_analysis_graph" (prefix = "l").
+        alias_map: dict[str, str] = {}  # alias_name -> base_chain_section_name
+        for name in connect_included:
+            if name not in chain_sections:
+                for base_name in chain_sections:
+                    if name.endswith(f"_{base_name}"):
+                        alias_map[name] = base_name
+                        break
+
+        # parse chain subgraphs (including aliased copies)
         subgraphs: dict[str, SubgraphData] = {}
         for name, section in chain_sections.items():
             if name not in connect_included:
@@ -383,6 +411,10 @@ class AnalysisBuilder:
 
             needs_suffix = name not in root_graphs
             subgraphs[name] = self._parse_chain_section(name, section, needs_suffix)
+
+        for alias_name, base_name in alias_map.items():
+            section = chain_sections[base_name]
+            subgraphs[alias_name] = self._parse_chain_section(alias_name, section, needs_suffix=True)
 
         # create standalone processors from the main/connect section
         standalone: dict[str, Processor] = {}
@@ -684,6 +716,53 @@ class PhysicsAnalysis:
             )
 
         return self
+
+    def merge(self, other: PhysicsAnalysis, merge_node: str, self_suffix: str, other_suffix: str) -> PhysicsAnalysis:
+        """Merge another PhysicsAnalysis's processor graph at a given node.
+
+        Both analyses must have been built before calling this method.
+
+        Parameters
+        ----------
+        other : PhysicsAnalysis
+            The analysis whose processor graph will be appended.
+        merge_node : str
+            Node in *self*'s graph after which *other*'s graph is attached.
+            This should be the **original** node name (before prefixing),
+            `self_suffix` is appended automatically.
+        self_suffix : str
+            Suffix appended to every node name in *self*'s graph.
+        other_suffix : str
+            Suffix appended to every node name in *other*'s graph.
+
+        Returns
+        -------
+        PhysicsAnalysis
+            A new instance with the merged `processors_graph`.
+
+        Raises
+        ------
+        ValueError
+            If either analysis has not been built.
+
+        """
+        if self.processors_graph is None:
+            raise ValueError("This analysis must be built before merging!")
+        if other.processors_graph is None:
+            raise ValueError("The other analysis must be built before merging!")
+
+        self_graph = self.processors_graph.change_identifier(self_suffix)
+        other_graph = other.processors_graph.change_identifier(other_suffix)
+
+        prefixed_merge_node = f"{merge_node}{self_suffix}"
+        merged_graph = self_graph.extend(other_graph, prefixed_merge_node)
+
+        merged = copy.copy(self)
+        merged.processors_graph = merged_graph
+        merged.event_loop = None
+        merged.act_handler = None
+
+        return merged
 
     def run(self) -> PhysicsAnalysis:
         if self.event_loop is not None:

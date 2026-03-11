@@ -11,8 +11,10 @@ from f9columnar.variations import vary
 
 
 class SelectionProcessor(Processor):
-    def __init__(self, name: str, disable_variations: bool = False) -> None:
+    def __init__(self, name: str, anti_tau: bool = False, disable_variations: bool = False) -> None:
         super().__init__(name=name, disable_variations=disable_variations)
+        self.anti_tau = anti_tau
+
         self.sel_el: bool
         self.sel_mu: bool
         self.sel_tau: bool
@@ -38,15 +40,34 @@ class SelectionProcessor(Processor):
             self.sel_tau = sel_tau
 
         if self.sel_el:
-            el_branch = "el_selected_taus_NOSYS" if self.sel_tau else "el_selected_NOSYS"
+            if self.sel_tau:
+                if self.anti_tau:
+                    el_branch = "el_selected_taus_anti_NOSYS"
+                else:
+                    el_branch = "el_selected_taus_NOSYS"
+            else:
+                el_branch = "el_selected_NOSYS"
+
             self.attach_branch((el_branch, "el_selected"), is_varied=True, overwrite=True)
 
         if self.sel_mu:
-            mu_branch = "mu_selected_taus_NOSYS" if self.sel_tau else "mu_selected_NOSYS"
+            if self.sel_tau:
+                if self.anti_tau:
+                    mu_branch = "mu_selected_taus_anti_NOSYS"
+                else:
+                    mu_branch = "mu_selected_taus_NOSYS"
+            else:
+                mu_branch = "mu_selected_NOSYS"
+
             self.attach_branch((mu_branch, "mu_selected"), is_varied=True, overwrite=True)
 
         if self.sel_tau or add_tau_sel_branch:
-            self.attach_branch(("tau_selected_NOSYS", "tau_selected"), is_varied=True, overwrite=True)
+            if self.anti_tau:
+                tau_branch = "tau_selected_anti_NOSYS"
+            else:
+                tau_branch = "tau_selected_NOSYS"
+
+            self.attach_branch((tau_branch, "tau_selected"), is_varied=True, overwrite=True)
 
     def run(self, arrays: Any) -> dict[str, Any]:
         return {"arrays": arrays}
@@ -72,9 +93,10 @@ class LeptonSelection(SelectionProcessor):
         tau_pt_cut: float | None = None,
         mu_high_pt_threshold: float | None = None,
         use_calo_cluster_eta: bool = False,
+        anti_tau: bool = False,
         prefix: str = "",
     ) -> None:
-        super().__init__(name=f"{prefix}leptonSelection")
+        super().__init__(name=f"{prefix}leptonSelection", anti_tau=anti_tau)
 
         self.sel_el, self.sel_mu, self.sel_tau = sel_el, sel_mu, sel_tau
         self.el_pt_cut, self.mu_pt_cut, self.tau_pt_cut = el_pt_cut, mu_pt_cut, tau_pt_cut
@@ -473,6 +495,94 @@ class MuonScaleFactors(Processor):
             arrays.add_varied_array(
                 total_sf,
                 "mu_total_weight",
+                variation="nominal" if self.current_variation is None else self.current_variation,
+                variation_map=self.variation_map,
+            )
+
+        return {"arrays": arrays}
+
+
+@decorate_branches(("tau_passTATTauMuonOLR", "tau_pass_mu_olr"))
+class TauPassMuonOLR(Processor):
+    tau_pass_mu_olr: str
+
+    def __init__(self, prefix: str = "") -> None:
+        super().__init__(name=f"{prefix}tauPassMuonOLR", disable_variations=True)
+
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        mask = arrays["tau", self.tau_pass_mu_olr] == 1
+        arrays["tau"] = arrays["tau"][mask]
+
+        return {"arrays": arrays}
+
+
+class TauScaleFactors(Processor):
+    reco_sf: str
+    id_sf: str
+    eveto_sf: str
+
+    def __init__(
+        self,
+        id_wp: str,
+        use_eveto: bool = False,
+        eveto_true_tau: bool = True,
+        save_weights: bool = False,
+        prefix: str = "",
+    ) -> None:
+        """Apply tau scale factors (Reco x ID x eVeto) to event weight.
+
+        Parameters
+        ----------
+        id_wp : str
+            Tau ID working point. Options are "Loose", "Medium", and "Tight".
+        use_eveto : bool, optional
+            Apply electron veto scale factor. Default is False.
+        eveto_true_tau : bool, optional
+            Use eVetoTrueTau SF (for true taus in signal regions) when True,
+            or eVeto SF (for fake taus) when False. Default is True.
+        save_weights : bool, optional
+            Save per-tau total SF as a branch. Default is False.
+        prefix : str, optional
+            Prefix for the processor name, by default "".
+
+        """
+        super().__init__(name=f"{prefix}tauScaleFactor")
+        if id_wp not in {"Loose", "Medium", "Tight"}:
+            raise ValueError(f"Unknown tau ID WP: {id_wp}.")
+
+        self.attach_branch(("tau_effSF_Reco_NOSYS", "reco_sf"), is_varied=True)
+        self.attach_branch((f"tau_effSF_ID_{id_wp}_NOSYS", "id_sf"), is_varied=True)
+
+        self.use_eveto = use_eveto
+        self.save_weights = save_weights
+
+        if self.use_eveto:
+            eveto_prefix = "eVetoTrueTau" if eveto_true_tau else "eVeto"
+            self.attach_branch((f"tau_effSF_{eveto_prefix}_{id_wp}_NOSYS", "eveto_sf"), is_varied=True)
+
+        if self.save_weights:
+            self.attach_branch(("tau_total_weight_NOSYS", "tau_total_weight"), is_varied=True, is_created=True)
+
+    @vary("arrays")
+    def run(self, arrays: GroupArrays) -> dict[str, GroupArrays]:
+        if self.is_data:
+            return {"arrays": arrays}
+
+        sf_reco = arrays["tau", self.reco_sf]
+        sf_id = arrays["tau", self.id_sf]
+
+        if self.use_eveto:
+            sf_eveto = arrays["tau", self.eveto_sf]
+            total_sf = ak.prod(sf_reco * sf_id * sf_eveto, axis=-1)
+        else:
+            total_sf = ak.prod(sf_reco * sf_id, axis=-1)
+
+        arrays["total_weight"] = arrays["total_weight"] * total_sf
+
+        if self.save_weights:
+            arrays.add_varied_array(
+                total_sf,
+                "tau_total_weight",
                 variation="nominal" if self.current_variation is None else self.current_variation,
                 variation_map=self.variation_map,
             )

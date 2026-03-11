@@ -20,10 +20,12 @@ class JetSelection(Processor):
         n_jet: int | tuple[int, int | str] | None = None,
         forward_jets: bool = False,
         sel_tau: bool = False,
+        anti_tau: bool = False,
         prefix: str = "",
     ) -> None:
         super().__init__(name=f"{prefix}jetSelection")
         self.sel_jet = sel_jet
+        self.anti_tau = anti_tau
         self.pt_cut = pt_cut
         self.n_jet = self._normalize_multiplicity(n_jet) if n_jet is not None else None
         self.forward_jets = forward_jets
@@ -34,7 +36,7 @@ class JetSelection(Processor):
         if not self.sel_jet and self.n_jet is None and self.pt_cut is None:
             raise ValueError("At least one of sel_jet, pt_cut, or n_jet must be specified!")
 
-        self._setup_branches(sel_tau)
+        self._setup_branches(sel_tau, anti_tau=anti_tau)
 
     @staticmethod
     def _normalize_multiplicity(n: int | tuple[int, int | str]) -> tuple[int, int | float]:
@@ -62,12 +64,19 @@ class JetSelection(Processor):
         else:
             raise ValueError(f"Invalid multiplicity type: {type(n)}")
 
-    def _setup_branches(self, sel_tau: bool) -> None:
+    def _setup_branches(self, sel_tau: bool, anti_tau: bool = False) -> None:
         if self.pt_cut is not None:
             self.attach_branch(("jet_pt_NOSYS", "jet_pt"), is_varied=True)
 
         if self.sel_jet:
-            jet_branch = "jet_selected_taus_NOSYS" if sel_tau else "jet_selected_NOSYS"
+            if sel_tau:
+                if anti_tau:
+                    jet_branch = "jet_selected_taus_anti_NOSYS"
+                else:
+                    jet_branch = "jet_selected_taus_NOSYS"
+            else:
+                jet_branch = "jet_selected_NOSYS"
+
             self.attach_branch((jet_branch, "jet_selected"), is_varied=True)
 
     @vary("arrays")

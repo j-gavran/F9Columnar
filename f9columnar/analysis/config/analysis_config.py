@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -8,6 +9,92 @@ import yaml
 
 from f9columnar.analysis.utils import VALID_VARIATIONS
 from f9columnar.submit.act_driver import ACT_CLUSTERS
+
+
+def _find_yaml_files(dir: str) -> list[str]:
+    """Recursively find all YAML files in a directory and its subdirectories."""
+    yaml_files = []
+    for root, _, files in os.walk(dir):
+        for file in sorted(files):
+            if file.endswith((".yaml", ".yml")):
+                yaml_files.append(os.path.join(root, file))
+    return yaml_files
+
+
+def resolve_yaml_inserts(text: str, config_path: str) -> str:
+    """Replace a list-style `insert:` block with the raw text of the referenced YAML files.
+
+    Parameters
+    ----------
+    text : str
+        Raw YAML text that may contain an `insert:` block.
+    config_path : str
+        Path to the YAML file being loaded.  Used to determine the search
+        directory and to exclude the file itself from matches.
+
+    Returns
+    -------
+    str
+        The YAML text with the `insert:` block replaced by the contents of
+        the referenced files.
+    """
+
+    config_dir = os.path.dirname(os.path.abspath(config_path))
+    main_config_abs = os.path.abspath(config_path)
+
+    available_files = _find_yaml_files(config_dir)
+    available_files = [f for f in available_files if os.path.abspath(f) != main_config_abs]
+
+    name_to_path: dict[str, str] = {}
+    for fpath in available_files:
+        stem = os.path.splitext(os.path.basename(fpath))[0]
+        name_to_path[stem] = fpath
+
+    lines = text.splitlines(keepends=True)
+    result_lines: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+
+        list_header = re.match(r"^insert\s*:\s*$", stripped)
+        if list_header:
+            i += 1
+            names: list[str] = []
+            while i < len(lines):
+                item_line = lines[i]
+                item_stripped = item_line.strip()
+
+                if item_stripped == "" or item_stripped.startswith("#"):
+                    i += 1
+                    continue
+
+                item_match = re.match(r"^\s+-\s*(\S+)\s*$", item_line)
+                if item_match:
+                    names.append(item_match.group(1))
+                    i += 1
+                else:
+                    break
+
+            for name in names:
+                if name not in name_to_path:
+                    raise FileNotFoundError(
+                        f"Insert config '{name}' not found. "
+                        f"Available configs in '{config_dir}': {sorted(name_to_path.keys())}"
+                    )
+
+                with open(name_to_path[name]) as f:
+                    result_lines.append(f.read())
+                    if not result_lines[-1].endswith("\n"):
+                        result_lines.append("\n")
+
+            continue
+
+        result_lines.append(line)
+        i += 1
+
+    return "".join(result_lines)
+
 
 ALLOWED_CONFIG_KEYS = {
     "user",
@@ -21,6 +108,7 @@ ALLOWED_CONFIG_KEYS = {
     "sys",
     "plotting",
     "plotting_config",
+    "insert",
 }
 
 
@@ -152,87 +240,6 @@ class SubmitConfig(BaseConfig):
 
 
 @dataclass
-class ElectronConfig(BaseConfig):
-    count: int | tuple[int, int | str] | None = None
-    pt_cut: float | None = None
-    select: bool = True
-    charge_flip: bool = False
-    likelihood: str = ""
-    isolation: str = ""
-
-    @classmethod
-    def required(self) -> set[str]:
-        return {"likelihood", "isolation"}
-
-    def __post_init__(self) -> None:
-        if self.pt_cut is not None:
-            self.pt_cut = self.pt_cut * 1000.0
-
-        if len(self.likelihood) == 0:
-            logging.warning("Electron likelihood working point not specified!")
-
-        if len(self.isolation) == 0:
-            logging.warning("Electron isolation working point not specified!")
-
-
-@dataclass
-class MuonConfig(BaseConfig):
-    count: int | tuple[int, int | str] | None = None
-    pt_cut: float | None = None
-    select: bool = True
-    quality: str = ""
-    isolation: str = ""
-    high_pt_threshold: float | None = None
-
-    @classmethod
-    def required(self) -> set[str]:
-        return {"quality", "isolation"}
-
-    def __post_init__(self) -> None:
-        if self.pt_cut is not None:
-            self.pt_cut = self.pt_cut * 1000.0
-
-        if self.high_pt_threshold is not None:
-            self.high_pt_threshold = self.high_pt_threshold * 1000.0
-
-        if len(self.quality) == 0:
-            logging.warning("Muon quality working point not specified!")
-
-        if len(self.isolation) == 0:
-            logging.warning("Muon isolation working point not specified!")
-
-    @property
-    def use_high_pt_muons(self) -> bool:
-        return self.quality == "HighPt" or self.high_pt_threshold is not None
-
-
-@dataclass
-class TauConfig(BaseConfig):
-    count: int | tuple[int, int | str] | None = None
-    pt_cut: float | None = None
-    select: bool = True
-
-    def __post_init__(self) -> None:
-        if self.pt_cut is not None:
-            self.pt_cut = self.pt_cut * 1000.0
-
-
-@dataclass
-class JetConfig(BaseConfig):
-    count: int | tuple[int, int | str] | None = None
-    pt_cut: float | None = None
-    select: bool = True
-    bjet_veto: bool = False
-    cjet_veto: bool = False
-    enable_fjvt: bool = False
-    forward_jets: bool = False
-
-    def __post_init__(self) -> None:
-        if self.pt_cut is not None:
-            self.pt_cut = self.pt_cut * 1000.0
-
-
-@dataclass
 class SystematicsConfig(BaseConfig):
     nominal_only: bool = False
     filter_variations: list[str] = field(default_factory=list)
@@ -301,6 +308,7 @@ class PlottingConfig(BaseConfig):
     datasets: list[str] | None = None
     plot_signals: list[str] | None = None
     variation: str = "nominal"
+    plot_mode: str = "manual"
 
     def __post_init__(self) -> None:
         self._plotting_variables = set(self.plotting_config.keys())
@@ -345,21 +353,10 @@ class AnalysisConfigBuilder:
 
     def _load_yaml(self) -> dict[str, Any]:
         with open(self.config_path) as f:
-            raw_config = yaml.safe_load(f)
+            raw_text = f.read()
+        raw_text = resolve_yaml_inserts(raw_text, self.config_path)
+        raw_config = yaml.safe_load(raw_text)
         return raw_config
-
-    def _normalize_count(self, value: Any) -> int | tuple[int, int | str] | None:
-        if value is None:
-            return None
-        elif isinstance(value, int):
-            return value
-        elif isinstance(value, list):
-            if len(value) != 2:
-                raise ValueError(f"Count range must have exactly two elements [min, max], got {value}")
-            else:
-                return (value[0], value[1])
-        else:
-            raise ValueError(f"Invalid count specification: {value}")
 
     def _check_valid_keys(self, config_dict: dict[str, Any], check_conf: type[BaseConfig]) -> None:
         allowed_keys = set(check_conf.__dataclass_fields__.keys())
@@ -493,7 +490,7 @@ class AnalysisConfigBuilder:
 
         plotting_config: dict[str, list[PlotConfig]] = {}
         for name, plot_dct in plotting_dct.items():
-            if name in {"years", "campaigns"}:
+            if name in {"years", "campaigns", "plot_mode", "datasets", "plot_signals", "variation"}:
                 continue
 
             if all(isinstance(v, dict) for v in plot_dct.values()):
@@ -511,6 +508,7 @@ class AnalysisConfigBuilder:
             datasets=plotting_dct.get("datasets", None),
             plot_signals=plotting_dct.get("plot_signals", None),
             variation=plotting_dct.get("variation", "nominal"),
+            plot_mode=plotting_dct.get("plot_mode", "manual"),
         )
 
     def build(self) -> AnalysisConfig:

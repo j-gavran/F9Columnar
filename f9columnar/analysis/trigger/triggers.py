@@ -5,8 +5,8 @@ from typing import Any
 import awkward as ak
 import numpy as np
 
-from f9columnar.analysis.trigger_hierarchy import construct_trigger_hierarchies
-from f9columnar.analysis.trigger_lookup import TriggerLookup
+from f9columnar.analysis.trigger.trigger_hierarchy import construct_trigger_hierarchies
+from f9columnar.analysis.trigger.trigger_lookup import TriggerLookup
 from f9columnar.analysis.utils import DATA_RUN_NUMBERS, TRIGGER_PT
 from f9columnar.arrays import GroupArrays
 from f9columnar.processors import Processor
@@ -501,8 +501,11 @@ class TriggerProcessor(Processor):
             else:
                 raise ValueError("Requested prescale branches, but trigger does not support prescales!")
 
-        if self.use_sf:
+        if self.use_sf and trigger.leg1_eff is not None:
             is_dilepton = trigger.trigger_info_dct["dilepton"]
+
+            if is_dilepton and trigger.leg2_eff is None:
+                return branches
 
             eff_types = ["mc", "data"]
 
@@ -739,7 +742,7 @@ class TriggerProcessor(Processor):
                 second_passes = (second_indices >= 0) & (second_indices < n_second_leptons)
 
             # for mixed-flavor, leptons are from different collections so automatically different
-            if first_type == second_type:
+            if first_type == second_type and trigger.trigger_info_dct["leptons"] != ["tau", "tau"]:
                 raise RuntimeError(f"Trigger matching not supported for {trigger.name}!")
             else:
                 pair_passes_per_event = first_passes & second_passes
@@ -813,10 +816,17 @@ class TriggerProcessor(Processor):
                 second_has_passing = ak.num(second_pt_array, axis=-1) >= 1
 
             # need at least one lepton passing threshold for each leg
-            return ak.fill_none(first_has_passing & second_has_passing, False)
+            passes = ak.fill_none(first_has_passing & second_has_passing, False)
+
+            # same-flavor asymmetric (e.g. mu22_mu8noL1): require >= 2 leptons
+            # to prevent a single lepton satisfying both thresholds
+            if first_type == second_type:
+                passes = passes & (ak.num(first_pt_array, axis=-1) >= 2)
+
+            return passes
 
     def _get_trigger_decision_mask(self, arrays: GroupArrays, trigger: Trigger) -> ak.Array:
-        return arrays["other", trigger.trigger_branches[0]]
+        return arrays[trigger.trigger_branches[0]]
 
     def _get_valid_trigger_mask(self, arrays: GroupArrays, trigger: Trigger) -> ak.Array:
         run_number = arrays["other", "runNumber"]
@@ -839,10 +849,10 @@ class TriggerProcessor(Processor):
         if apply_matching:
             _, first_match_branch, second_match_branch = trigger.trigger_branches
 
-            first_match = arrays["other", first_match_branch]
+            first_match = arrays[first_match_branch]
 
             if trigger.trigger_info_dct["dilepton"]:
-                second_match = arrays["other", second_match_branch]
+                second_match = arrays[second_match_branch]
 
             if trigger.trigger_info_dct["dilepton"]:
                 # check if ANY pair passes validation
@@ -875,7 +885,7 @@ class TriggerProcessor(Processor):
 
         return matching_triggers
 
-    def run_triggers(self, arrays: GroupArrays) -> GroupArrays:
+    def run_triggers(self, arrays: GroupArrays, return_mask: bool = False) -> GroupArrays | ak.Array:
         """Apply trigger selection by OR-ing all valid triggers for the current year.
 
         This method:
@@ -883,9 +893,6 @@ class TriggerProcessor(Processor):
           2. Collects all valid trigger masks (considering pt, run ranges and trigger matching if enabled)
           3. OR-combines masks across triggers
           4. Applies final mask to arrays
-
-        Returns:
-            Filtered GroupArrays containing only events passing trigger selection.
 
         """
         matching_triggers = self._get_matching_triggers()
@@ -936,6 +943,9 @@ class TriggerProcessor(Processor):
         combined_mask = trigger_masks[0]
         for mask in trigger_masks[1:]:
             combined_mask = combined_mask | mask
+
+        if return_mask:
+            return combined_mask
 
         # apply the final mask
         arrays = arrays[None, combined_mask]

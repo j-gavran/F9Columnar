@@ -4,6 +4,7 @@ import copy
 import os
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cached_property, reduce, wraps
 from typing import Any, Callable, Self
@@ -13,6 +14,7 @@ import networkx as nx
 import numpy as np
 
 from f9columnar.analysis.utils import VALID_BRANCH_GROUPS
+from f9columnar.utils.draw_graph import draw_graph
 from f9columnar.utils.helpers import handle_plot_exception
 
 
@@ -128,6 +130,9 @@ class ProcessorsGraph:
                 name = f"{processor.name}{identifier}"
                 self.processors[name] = processor
                 processor.name = name
+
+                if identifier:
+                    processor._graph_identifier = str(identifier)
             else:
                 raise ValueError(f"Node {processor.name} already exists. Node names must be unique!")
 
@@ -454,19 +459,7 @@ class ProcessorsGraph:
 
     @handle_plot_exception
     def draw(self, file_path: str, fontsize: float = 10.0, jupyter: bool = False, **kwargs: Any) -> str:
-        A = nx.nx_agraph.to_agraph(self.graph)
-        A.graph_attr.update(fontsize=fontsize, **kwargs)
-        A.layout(prog="dot")
-
-        if jupyter:
-            from IPython.display import SVG, display  # type: ignore[reportMissingImports]
-
-            A.draw(file_path, format="svg")
-            display(SVG(file_path))
-        else:
-            A.draw(file_path)
-
-        return A.to_string()
+        return draw_graph(self.graph, self.processors, file_path, fontsize=fontsize, jupyter=jupyter, **kwargs)
 
     def set_worker_id(self, worker_id: int) -> None:
         self._worker_id = worker_id
@@ -832,6 +825,7 @@ class Processor(ABC):
         self.branch_collection = BranchCollection()
         self.current_variation: str | None = None
 
+        self._graph_identifier: str = ""
         self._skip_auto_count = False
 
     def __init_subclass__(cls, *args: Any, **kwargs: Any) -> None:
@@ -911,7 +905,7 @@ class Processor(ABC):
         )
 
     def attach_branches(
-        self, branches: list[tuple[str, str] | str], is_varied: bool = False, overwrite: bool = False
+        self, branches: Sequence[tuple[str, str] | str], is_varied: bool = False, overwrite: bool = False
     ) -> None:
         for branch in branches:
             self.attach_branch(branch, is_varied=is_varied, overwrite=overwrite)
@@ -949,7 +943,7 @@ class Processor(ABC):
 
     def finalize(self) -> None:
         """Finalize the processor, executed after fitting the ProcessorsGraph."""
-        pass
+        self.delta_time, self.delta_n = 0.0, {}
 
     def save(self, save_path: str, save_name: str) -> None:
         """Save results of the processor, executed after fitting the ProcessorsGraph."""
@@ -989,12 +983,19 @@ class Processor(ABC):
 
     @property
     def reports(self) -> dict[str, Any] | None:
+        if hasattr(self, "_reports_override"):
+            return self._reports_override
+
         prev_proc = self.previous_processors
 
         if "input" in prev_proc:
             return prev_proc["input"]._reports  # type: ignore[attr-defined]
         else:
             return None
+
+    @reports.setter
+    def reports(self, value: dict[str, Any] | None) -> None:
+        self._reports_override = value
 
     @property
     def is_data(self) -> bool:
@@ -1007,12 +1008,19 @@ class Processor(ABC):
 
     @property
     def sample_info(self) -> dict[str, Any] | None:
+        if hasattr(self, "_sample_info_override"):
+            return self._sample_info_override
+
         prev_proc = self.previous_processors
 
         if "sampleInfo" in prev_proc:
             return prev_proc["sampleInfo"]._sample_info  # type: ignore[attr-defined]
         else:
             return None
+
+    @sample_info.setter
+    def sample_info(self, value: dict[str, Any] | None) -> None:
+        self._sample_info_override = value
 
     @property
     def variation_map(self) -> Any | None:
@@ -1144,10 +1152,6 @@ class CheckpointProcessor(Processor):
             self.arrays = arrays
 
         return {"arrays": arrays}
-
-    @property
-    def reports(self) -> dict[str, Any] | None:
-        return self._reports
 
     @property
     def is_data(self) -> bool:

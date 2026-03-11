@@ -374,25 +374,14 @@ class GroupArrays:
         ----------
         variation : str or None, optional
             If provided, only copy branches relevant to this variation:
-            - "nominal": only copy branches without variation suffixes
-            - Any other string: copy nominal branches and branches matching this variation
-            - None: copy all branches (default behavior)
+                - "nominal": only copy branches without variation suffixes
+                - Any other string: copy nominal branches and branches matching this variation
+                - None: copy all branches (default behavior)
 
         Returns
         -------
         GroupArrays
             A deep copy of the GroupArrays with filtered branches if variation is specified.
-
-        Examples
-        --------
-        >>> # copy only nominal branches (no _EG_*, _JET_*, etc.)
-        >>> nominal_arrays = arrays.deepcopy(variation="nominal")
-        >>>
-        >>> # copy nominal + EG_RESOLUTION_ALL branches
-        >>> eg_arrays = arrays.deepcopy(variation="EG_RESOLUTION_ALL")
-        >>>
-        >>> # copy everything
-        >>> full_copy = arrays.deepcopy()
 
         """
         if variation is None:

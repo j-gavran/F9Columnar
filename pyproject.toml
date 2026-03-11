@@ -164,7 +164,10 @@ ignore_missing_imports = true
 disable_error_code = ["import-untyped"]
 
 [project.scripts]
+# aCT client commands
 act_submit = "f9columnar.submit.act_submit:main"
 act_monitor = "f9columnar.submit.act_monitor:main"
-make_branches_json = "f9columnar.utils.variations_json:main"
-prepare_analysis_inputs = "f9columnar.analysis.rucio.prepare_inputs:main"
+# analysis commands
+analysis_branches = "f9columnar.utils.variations_json:main"
+analysis_prepare_inputs = "f9columnar.analysis.rucio.prepare_inputs:main"
+analysis_plot = "f9columnar.analysis.plotting.plot_analysis:main"

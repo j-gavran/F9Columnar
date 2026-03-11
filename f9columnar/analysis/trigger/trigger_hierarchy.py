@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import awkward as ak
 import numpy as np
 
-from f9columnar.analysis.trigger_lookup import TriggerLookup
+from f9columnar.analysis.trigger.trigger_lookup import TriggerLookup
 
 
 @dataclass
@@ -379,6 +379,39 @@ def construct_trigger_hierarchies(trigger_lookup: TriggerLookup) -> TriggerHiera
     hier.add_threshold("g15_loose", 16000)
     hier.add_threshold("g12_loose", 13000)
     hier.add_threshold("g10_loose", 11000)
+
+    # tau triggers
+    # tau80 legs: offline threshold = (80 + 15) GeV = 95 GeV
+    hier.add_threshold("tau80_medium1_tracktwo_L1TAU60", 95000)
+    hier.add_threshold("tau80_medium1_tracktwoEF_L1TAU60", 95000)
+    hier.add_threshold("tau80_mediumRNN_tracktwoMVA_L1TAU60", 95000)
+    hier.add_threshold("tau80_mediumRNN_tracktwoMVA", 95000)
+    # tau60 legs: offline threshold = (60 + 15) GeV = 75 GeV
+    hier.add_threshold("tau60_medium1_tracktwo_L1TAU40", 75000)
+    hier.add_threshold("tau60_medium1_tracktwoEF_L1TAU40", 75000)
+    hier.add_threshold("tau60_mediumRNN_tracktwoMVA_L1TAU40", 75000)
+    hier.add_threshold("tau60_mediumRNN_tracktwoMVA", 75000)
+    # tau50 legs: offline threshold = (50 + 10) GeV = 60 GeV
+    hier.add_threshold("tau50_medium1_tracktwo_L1TAU12", 60000)
+    # tau40 legs: offline threshold = (40 + 10) GeV = 50 GeV
+    hier.add_threshold("tau40_mediumRNN_tracktwoMVA", 50000)
+    # tau35 legs: offline threshold = (35 + 5) GeV = 40 GeV
+    hier.add_threshold("tau35_medium1_tracktwo", 40000)
+    hier.add_threshold("tau35_medium1_tracktwoEF", 40000)
+    hier.add_threshold("tau35_medium1_tracktwoEF_L1TAU12IM_L1TAU60_DR_TAU20ITAU12I", 40000)
+    hier.add_threshold("tau35_medium1_tracktwo_L1TAU12IM_L1TAU60_DR_TAU20ITAU12I", 40000)
+    hier.add_threshold("tau35_mediumRNN_tracktwoMVA", 40000)
+    hier.add_threshold("tau35_mediumRNN_tracktwoMVA_L1TAU12IM_L1TAU60_DR_TAU20ITAU12I", 40000)
+    # tau25 legs: offline threshold = (25 + 5) GeV = 30 GeV
+    hier.add_threshold("tau25_medium1_tracktwo", 30000)
+    hier.add_threshold("tau25_medium1_tracktwoEF", 30000)
+    hier.add_threshold("tau25_medium1_tracktwo_L1TAU20IM_2TAU12IM", 30000)
+    hier.add_threshold("tau25_medium1_tracktwo_L1DR_TAU20ITAU12I_J25", 30000)
+    hier.add_threshold("tau25_medium1_tracktwoEF_L1DR_TAU20ITAU12I_J25", 30000)
+    hier.add_threshold("tau25_mediumRNN_tracktwoMVA", 30000)
+    hier.add_threshold("tau25_mediumRNN_tracktwoMVA_L1DR_TAU20ITAU12I_J25", 30000)
+    # tau20 legs: offline threshold = (20 + 5) GeV = 25 GeV
+    hier.add_threshold("tau20_mediumRNN_tracktwoMVA", 25000)
 
     # ===== HIERARCHY RULES =====
 
@@ -805,8 +838,10 @@ def construct_trigger_hierarchies(trigger_lookup: TriggerLookup) -> TriggerHiera
         PtRange(301000),
         [
             "e60_lhmedium_L1eEM26M",
+            "e26_lhmedium_L1eEM26M",
             "e7_lhmedium",
             "e26_lhtight_ivarloose_L1eEM26M_OR_e60_lhmedium_L1eEM26M_OR_e140_lhloose_L1eEM26M",
+            "e17_lhvloose_L1eEM18M",
             "e17_lhvloose_L1eEM18M",
             "e24_lhvloose_L1eEM24L",
             "e12_lhvloose_L1eEM12L",
