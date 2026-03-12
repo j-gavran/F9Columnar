@@ -477,6 +477,56 @@ class RootIterableDataset(IterableDataset):
         )
 
 
+def _partition_worker_iterators(
+    worker_iterators_df: pd.DataFrame,
+    partition_size: int,
+    num_workers: int,
+) -> pd.DataFrame:
+    """Partition file ranges into globally-balanced partitions of roughly equal event count."""
+    total_events = int((worker_iterators_df["stop"] - worker_iterators_df["start"]).sum())
+    target_per_partition = total_events / partition_size
+
+    boundaries = [round(i * total_events / partition_size) for i in range(partition_size + 1)]
+
+    uniform_dct: dict[str, list[Any]] = {"worker_id": [], "file": [], "start": [], "stop": [], "step_size": []}
+    global_offset = 0
+    partition_idx = 0
+
+    for _, row in worker_iterators_df.iterrows():
+        file_start, file_stop, step_size = row["start"], row["stop"], row["step_size"]
+        file_global_start = global_offset
+        file_global_stop = global_offset + (file_stop - file_start)
+        cursor = file_start
+
+        while cursor < file_stop and partition_idx < partition_size:
+            partition_end_global = boundaries[partition_idx + 1]
+            partition_end_local = file_start + (partition_end_global - file_global_start)
+            chunk_stop = min(file_stop, partition_end_local)
+            chunk_stop = max(chunk_stop, cursor + 1)
+
+            uniform_dct["file"].append(row["file"])
+            uniform_dct["start"].append(cursor)
+            uniform_dct["stop"].append(chunk_stop)
+            uniform_dct["step_size"].append(min(step_size, chunk_stop - cursor))
+            uniform_dct["worker_id"].append(partition_idx % num_workers)
+
+            cursor = chunk_stop
+
+            while (
+                partition_idx < partition_size - 1
+                and (global_offset + (cursor - file_start)) >= boundaries[partition_idx + 1]
+            ):
+                partition_idx += 1
+
+        global_offset = file_global_stop
+
+    part_df = pd.DataFrame(uniform_dct).reset_index(drop=True)
+
+    logging.info(f"Split dataset into {len(part_df)} partitions (target_per_partition={target_per_partition:.0f}).")
+
+    return part_df
+
+
 def get_root_dataloader(
     name: str,
     files: list[str],
@@ -607,50 +657,16 @@ def get_root_dataloader(
         worker_iterators_df = cached_worker_iterators_df
 
     if partition_size is not None and cached_worker_iterators_df is None:
-        if partition_size % original_num_workers != 0:
-            raise ValueError("partition_size must be a multiple of num_workers.")
-
-        logging.info(f"Splitting the dataset into {partition_size} uniform parts.")
-
-        uniform_dct: dict[str, list[Any]] = {"worker_id": [], "file": [], "start": [], "stop": [], "step_size": []}
-        for _, row in worker_iterators_df.iterrows():
-            start, stop, step_size = row["start"], row["stop"], row["step_size"]
-            total_num_entries = stop - start
-
-            base = total_num_entries // partition_size
-            remainder = total_num_entries % partition_size
-            splits = [base + 1 if i < remainder else base for i in range(partition_size)]
-
-            current_start = start
-            for split_idx in range(partition_size):
-                split_size = splits[split_idx]
-                new_start = current_start
-                new_stop = new_start + split_size
-                current_start = new_stop
-
-                new_step_size = min(step_size, new_stop - new_start)
-
-                uniform_dct["worker_id"].append(row["worker_id"])
-                uniform_dct["file"].append(row["file"])
-                uniform_dct["start"].append(new_start)
-                uniform_dct["stop"].append(new_stop)
-                uniform_dct["step_size"].append(new_step_size)
-
-        worker_iterators_df = pd.DataFrame(uniform_dct)
-
-        worker_ids = [i % original_num_workers for i in range(len(worker_iterators_df))]
-        worker_iterators_df["worker_id"] = worker_ids
-
-        df_empty = worker_iterators_df[worker_iterators_df["step_size"] == 0]
-        if len(df_empty) > 0:
-            logging.warning(f"Dropping {len(df_empty)} empty splits due to partition size={partition_size}.")
-
-        worker_iterators_df = worker_iterators_df[worker_iterators_df["step_size"] > 0].reset_index(drop=True)
+        worker_iterators_df = _partition_worker_iterators(worker_iterators_df, partition_size, original_num_workers)
 
     if df_maker is not None:
         total_num_entries = df_maker.total_num_entries
     else:
         total_num_entries = -1
+
+    if partition_size is not None and total_num_entries != -1:
+        if int((worker_iterators_df["stop"] - worker_iterators_df["start"]).sum()) != total_num_entries:
+            raise RuntimeError("Wrong total number of entries in worker iterators DataFrame!")
 
     root_iterable_dataset = RootIterableDataset(
         name,

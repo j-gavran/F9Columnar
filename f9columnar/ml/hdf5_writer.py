@@ -8,7 +8,20 @@ import awkward as ak
 import h5py
 import numpy as np
 
+from f9columnar.ml.scalers import INVALID_CATEG_TOKEN
 from f9columnar.processors import Postprocessor, Processor
+
+
+def sanitize_invalid(array: np.ndarray, target_dtype: np.dtype | None) -> np.ndarray:
+    if np.issubdtype(array.dtype, np.floating):
+        invalid_mask = ~np.isfinite(array)
+        if invalid_mask.any():
+            if target_dtype is not None and np.issubdtype(target_dtype, np.integer):
+                array = np.where(invalid_mask, INVALID_CATEG_TOKEN, array)
+            else:
+                array = np.where(invalid_mask, np.nan, array)
+
+    return array
 
 
 class ArraysHdf5Writer:
@@ -212,7 +225,7 @@ class Hdf5WriterPostprocessor(Postprocessor):
             raise ValueError("At least one of flat_column_names or jagged_column_names must be provided.")
 
         if enforce_dtypes is not None:
-            logging.info(f"Enforcing types {list(enforce_dtypes.values())} for branches {list(enforce_dtypes.keys())}.")
+            logging.info(f"Enforcing types: {enforce_dtypes}.")
 
         if full_metadata:
             logging.info("Full metadata enabled.")
@@ -511,6 +524,16 @@ class Hdf5WriterPostprocessor(Postprocessor):
                 raise RuntimeError(f"Column {column_name} not found in arrays!")
 
             column = ak.to_numpy(arrays[column_name])
+
+            target_dtype = None
+            if self.enforce_dtypes is not None and column_name in self.enforce_dtypes:
+                target_dtype = np.dtype(self.enforce_dtypes[column_name])
+
+            column = sanitize_invalid(column, target_dtype)
+
+            if target_dtype is not None:
+                column = column.astype(target_dtype)
+
             save_arrays.append(column)
 
         return save_arrays
@@ -531,6 +554,15 @@ class Hdf5WriterPostprocessor(Postprocessor):
                 column_matrix = ak.fill_none(column_matrix, getattr(np, elements_type)(pad_value))
 
             column_matrix = ak.to_numpy(column_matrix)
+
+            target_dtype = None
+            if self.enforce_dtypes is not None and column_name in self.enforce_dtypes:
+                target_dtype = np.dtype(self.enforce_dtypes[column_name])
+
+            column_matrix = sanitize_invalid(column_matrix, target_dtype)
+
+            if target_dtype is not None:
+                column_matrix = column_matrix.astype(target_dtype)
 
             save_arrays.append(column_matrix)
 

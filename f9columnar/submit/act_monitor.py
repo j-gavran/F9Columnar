@@ -741,7 +741,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Web-based aCT job monitor.")
     parser.add_argument(
         "-c",
-        "--config_path",
+        "--config-path",
         required=False,
         type=str,
         default=None,
@@ -749,7 +749,7 @@ def main() -> None:
     )
     parser.add_argument(
         "-s",
-        "--submit_dir",
+        "--submit-dir",
         required=False,
         type=str,
         default=None,
@@ -757,7 +757,7 @@ def main() -> None:
     )
     parser.add_argument(
         "-j",
-        "--job_names",
+        "--job-names",
         required=False,
         type=str,
         nargs="+",
@@ -795,9 +795,15 @@ def main() -> None:
     )
     parser.add_argument(
         "-m",
-        "--merge_only",
+        "--merge-only",
         action="store_true",
         help="If provided, only merge the outputs and skip monitoring.",
+    )
+    parser.add_argument(
+        "--cleanup",
+        action="store_true",
+        help="Delete intermediate files after merging. "
+        "Use with caution, as this will remove all files in the submit directory after merging!",
     )
     args = parser.parse_args()
 
@@ -822,7 +828,7 @@ def main() -> None:
     if args.merge_only:
         for job_name in monitor.job_names:
             logging.info(f"Merging outputs for '{job_name}'...")
-            merger = ActMerger(submit_dir, job_name)
+            merger = ActMerger(submit_dir, job_name, cleanup=args.cleanup)
             merger.merge()
         logging.info("Merge complete.")
         return None
@@ -854,7 +860,7 @@ def main() -> None:
                     monitor.drivers.pop(name, None)
                 else:
                     logging.info(f"Driver for '{name}' finished. Merging outputs.")
-                    merger = ActMerger(submit_dir, name)
+                    merger = ActMerger(submit_dir, name, cleanup=args.cleanup)
                     merger.merge()
                     logging.info(f"Merge complete for '{name}'.")
 

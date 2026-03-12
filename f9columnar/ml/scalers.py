@@ -21,6 +21,8 @@ from sklearn.preprocessing import (
 
 from f9columnar.utils.helpers import dump_pickle, load_pickle
 
+INVALID_CATEG_TOKEN = np.iinfo(np.int32).min  # -2147483648
+
 
 class LogitTransform(BaseEstimator, TransformerMixin):
     def __init__(self, alpha: float = 1e-6, validate: bool = True) -> None:
@@ -214,7 +216,10 @@ class NumericalFeatureScaler(FeatureScaler):
             return self._accumulated_fit(X)
 
     def _partial_fit(self, X: np.ndarray) -> NumericalFeatureScaler | None:
-        self.scaler.partial_fit(X)
+        valid_mask = np.all(np.isfinite(X), axis=1)
+        X_valid = X[valid_mask]
+
+        self.scaler.partial_fit(X_valid)
         self.n_total += X.shape[0]
 
         self.is_fitted = True
@@ -226,10 +231,13 @@ class NumericalFeatureScaler(FeatureScaler):
             return self
 
     def _accumulated_fit(self, X: np.ndarray) -> NumericalFeatureScaler | None:
+        valid_mask = np.all(np.isfinite(X), axis=1)
+        X_valid = X[valid_mask]
+
         if self.cat_X is None:
-            self.cat_X = X
+            self.cat_X = X_valid
         else:
-            self.cat_X = np.concatenate([self.cat_X, X])
+            self.cat_X = np.concatenate([self.cat_X, X_valid])
 
         self.n_total += X.shape[0]
 
@@ -254,7 +262,12 @@ class NumericalFeatureScaler(FeatureScaler):
         if X.shape[0] == 0:
             return X
 
-        return self.scaler.transform(X)
+        result = self.scaler.transform(np.where(np.isfinite(X), X, 0.0))
+
+        nan_mask = ~np.all(np.isfinite(X), axis=1)
+        result[nan_mask] = np.nan
+
+        return result
 
     def fit_transform(self, X: np.ndarray) -> np.ndarray:
         self.fit(X)
@@ -264,7 +277,12 @@ class NumericalFeatureScaler(FeatureScaler):
         if X.shape[0] == 0:
             return X
 
-        return self.scaler.inverse_transform(X)
+        result = self.scaler.inverse_transform(np.where(np.isfinite(X), X, 0.0))
+
+        nan_mask = ~np.all(np.isfinite(X), axis=1)
+        result[nan_mask] = np.nan
+
+        return result
 
     def load(
         self, column_names: list[str] | None = None, postfix: str | None = None, extra_hash: str = ""
@@ -310,6 +328,9 @@ class CategoricalFeatureScaler(FeatureScaler):
             for u, counts in zip(un, un_counts):
                 u = float(u)
 
+                if u == INVALID_CATEG_TOKEN:
+                    continue
+
                 if u not in counts_dct:
                     counts_dct[u] = 0
 
@@ -325,27 +346,24 @@ class CategoricalFeatureScaler(FeatureScaler):
         if not inplace:
             _X = copy.deepcopy(X)
 
+        out = X if inplace else _X
+        invalid_masks = {}
+
         for n, counts_dct in enumerate(self.categories):
+            invalid_masks[n] = out[:, n] == INVALID_CATEG_TOKEN
+
             for i, u in enumerate(counts_dct.keys()):
-                if inplace:
-                    X[X[:, n] == u, n] = i + self.max_offset
-                else:
-                    _X[_X[:, n] == u, n] = i + self.max_offset
+                out[out[:, n] == u, n] = i + self.max_offset
 
-        if inplace:
-            X = X - self.max_offset
+        out = out - self.max_offset
 
-            if to_int:
-                X = X.astype(np.int64)
-
-            return X
-
-        _X = _X - self.max_offset
+        for n, mask in invalid_masks.items():
+            out[mask, n] = INVALID_CATEG_TOKEN
 
         if to_int:
-            _X = _X.astype(np.int64)
+            out = out.astype(np.int64)
 
-        return _X
+        return out
 
     def fit_transform(self, X: np.ndarray) -> np.ndarray:
         logging.warning("Fit transform not supported for CategoricalFeatureScaler!")
@@ -358,27 +376,24 @@ class CategoricalFeatureScaler(FeatureScaler):
         if not inplace:
             _X = copy.deepcopy(X)
 
+        out = X if inplace else _X
+        invalid_masks = {}
+
         for n, inverse_counts_dct in enumerate(self.inverse_categories):
+            invalid_masks[n] = out[:, n] == INVALID_CATEG_TOKEN
+
             for i, u in inverse_counts_dct.items():
-                if inplace:
-                    X[X[:, n] == i, n] = u + self.inverse_max_offset
-                else:
-                    _X[_X[:, n] == i, n] = u + self.inverse_max_offset
+                out[out[:, n] == i, n] = u + self.inverse_max_offset
 
-        if inplace:
-            X = X - self.inverse_max_offset
+        out = out - self.inverse_max_offset
 
-            if to_int:
-                X = X.astype(np.int64)
-
-            return X
-
-        _X = _X - self.inverse_max_offset
+        for n, mask in invalid_masks.items():
+            out[mask, n] = INVALID_CATEG_TOKEN
 
         if to_int:
-            _X = _X.astype(np.int64)
+            out = out.astype(np.int64)
 
-        return _X
+        return out
 
     def save(self, column_names: list[str] | None = None, postfix: str | None = None, extra_hash: str = "") -> None:
         for k, categ_dct in enumerate(self.categories):

@@ -9,7 +9,7 @@ from torch.utils.data import DataLoader
 
 from f9columnar.ml.dataloader_helpers import ColumnSelection, padding_mask
 from f9columnar.ml.hdf5_dataloader import WeightedDatasetBatch, get_ml_hdf5_dataloader
-from f9columnar.ml.scalers import CategoricalFeatureScaler, FeatureScaler, NumericalFeatureScaler
+from f9columnar.ml.scalers import INVALID_CATEG_TOKEN, CategoricalFeatureScaler, FeatureScaler, NumericalFeatureScaler
 from f9columnar.utils.loggers import get_batch_progress
 
 
@@ -23,7 +23,6 @@ class DatasetScaler:
         scaler_save_path: str | None = None,
         n_max: int | float | None = None,
         extra_hash: str | None = None,
-        reuse_scalers: bool = True,
         scaler_kwargs: dict[str, Any] | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
         dataloader_kwargs: dict[str, Any] | None = None,
@@ -47,8 +46,6 @@ class DatasetScaler:
             Maximum number of events to use for feature scaling. If None, all events will be used, by default None.
         extra_hash : str | None, optional
             Extra hash to append to the scaler filename, by default None.
-        reuse_scalers : bool, optional
-            Whether to reuse the same scaler for all objects in a dataset, by default True.
         scaler_kwargs : dict[str, Any] | None, optional
             Additional keyword arguments to pass to the sklearn feature scaler, by default None.
         dataset_kwargs : dict[str, Any] | None, optional
@@ -102,7 +99,7 @@ class DatasetScaler:
         )
 
         self.dataset_scalers = self._get_scalers(
-            numer_scaler_type, categ_scaler_type, scaler_save_path, n_max, scaler_kwargs, reuse_scalers
+            numer_scaler_type, categ_scaler_type, scaler_save_path, n_max, scaler_kwargs
         )
         logging.info(f"Scaling datasets: {list(self.dataset_scalers.keys())}")
 
@@ -132,42 +129,31 @@ class DatasetScaler:
         scaler_save_path: str,
         n_max: int | float | None = None,
         scaler_kwargs: dict[str, Any] | None = None,
-        reuse_scalers: bool = False,
-    ) -> dict[str, dict[str, list[FeatureScaler | None]]]:
+    ) -> dict[str, dict[str, FeatureScaler | None]]:
         if scaler_kwargs is None:
             scaler_kwargs = {}
 
-        dataset_scalers: dict[str, dict[str, list[FeatureScaler | None]]] = {}
+        dataset_scalers: dict[str, dict[str, FeatureScaler | None]] = {}
 
         for dataset_name, column_selection in self.selection.items():
-            n_objects = self.selection[dataset_name].n_objects
+            if len(column_selection.numer_columns) != 0 and not self.disable_numer_scaling:
+                numer_feature_scaler = NumericalFeatureScaler(
+                    numer_scaler_type,
+                    n_max=n_max,
+                    save_path=scaler_save_path,
+                    **scaler_kwargs,
+                )
+            else:
+                numer_feature_scaler = None
 
-            numer_scalers: list[FeatureScaler | None] = []
-            categ_scalers: list[FeatureScaler | None] = []
-
-            for n_obj in range(n_objects):
-                if (reuse_scalers and n_obj == 0) or (not reuse_scalers):
-                    if len(column_selection.numer_columns) != 0 and not self.disable_numer_scaling:
-                        numer_feature_scaler = NumericalFeatureScaler(
-                            numer_scaler_type,
-                            n_max=n_max,
-                            save_path=scaler_save_path,
-                            **scaler_kwargs,
-                        )
-                    else:
-                        numer_feature_scaler = None
-
-                    if len(column_selection.categ_columns) != 0 and not self.disable_categ_scaling:
-                        categ_feature_scaler = CategoricalFeatureScaler(categ_scaler_type, scaler_save_path)
-                    else:
-                        categ_feature_scaler = None
-
-                numer_scalers.append(numer_feature_scaler)
-                categ_scalers.append(categ_feature_scaler)
+            if len(column_selection.categ_columns) != 0 and not self.disable_categ_scaling:
+                categ_feature_scaler = CategoricalFeatureScaler(categ_scaler_type, scaler_save_path)
+            else:
+                categ_feature_scaler = None
 
             dataset_scalers[dataset_name] = {
-                "numer": numer_scalers,
-                "categ": categ_scalers,
+                "numer": numer_feature_scaler,
+                "categ": categ_feature_scaler,
             }
 
         return dataset_scalers
@@ -175,14 +161,14 @@ class DatasetScaler:
     def _get_padding_mask(self, X: np.ndarray, dataset_name: str) -> np.ndarray | None:
         return padding_mask(X, self.selection[dataset_name].pad_value)
 
-    def _scale_numer(self, X: np.ndarray, dataset_name: str, idx: int, padding_mask: np.ndarray | None) -> bool:
+    def _scale_numer(self, X: np.ndarray, dataset_name: str, padding_mask: np.ndarray | None) -> bool:
         if self.disable_numer_scaling:
             return False
 
         if padding_mask is not None:
             X = X[padding_mask]
 
-        numer_feature_scaler = self.dataset_scalers[dataset_name]["numer"][idx]
+        numer_feature_scaler = self.dataset_scalers[dataset_name]["numer"]
 
         if numer_feature_scaler is None:
             raise RuntimeError("Numerical feature scaler is None, but numerical columns are present!")
@@ -197,21 +183,14 @@ class DatasetScaler:
         else:
             return False
 
-    def _scale_categ(
-        self,
-        X: np.ndarray,
-        dataset_name: str,
-        idx: int,
-        padding_mask: np.ndarray | None,
-        scale_categ_padding: bool = True,
-    ) -> bool:
+    def _scale_categ(self, X: np.ndarray, dataset_name: str, padding_mask: np.ndarray | None) -> bool:
         if self.disable_categ_scaling:
             return False
 
-        if padding_mask is not None and not scale_categ_padding:
+        if padding_mask is not None:
             X = X[padding_mask]
 
-        categ_feature_scaler = self.dataset_scalers[dataset_name]["categ"][idx]
+        categ_feature_scaler = self.dataset_scalers[dataset_name]["categ"]
 
         if categ_feature_scaler is None:
             raise RuntimeError("Categorical feature scaler is None, but categorical columns are present!")
@@ -226,13 +205,8 @@ class DatasetScaler:
         else:
             return False
 
-    def _scale_dataset_idx(
-        self, ds_batch: WeightedDatasetBatch, dataset_name: str, idx: int, scale_categ_padding: bool = True
-    ) -> bool:
-        X = ds_batch[dataset_name].X.numpy()
-
+    def _scale_dataset_idx(self, X: np.ndarray, dataset_name: str) -> bool:
         if dataset_name != "events":
-            X = X[:, idx, :]
             padding_mask = self._get_padding_mask(X, dataset_name)
         else:
             padding_mask = None
@@ -240,20 +214,24 @@ class DatasetScaler:
         numer_fit_result, categ_fit_result = False, False
 
         if self.selection[dataset_name].has_numer_columns:
-            numer_fit_result = self._scale_numer(X, dataset_name, idx, padding_mask)
+            numer_fit_result = self._scale_numer(X, dataset_name, padding_mask)
 
         if self.selection[dataset_name].has_categ_columns:
-            categ_fit_result = self._scale_categ(X, dataset_name, idx, padding_mask, scale_categ_padding)
+            categ_fit_result = self._scale_categ(X, dataset_name, padding_mask)
 
         return numer_fit_result or categ_fit_result
 
     def _scale(self, ds_batch: WeightedDatasetBatch) -> bool:
         for dataset_name in self.dataset_scalers.keys():
             n_objects = self.selection[dataset_name].n_objects
-            for i in range(n_objects):
-                break_fit = self._scale_dataset_idx(ds_batch, dataset_name, i)
-                if break_fit:
-                    return True
+
+            X = ds_batch[dataset_name].X.numpy()
+            if n_objects > 1:
+                X = X.reshape(-1, X.shape[-1])
+
+            break_fit = self._scale_dataset_idx(X, dataset_name)
+            if break_fit:
+                return True
 
         return False
 
@@ -276,20 +254,19 @@ class DatasetScaler:
         progress.stop()
 
         for dataset_name, scalers in self.dataset_scalers.items():
-            numer_feature_scalers, categ_feature_scalers = scalers["numer"], scalers["categ"]
+            numer_feature_scaler, categ_feature_scaler = scalers["numer"], scalers["categ"]
 
-            for i, numer_feature_scaler in enumerate(numer_feature_scalers):
-                if numer_feature_scaler is not None:
-                    if not numer_feature_scaler.is_fitted:
-                        numer_feature_scaler.force_fit()
-                    numer_columns = self.selection[dataset_name].numer_columns
-                    logging.info(f"Saving numerical scaler: {dataset_name} - {i} - {numer_columns}.")
-                    numer_feature_scaler.save(numer_columns, postfix=f"{dataset_name}_{i}", extra_hash=self.extra_hash)
+            if numer_feature_scaler is not None:
+                if not numer_feature_scaler.is_fitted:
+                    numer_feature_scaler.force_fit()
 
-            for i, categ_feature_scaler in enumerate(categ_feature_scalers):
-                if categ_feature_scaler is not None:
-                    categ_columns = self.selection[dataset_name].categ_columns
-                    logging.info(f"Saving categorical scaler: {dataset_name} - {i} - {categ_columns}.")
-                    categ_feature_scaler.save(categ_columns, postfix=f"{dataset_name}_{i}", extra_hash=self.extra_hash)
+                numer_columns = self.selection[dataset_name].numer_columns
+                logging.info(f"Saving numerical scaler: {dataset_name} - {numer_columns}.")
+                numer_feature_scaler.save(numer_columns, postfix=f"{dataset_name}", extra_hash=self.extra_hash)
+
+            if categ_feature_scaler is not None:
+                categ_columns = self.selection[dataset_name].categ_columns
+                logging.info(f"Saving categorical scaler: {dataset_name} - {categ_columns}.")
+                categ_feature_scaler.save(categ_columns, postfix=f"{dataset_name}", extra_hash=self.extra_hash)
 
         logging.info("[green]Done with feature scaling!")

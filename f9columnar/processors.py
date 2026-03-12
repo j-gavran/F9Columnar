@@ -982,7 +982,7 @@ class Processor(ABC):
         return len(self.delta_n) > 0
 
     @property
-    def reports(self) -> dict[str, Any] | None:
+    def reports(self) -> dict[str, Any]:
         if hasattr(self, "_reports_override"):
             return self._reports_override
 
@@ -991,10 +991,10 @@ class Processor(ABC):
         if "input" in prev_proc:
             return prev_proc["input"]._reports  # type: ignore[attr-defined]
         else:
-            return None
+            return {}
 
     @reports.setter
-    def reports(self, value: dict[str, Any] | None) -> None:
+    def reports(self, value: dict[str, Any]) -> None:
         self._reports_override = value
 
     @property
@@ -1007,7 +1007,7 @@ class Processor(ABC):
             return False
 
     @property
-    def sample_info(self) -> dict[str, Any] | None:
+    def sample_info(self) -> dict[str, Any]:
         if hasattr(self, "_sample_info_override"):
             return self._sample_info_override
 
@@ -1016,10 +1016,10 @@ class Processor(ABC):
         if "sampleInfo" in prev_proc:
             return prev_proc["sampleInfo"]._sample_info  # type: ignore[attr-defined]
         else:
-            return None
+            return {}
 
     @sample_info.setter
-    def sample_info(self, value: dict[str, Any] | None) -> None:
+    def sample_info(self, value: dict[str, Any]) -> None:
         self._sample_info_override = value
 
     @property

@@ -56,10 +56,11 @@ class ProcessDirectory:
 
 
 class ActMerger:
-    def __init__(self, submit_dir: str, job_name: str, atlas_label: str | None = None) -> None:
+    def __init__(self, submit_dir: str, job_name: str, cleanup: bool = False, atlas_label: str | None = None) -> None:
         job_submit_dir = os.path.join(submit_dir, job_name)
 
         self.job_name = job_name
+        self.cleanup = cleanup
 
         self.output_dir = os.path.join(job_submit_dir, "out")
 
@@ -249,3 +250,9 @@ class ActMerger:
         self._merge_hists(grouped_by_process)
         self._merge_cut_flow(grouped_by_process)
         self._group_output_root_files(grouped_by_process)
+
+        if self.cleanup:
+            logging.info("Cleaning up extracted output directories...")
+            for out_dir in dirs:
+                if os.path.isdir(os.path.join(out_dir, "out")):
+                    shutil.rmtree(os.path.join(out_dir, "out"))

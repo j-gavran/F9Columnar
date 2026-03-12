@@ -381,8 +381,8 @@ class MLHdf5Iterator(Hdf5Iterator):
 
         scaler_path = self.dataset_kwargs.get("scaler_path", None)
 
-        self.numer_feature_scaler_dct: dict[str, list[NumericalFeatureScaler | None]] = {}
-        self.categ_feature_scaler_dct: dict[str, list[CategoricalFeatureScaler | None]] = {}
+        self.numer_feature_scaler_dct: dict[str, NumericalFeatureScaler | None] = {}
+        self.categ_feature_scaler_dct: dict[str, CategoricalFeatureScaler | None] = {}
 
         self._setup_scalers(
             numer_scaler_type,
@@ -408,20 +408,16 @@ class MLHdf5Iterator(Hdf5Iterator):
         extra_hash: str = "",
     ) -> None:
         for dataset_name in self.selection.keys():
-            self.numer_feature_scaler_dct[dataset_name] = []
-            self.categ_feature_scaler_dct[dataset_name] = []
-
-            for i in range(self.selection[dataset_name].n_objects):
-                numer_feature_scaler, categ_feature_scaler = self._setup_dataset_scaler(
-                    scaler_path,
-                    numer_scaler_type,
-                    categ_scaler_type,
-                    dataset_name,
-                    postfix=f"{dataset_name}_{i}",
-                    extra_hash=extra_hash,
-                )
-                self.numer_feature_scaler_dct[dataset_name].append(numer_feature_scaler)
-                self.categ_feature_scaler_dct[dataset_name].append(categ_feature_scaler)
+            numer_feature_scaler, categ_feature_scaler = self._setup_dataset_scaler(
+                scaler_path,
+                numer_scaler_type,
+                categ_scaler_type,
+                dataset_name,
+                postfix=dataset_name,
+                extra_hash=extra_hash,
+            )
+            self.numer_feature_scaler_dct[dataset_name] = numer_feature_scaler
+            self.categ_feature_scaler_dct[dataset_name] = categ_feature_scaler
 
     def _setup_dataset_scaler(
         self,
@@ -461,45 +457,35 @@ class MLHdf5Iterator(Hdf5Iterator):
 
         return numer_feature_scaler, categ_feature_scaler
 
-    def _scale(self, X: np.ndarray, dataset_name: str, is_numer: bool, scale_categ_padding: bool = True) -> np.ndarray:
-        scalers: list[NumericalFeatureScaler | None] | list[CategoricalFeatureScaler | None]
+    def _scale(self, X: np.ndarray, dataset_name: str, is_numer: bool) -> np.ndarray:
+        scaler: NumericalFeatureScaler | CategoricalFeatureScaler | None
 
         if is_numer:
-            scalers = self.numer_feature_scaler_dct[dataset_name]
+            scaler = self.numer_feature_scaler_dct[dataset_name]
         else:
-            scalers = self.categ_feature_scaler_dct[dataset_name]
+            scaler = self.categ_feature_scaler_dct[dataset_name]
 
         n_objects = self.selection[dataset_name].n_objects
 
-        if len(scalers) != n_objects:
-            raise RuntimeError(f"Scaler list length mismatch for dataset {dataset_name}.")
-
         if n_objects == 1:
-            scaler = scalers[0]
             if scaler is not None:
                 X = scaler.transform(X)
         else:
-            X_objects = []
-            for i, scaler in enumerate(scalers):
-                if scaler is not None:
-                    X_i = X[:, i, :]
-                    pad_value = self.selection[dataset_name].pad_value
+            X = X.reshape(-1, X.shape[-1])  # (n_samples * n_objects, n_features)
+            if scaler is not None:
+                pad_value = self.selection[dataset_name].pad_value
 
-                    if pad_value is not None and scale_categ_padding and not is_numer:
-                        X_objects.append(scaler.transform(X_i))
-                    elif pad_value is not None:
-                        mask = padding_mask(X_i, pad_value)
+                if pad_value is not None:
+                    mask = padding_mask(X, pad_value)
 
-                        X_full = np.full_like(X_i, pad_value)
-                        X_full[mask] = scaler.transform(X_i[mask])
+                    X_full = np.full_like(X, pad_value)
+                    X_full[mask] = scaler.transform(X[mask])
 
-                        X_objects.append(X_full)
-                    else:
-                        X_objects.append(scaler.transform(X_i))
+                    X = X_full
                 else:
-                    X_objects.append(X[:, i, :])
+                    X = scaler.transform(X)
 
-            X = np.stack(X_objects, axis=1)
+            X = X.reshape(-1, n_objects, X.shape[-1])  # (n_samples, n_objects, n_features)
 
         return X
 

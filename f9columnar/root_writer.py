@@ -80,12 +80,8 @@ class RootWriterPostprocessor(Postprocessor):
 
     def run(self, processors: dict[str, Processor]) -> dict[str, dict[str, Processor]]:
         arrays_processor = processors[self.save_node]
-        proc_reports = arrays_processor.reports
 
-        if proc_reports is not None:
-            self._file_prefix = proc_reports.get("name", self.save_node)
-        else:
-            self._file_prefix = self.save_node
+        self._file_prefix = arrays_processor.reports.get("name", self.save_node)
 
         if self._current_file_prefix is not None and self._current_file_prefix != self._file_prefix:
             _file_prefix = self._file_prefix

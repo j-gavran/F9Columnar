@@ -3,7 +3,6 @@ from __future__ import annotations
 import copy
 import logging
 from dataclasses import dataclass
-from dataclasses import field as dataclass_field
 from typing import TYPE_CHECKING, Any, Self, overload
 
 import awkward as ak
@@ -20,10 +19,10 @@ if TYPE_CHECKING:
 @dataclass
 class BaseArrays:
     array: ak.Array
-    fields: list[str] = dataclass_field(default_factory=list)
 
-    def __post_init__(self) -> None:
-        self.fields = self.array.fields
+    @property
+    def fields(self) -> list[str]:
+        return self.array.fields
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -52,7 +51,6 @@ class BaseArrays:
             raise ValueError(f"Field {field} is not of the correct type!")
 
         self.array[field] = new_array
-        self.fields.append(field)
 
         return self
 
@@ -62,12 +60,10 @@ class BaseArrays:
         except Exception as e:
             raise ValueError("The two arrays are not compatible for concatenation!") from e
 
-        self.fields += other.fields
         return self
 
     def __delitem__(self, field: str) -> Self:
         self.array = ak.without_field(self.array, field)
-        self.fields.remove(field)
         return self
 
     def __len__(self) -> int:
@@ -136,6 +132,8 @@ class Arrays:
 
     def update_fields(self) -> Arrays:
         self.fields = []
+        self.flat_fields = []
+        self.jagged_fields = []
 
         if self.flat_arrays is not None:
             self.flat_fields = self.flat_arrays.fields
@@ -275,7 +273,7 @@ class Arrays:
         else:
             raise KeyError(f"Field {field} not found in flat or jagged fields!")
 
-        self.fields.remove(field)
+        self.update_fields()
 
         return self
 

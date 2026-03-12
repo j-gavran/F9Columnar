@@ -8,7 +8,7 @@ import awkward as ak
 import h5py
 import numpy as np
 
-from f9columnar.ml.hdf5_writer import ArraysHdf5Writer
+from f9columnar.ml.hdf5_writer import ArraysHdf5Writer, sanitize_invalid
 from f9columnar.processors import Processor
 
 
@@ -118,7 +118,7 @@ class Hdf5WriterProcessor(Processor):
             raise ValueError("At least one of flat_column_names or jagged_column_names must be provided.")
 
         if enforce_dtypes is not None:
-            logging.info(f"Enforcing types {list(enforce_dtypes.values())} for branches {list(enforce_dtypes.keys())}.")
+            logging.info(f"Enforcing types: {enforce_dtypes}.")
 
         if full_metadata:
             logging.info("Full metadata enabled.")
@@ -426,6 +426,16 @@ class Hdf5WriterProcessor(Processor):
                 raise RuntimeError(f"Column {column_name} not found in arrays!")
 
             column = ak.to_numpy(arrays[column_name])
+
+            target_dtype = None
+            if self.enforce_dtypes is not None and column_name in self.enforce_dtypes:
+                target_dtype = np.dtype(self.enforce_dtypes[column_name])
+
+            column = sanitize_invalid(column, target_dtype)
+
+            if target_dtype is not None:
+                column = column.astype(target_dtype)
+
             save_arrays.append(column)
 
         return save_arrays
@@ -446,6 +456,15 @@ class Hdf5WriterProcessor(Processor):
                 column_matrix = ak.fill_none(column_matrix, getattr(np, elements_type)(pad_value))
 
             column_matrix = ak.to_numpy(column_matrix)
+
+            target_dtype = None
+            if self.enforce_dtypes is not None and column_name in self.enforce_dtypes:
+                target_dtype = np.dtype(self.enforce_dtypes[column_name])
+
+            column_matrix = sanitize_invalid(column_matrix, target_dtype)
+
+            if target_dtype is not None:
+                column_matrix = column_matrix.astype(target_dtype)
 
             save_arrays.append(column_matrix)
 

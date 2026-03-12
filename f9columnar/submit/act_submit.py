@@ -13,7 +13,7 @@ def main() -> None:
 
     parser.add_argument(
         "-c",
-        "--config_path",
+        "--config-path",
         required=False,
         type=str,
         default=None,
@@ -21,7 +21,7 @@ def main() -> None:
     )
     parser.add_argument(
         "-j",
-        "--job_name",
+        "--job-name",
         required=False,
         type=str,
         default=None,
@@ -29,9 +29,15 @@ def main() -> None:
     )
     parser.add_argument(
         "-m",
-        "--merge_only",
+        "--merge-only",
         action="store_true",
         help="If provided, only merge the outputs and skip submission.",
+    )
+    parser.add_argument(
+        "--cleanup",
+        action="store_true",
+        help="Delete intermediate files after merging. "
+        "Use with caution, as this will remove all files in the submit directory after merging!",
     )
     args = parser.parse_args()
 
@@ -68,7 +74,7 @@ def main() -> None:
         else:
             logging.info("aCT driver finished successfully!")
 
-    act_merger = ActMerger(analysis_config.submit.submit_dir, job_name)
+    act_merger = ActMerger(analysis_config.submit.submit_dir, job_name, cleanup=args.cleanup)
     act_merger.merge()
 
 

@@ -13,6 +13,9 @@ import h5py
 import numpy as np
 import pandas as pd
 import torch
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
 from torch import multiprocessing
 from torch.utils.data import DataLoader, IterableDataset
 
@@ -188,15 +191,21 @@ class Hdf5IteratorDfMaker:
 
         total_files_size = sum([get_file_size(file) for file in hdf5_files])
 
-        info_str = "\n" + 15 * "=" + " info " + 15 * "="
-        info_str += f"\nName: {self.name}\n"
-        info_str += f"Number of hdf5 files: {len(hdf5_files)}\n"
-        info_str += f"Number of datasets: {len(hdf5_datasets)}\n"
-        info_str += f"Total size: {total_files_size:.3f} GB\n"
-        info_str += f"Total number of entries: {self.total_num_entries}\n"
-        info_str += 36 * "="
+        console = Console()
 
-        logging.info(info_str)
+        table = Table(show_header=False, box=None, padding=(0, 1))
+        table.add_column(style="cyan bold", no_wrap=True)
+        table.add_column(style="green", no_wrap=True)
+
+        table.add_row("Name:", self.name)
+        table.add_row("Number of HDF5 files:", str(len(hdf5_files)))
+        table.add_row("Number of datasets:", str(len(hdf5_datasets)))
+        table.add_row("Total size:", f"{total_files_size:.3f} GB")
+        table.add_row("Total number of entries:", f"{self.total_num_entries:,}")
+
+        panel = Panel.fit(table, title="[bold blue]Dataset Summary[/bold blue]", border_style="blue", padding=(1, 2))
+
+        console.print(panel)
 
     def _split(self) -> list[dict[str, list[int]]]:
         self._log_info()

@@ -683,7 +683,7 @@ class PhysicsAnalysis:
                 fit_postprocessors=True if self.postprocessors_graph is not None else False,
                 cut_flow=self.analysis_config.common.cut_flow,
                 disable_rich=self.analysis_config.common.disable_progress_bar,
-                save_path=self.analysis_config.common.results_path,
+                save_path=os.path.join(self.analysis_config.common.results_path, "local"),
             )
             self._mc_only = True if len(data_ntuple_datasets) == 0 and len(mc_ntuple_datasets) > 0 else False
         else:

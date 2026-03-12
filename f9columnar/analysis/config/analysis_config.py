@@ -21,6 +21,43 @@ def _find_yaml_files(dir: str) -> list[str]:
     return yaml_files
 
 
+def _resolve_yaml_variables(text: str) -> str:
+    """Resolve `${var}` references in raw YAML text.
+
+    Variables are defined as top-level `key: value` pairs.  A later value may
+    reference an earlier key with `${key}`.  Resolution is performed on the
+    raw text *before* YAML parsing so that anchors/aliases still work normally.
+
+    """
+    variables: dict[str, str] = {}
+    result_lines: list[str] = []
+
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            # detect simple "key: value" or "key: &anchor value" definitions
+            m = re.match(r"^(\w+)\s*:\s*(?:&\S+\s+)?(.+)$", stripped)
+            if m:
+                value = m.group(2).strip()
+                # only store if the value doesn't itself contain unresolved refs
+                if "${" not in value:
+                    variables[m.group(1)] = value
+
+        # substitute ${var} references in the current line
+        def _replace(match: re.Match) -> str:
+            name = match.group(1)
+            if name not in variables:
+                raise KeyError(
+                    f"Undefined variable '${{{name}}}' in YAML. Available variables: {sorted(variables.keys())}"
+                )
+            return variables[name]
+
+        line = re.sub(r"\$\{(\w+)\}", _replace, line)
+        result_lines.append(line)
+
+    return "".join(result_lines)
+
+
 def resolve_yaml_inserts(text: str, config_path: str) -> str:
     """Replace a list-style `insert:` block with the raw text of the referenced YAML files.
 
@@ -93,7 +130,8 @@ def resolve_yaml_inserts(text: str, config_path: str) -> str:
         result_lines.append(line)
         i += 1
 
-    return "".join(result_lines)
+    merged = "".join(result_lines)
+    return _resolve_yaml_variables(merged)
 
 
 ALLOWED_CONFIG_KEYS = {
@@ -175,6 +213,7 @@ class DataLoaderConfig(BaseConfig):
     num_workers: int = 1
     prefetch_factor: int = 2
     pin_memory: bool = False
+    partition_size: int | None = None
 
     @classmethod
     def required(self) -> set[str]:
@@ -242,9 +281,12 @@ class SubmitConfig(BaseConfig):
 @dataclass
 class SystematicsConfig(BaseConfig):
     nominal_only: bool = False
-    filter_variations: list[str] = field(default_factory=list)
+    filter_variations: list[str] | None = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        if self.filter_variations is None:
+            self.filter_variations = []
+
         if len(self.filter_variations) > 0:
             for var in self.filter_variations:
                 if var not in VALID_VARIATIONS:
@@ -434,6 +476,7 @@ class AnalysisConfigBuilder:
             num_workers=dataloader_dct.get("num_workers", 1),
             prefetch_factor=dataloader_dct.get("prefetch_factor", 2),
             pin_memory=dataloader_dct.get("pin_memory", False),
+            partition_size=dataloader_dct.get("partition_size", None),
         )
 
     def _build_submit_config(self, raw_config: dict[str, Any]) -> SubmitConfig:
