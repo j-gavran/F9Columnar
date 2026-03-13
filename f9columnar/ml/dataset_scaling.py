@@ -9,7 +9,7 @@ from torch.utils.data import DataLoader
 
 from f9columnar.ml.dataloader_helpers import ColumnSelection, padding_mask
 from f9columnar.ml.hdf5_dataloader import WeightedDatasetBatch, get_ml_hdf5_dataloader
-from f9columnar.ml.scalers import INVALID_CATEG_TOKEN, CategoricalFeatureScaler, FeatureScaler, NumericalFeatureScaler
+from f9columnar.ml.scalers import CategoricalFeatureScaler, FeatureScaler, NumericalFeatureScaler
 from f9columnar.utils.loggers import get_batch_progress
 
 

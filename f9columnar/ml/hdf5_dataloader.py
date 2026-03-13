@@ -21,7 +21,7 @@ from f9columnar.ml.dataloader_helpers import (
 from f9columnar.ml.imbalanced_sampler import ImbalancedSampler
 from f9columnar.ml.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 
-BatchType = tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]
+BatchType = tuple[torch.Tensor | None, ...]
 WeightedBatchType = tuple[*BatchType, dict[str, Any]]
 FullWeightedBatchType = tuple[dict[str, BatchType], dict[str, Any]]
 
@@ -124,107 +124,103 @@ class StackedDatasets:
         return f"StackedDatasets with datasets: {self.keys()}"
 
 
-@dataclass(slots=True, repr=False, eq=False)
 class WeightedBatch:
     """Container for a weighted batch of data.
 
     All parameters can be either numpy arrays or PyTorch tensors. If numpy arrays are provided, they will be
     converted to PyTorch tensors.
 
+    `X` is the required feature tensor. `y`, `w`, and `y_aux` are standard optional fields.
+    Additional tensors can be passed as keyword arguments and accessed as attributes (e.g., `batch.x1`).
+
     Parameters
     ----------
-    X : np.ndarray
-        Feature matrix.
-    y : np.ndarray
+    X : np.ndarray | torch.Tensor
+        Feature matrix (required).
+    y : np.ndarray | torch.Tensor | None
         Labels for the data.
-    w : np.ndarray
+    w : np.ndarray | torch.Tensor | None
         Weights for the data.
-    y_aux : np.ndarray
+    y_aux : np.ndarray | torch.Tensor | None
         Auxiliary labels for the data, e.g., signal type or label type.
+    **extra : np.ndarray | torch.Tensor | None
+        Additional named tensors (e.g., x1, x2). Accessible as attributes.
     """
 
-    _X: np.ndarray | torch.Tensor
-    _y: np.ndarray | torch.Tensor | None
-    _w: np.ndarray | torch.Tensor | None
-    _y_aux: np.ndarray | torch.Tensor | None
+    def __init__(
+        self,
+        X: np.ndarray | torch.Tensor,
+        y: np.ndarray | torch.Tensor | None = None,
+        w: np.ndarray | torch.Tensor | None = None,
+        y_aux: np.ndarray | torch.Tensor | None = None,
+        **extra: np.ndarray | torch.Tensor | None,
+    ) -> None:
+        if isinstance(X, np.ndarray):
+            self.X = torch.from_numpy(X)
+        else:
+            self.X = X
 
-    def __post_init__(self) -> None:
-        if isinstance(self._X, np.ndarray):
-            self._X = torch.from_numpy(self._X)
+        self.y = self._to_tensor(y)
+        self.w = self._to_tensor(w)
+        self.y_aux = self._to_tensor(y_aux)
 
-        if isinstance(self._y, np.ndarray):
-            self._y = torch.from_numpy(self._y)
+        self._extra_keys: tuple[str, ...] = tuple(extra.keys())
+        for k, v in extra.items():
+            setattr(self, k, self._to_tensor(v))
 
-        if isinstance(self._w, np.ndarray):
-            self._w = torch.from_numpy(self._w)
+        n_samples = self.X.shape[0]
+        for name, val in self._iter_optional():
+            if val is not None and val.shape[0] != n_samples:
+                raise RuntimeError(f"X and {name} must have the same first dimension!")
 
-        if isinstance(self._y_aux, np.ndarray):
-            self._y_aux = torch.from_numpy(self._y_aux)
+    @staticmethod
+    def _to_tensor(val: np.ndarray | torch.Tensor | None) -> torch.Tensor | None:
+        if isinstance(val, np.ndarray):
+            return torch.from_numpy(val)
+        return val
 
-        n_samples = self._X.shape[0]
-        if self._y is not None and self._y.shape[0] != n_samples:
-            raise RuntimeError("X and y must have the same first dimension!")
+    def _iter_optional(self) -> Iterable[tuple[str, torch.Tensor | None]]:
+        """Iterate over all optional tensor fields (fixed + extra)."""
+        yield "y", self.y
+        yield "w", self.w
+        yield "y_aux", self.y_aux
+        for name in self._extra_keys:
+            yield name, getattr(self, name)
 
-        if self._w is not None and self._w.shape[0] != n_samples:
-            raise RuntimeError("X and w must have the same first dimension!")
-
-        if self._y_aux is not None and self._y_aux.shape[0] != n_samples:
-            raise RuntimeError("X and y_aux must have the same first dimension!")
+    def _iter_all(self) -> Iterable[tuple[str, torch.Tensor | None]]:
+        """Iterate over all tensor fields including X."""
+        yield "X", self.X
+        yield from self._iter_optional()
 
     @property
-    def X(self) -> torch.Tensor:
-        return self._X  # type: ignore[return-value]
-
-    @property
-    def y(self) -> torch.Tensor | None:
-        return self._y  # type: ignore[return-value]
-
-    @property
-    def w(self) -> torch.Tensor | None:
-        return self._w  # type: ignore[return-value]
-
-    @property
-    def y_aux(self) -> torch.Tensor | None:
-        return self._y_aux  # type: ignore[return-value]
+    def extra_keys(self) -> tuple[str, ...]:
+        return self._extra_keys
 
     @property
     def feature_shape(self) -> tuple[int, ...]:
-        return tuple(self._X.shape)
+        return tuple(self.X.shape)
 
-    def make_batch(self) -> BatchType:
-        return self._X, self._y, self._w, self._y_aux  # type: ignore[return-value]
+    def make_batch(self) -> tuple[torch.Tensor | None, ...]:
+        return tuple(val for _, val in self._iter_all())
+
+    def _apply(self, indexer: np.ndarray | torch.Tensor | slice) -> WeightedBatch:
+        if isinstance(indexer, np.ndarray):
+            indexer = torch.from_numpy(indexer)
+
+        kwargs: dict[str, torch.Tensor | None] = {}
+        for name, val in self._iter_all():
+            kwargs[name] = val[indexer] if val is not None else None
+
+        return self.__class__(**kwargs)  # type: ignore[arg-type]
 
     def mask(self, mask: np.ndarray | torch.Tensor) -> WeightedBatch:
-        if isinstance(mask, np.ndarray):
-            mask = torch.from_numpy(mask)
-
-        return self.__class__(
-            self._X[mask],
-            self._y[mask] if self._y is not None else None,
-            self._w[mask] if self._w is not None else None,
-            self._y_aux[mask] if self._y_aux is not None else None,
-        )
+        return self._apply(mask)
 
     def __len__(self) -> int:
-        return self._X.shape[0]
+        return self.X.shape[0]
 
     def __getitem__(self, value: slice) -> WeightedBatch:
-        if self._y is None:
-            y = None
-        else:
-            y = self._y[value]
-
-        if self._w is None:
-            w = None
-        else:
-            w = self._w[value]
-
-        if self._y_aux is None:
-            y_aux = None
-        else:
-            y_aux = self._y_aux[value]
-
-        return self.__class__(self._X[value], y, w, y_aux)
+        return self._apply(value)
 
 
 @dataclass(frozen=True, slots=True, repr=False, eq=False)
@@ -301,104 +297,38 @@ class WeightedDatasetBatch:
         return f"WeightedDatasetBatch with datasets: {self.keys()}"
 
 
-class MLHdf5Iterator(Hdf5Iterator):
+class NumerCategDatasetScaler:
     def __init__(
         self,
-        file: str,
-        dataset_names: list[str],
-        chunk_size: int | None,
-        start_entry: int,
-        stop_entry: int,
-        shuffle: bool = False,
-        load_column_names_dct: dict[str, list[str]] | None = None,
-        dataset_kwargs: dict[str, Any] | None = None,
+        selection: ColumnSelection,
+        numer_scaler_type: str | None = None,
+        categ_scaler_type: str | None = None,
+        scaler_path: str | None = None,
+        extra_hash: str = "",
     ) -> None:
-        super().__init__(
-            file=file,
-            dataset_names=dataset_names,
-            chunk_size=chunk_size,
-            start_entry=start_entry,
-            stop_entry=stop_entry,
-            shuffle=shuffle,
-            load_column_names_dct=load_column_names_dct,
-            dataset_kwargs=dataset_kwargs,
-            filter_dataset_kwargs=False,
-        )
-        if len(self.dataset_kwargs) == 0:
-            raise ValueError("dataset_kwargs must be provided!")
+        """Handles numerical and categorical feature scaling for multiple datasets.
 
-        if "batch_size" not in self.dataset_kwargs:
-            raise ValueError("Batch size must be provided in dataset_kwargs!")
-
-        if not self.combined_dataset:
-            raise ValueError("MLHdf5Iterator is designed to work with combined datasets only!")
-
-        # batch setup
-        self.batch_size = self.dataset_kwargs["batch_size"]
-
-        if self.batch_size is None:
-            self.batch_size = self.chunk_size
-
-        self.drop_last = self.dataset_kwargs.get("drop_last", False)
-
-        self.setup_func: Callable[[StackedDatasets, MLHdf5Iterator], WeightedDatasetBatch | None]
-
-        if "setup_func" not in self.dataset_kwargs:
-            self.setup_func = default_setup_func
-        else:
-            self.setup_func = self.dataset_kwargs["setup_func"]
-
-        # setup imbalanced class sampling
-        self.imbalanced_sampler: ImbalancedSampler | None
-
-        self.used_imbalanced_sampler = self.dataset_kwargs.get("imbalanced_sampler", None)
-
-        if self.used_imbalanced_sampler is not None:
-            imbalanced_sampler_kwargs = self.dataset_kwargs.get("imbalanced_sampler_kwargs", {})
-            class_labels = self.dataset_kwargs.get("class_labels", None)
-            self.imbalanced_sampler = ImbalancedSampler(
-                self.used_imbalanced_sampler, imbalanced_sampler_kwargs, class_labels=class_labels
-            )
-        else:
-            self.imbalanced_sampler = None
-
-        # setup column selection
-        self.selection: ColumnSelection = self.dataset_kwargs["selection"]
-
-        # feature scaling setup
-        numer_scaler_type = self.dataset_kwargs.get("numer_scaler_type", None)
-        categ_scaler_type = self.dataset_kwargs.get("categ_scaler_type", None)
-
-        if numer_scaler_type is None:
-            self.disable_numer_scaling = True
-        else:
-            self.disable_numer_scaling = False
-
-        if categ_scaler_type is None:
-            self.disable_categ_scaling = True
-        else:
-            self.disable_categ_scaling = False
-
-        scaler_path = self.dataset_kwargs.get("scaler_path", None)
+        Parameters
+        ----------
+        selection : ColumnSelection
+            Column selection mapping dataset names to their column specifications.
+        numer_scaler_type : str | None
+            Type of numerical scaler (e.g., 'standard', 'minmax'), or None to disable.
+        categ_scaler_type : str | None
+            Type of categorical scaler, or None to disable.
+        scaler_path : str | None
+            Path to load pre-fitted scalers from.
+        extra_hash : str
+            Extra hash string for scaler file identification.
+        """
+        self.selection = selection
+        self.disable_numer_scaling = numer_scaler_type is None
+        self.disable_categ_scaling = categ_scaler_type is None
 
         self.numer_feature_scaler_dct: dict[str, NumericalFeatureScaler | None] = {}
         self.categ_feature_scaler_dct: dict[str, CategoricalFeatureScaler | None] = {}
 
-        self._setup_scalers(
-            numer_scaler_type,
-            categ_scaler_type,
-            scaler_path,
-            extra_hash=self.dataset_kwargs.get("scalers_extra_hash", ""),
-        )
-
-        # remove unnecessary dataset kwargs for lighter reports
-        self._filter_dataset_kwargs()
-
-        # internal setup
-        self.total, self.current = 0, 0
-
-        # internal data types
-        self.weighted_dataset_batch: WeightedDatasetBatch
+        self._setup_scalers(numer_scaler_type, categ_scaler_type, scaler_path, extra_hash)
 
     def _setup_scalers(
         self,
@@ -489,11 +419,8 @@ class MLHdf5Iterator(Hdf5Iterator):
 
         return X
 
-    def _feature_dataset_scale(
-        self,
-        X_numer: np.ndarray | None,
-        X_categ: np.ndarray | None,
-        dataset_name: str,
+    def scale(
+        self, X_numer: np.ndarray | None = None, X_categ: np.ndarray | None = None, dataset_name: str = "events"
     ) -> tuple[np.ndarray | None, np.ndarray | None]:
         if X_numer is not None and not self.disable_numer_scaling:
             X_numer = self._scale(X_numer, dataset_name, is_numer=True)
@@ -502,6 +429,94 @@ class MLHdf5Iterator(Hdf5Iterator):
             X_categ = self._scale(X_categ, dataset_name, is_numer=False)
 
         return X_numer, X_categ
+
+
+class MLHdf5Iterator(Hdf5Iterator):
+    def __init__(
+        self,
+        file: str,
+        dataset_names: list[str],
+        chunk_size: int | None,
+        start_entry: int,
+        stop_entry: int,
+        shuffle: bool = False,
+        load_column_names_dct: dict[str, list[str]] | None = None,
+        dataset_kwargs: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(
+            file=file,
+            dataset_names=dataset_names,
+            chunk_size=chunk_size,
+            start_entry=start_entry,
+            stop_entry=stop_entry,
+            shuffle=shuffle,
+            load_column_names_dct=load_column_names_dct,
+            dataset_kwargs=dataset_kwargs,
+            filter_dataset_kwargs=False,
+        )
+        if len(self.dataset_kwargs) == 0:
+            raise ValueError("dataset_kwargs must be provided!")
+
+        if "batch_size" not in self.dataset_kwargs:
+            raise ValueError("Batch size must be provided in dataset_kwargs!")
+
+        if not self.combined_dataset:
+            raise ValueError("MLHdf5Iterator is designed to work with combined datasets only!")
+
+        # batch setup
+        self.batch_size = self.dataset_kwargs["batch_size"]
+
+        if self.batch_size is None:
+            self.batch_size = self.chunk_size
+
+        self.drop_last = self.dataset_kwargs.get("drop_last", False)
+
+        self.setup_func: Callable[[StackedDatasets, MLHdf5Iterator], WeightedDatasetBatch | None]
+
+        if "setup_func" not in self.dataset_kwargs:
+            self.setup_func = default_setup_func
+        else:
+            self.setup_func = self.dataset_kwargs["setup_func"]
+
+        # setup imbalanced class sampling
+        self.imbalanced_sampler: ImbalancedSampler | None
+
+        self.used_imbalanced_sampler = self.dataset_kwargs.get("imbalanced_sampler", None)
+
+        if self.used_imbalanced_sampler is not None:
+            imbalanced_sampler_kwargs = self.dataset_kwargs.get("imbalanced_sampler_kwargs", {})
+            class_labels = self.dataset_kwargs.get("class_labels", None)
+            self.imbalanced_sampler = ImbalancedSampler(
+                self.used_imbalanced_sampler, imbalanced_sampler_kwargs, class_labels=class_labels
+            )
+        else:
+            self.imbalanced_sampler = None
+
+        # setup column selection
+        self.selection: ColumnSelection = self.dataset_kwargs["selection"]
+
+        # feature scaling setup
+        self.dataset_scaler = NumerCategDatasetScaler(
+            selection=self.selection,
+            numer_scaler_type=self.dataset_kwargs.get("numer_scaler_type", None),
+            categ_scaler_type=self.dataset_kwargs.get("categ_scaler_type", None),
+            scaler_path=self.dataset_kwargs.get("scaler_path", None),
+            extra_hash=self.dataset_kwargs.get("scalers_extra_hash", ""),
+        )
+
+        self.save_numer_unscaled_jagged = self.dataset_kwargs.get("save_numer_unscaled_jagged_features", False)
+        self.save_categ_unscaled_jagged = self.dataset_kwargs.get("save_categ_unscaled_jagged_features", False)
+
+        self._save_unscaled_jagged = self.save_numer_unscaled_jagged or self.save_categ_unscaled_jagged
+
+        # remove unnecessary dataset kwargs for lighter reports
+        self._filter_dataset_kwargs()
+
+        # internal setup
+        self.total, self.current = 0, 0
+
+        # internal data types
+        self.weighted_dataset_batch: WeightedDatasetBatch
 
     def split_and_feature_scale(self, dataset_arrays_dct: dict[str, np.ndarray]) -> StackedDatasets:
         stacked_datasets = StackedDatasets()
@@ -528,7 +543,21 @@ class MLHdf5Iterator(Hdf5Iterator):
             else:
                 X_categ_dataset_stack = None
 
-            X_numer_dataset_stack, X_categ_dataset_stack = self._feature_dataset_scale(
+            if self._save_unscaled_jagged and dataset_name != "events":
+                if extra is None:
+                    extra = {}
+
+                if self.save_numer_unscaled_jagged and X_numer_dataset_stack is not None:
+                    extra["X_numer_unscaled"] = X_numer_dataset_stack.copy()
+                else:
+                    extra["X_numer_unscaled"] = None
+
+                if self.save_categ_unscaled_jagged and X_categ_dataset_stack is not None:
+                    extra["X_categ_unscaled"] = X_categ_dataset_stack.copy()
+                else:
+                    extra["X_categ_unscaled"] = None
+
+            X_numer_dataset_stack, X_categ_dataset_stack = self.dataset_scaler.scale(
                 X_numer_dataset_stack, X_categ_dataset_stack, dataset_name
             )
 
@@ -592,8 +621,8 @@ class MLHdf5Iterator(Hdf5Iterator):
             "batch_size": self.batch_size,
             "drop_last": self.drop_last,
             "used_imbalanced_sampler": self.used_imbalanced_sampler,
-            "numer_feature_scaler_dct": self.numer_feature_scaler_dct,
-            "categ_feature_scaler_dct": self.categ_feature_scaler_dct,
+            "numer_feature_scaler_dct": self.dataset_scaler.numer_feature_scaler_dct,
+            "categ_feature_scaler_dct": self.dataset_scaler.categ_feature_scaler_dct,
         }
         return report | extra_report
 
@@ -653,8 +682,8 @@ def events_collate_fn(batch: tuple[WeightedDatasetBatch, dict[str, Any]]) -> Wei
     numer_feature_scaler_dct = reports.pop("numer_feature_scaler_dct")
     categ_feature_scaler_dct = reports.pop("categ_feature_scaler_dct")
 
-    reports["numer_scaler"] = numer_feature_scaler_dct["events"][0]
-    reports["categ_scaler"] = categ_feature_scaler_dct["events"][0]
+    reports["numer_scaler"] = numer_feature_scaler_dct["events"]
+    reports["categ_scaler"] = categ_feature_scaler_dct["events"]
 
     return ds.X, ds.y, ds.w, ds.y_aux, reports
 
