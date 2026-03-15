@@ -191,7 +191,6 @@ class Hdf5WriterProcessor(Processor):
         self._worker_id: int
         self._current_dataset_name: str
         self._piles_lst: list[int]
-        self._worker_offsets: dict[int, int]
 
     def _setup_piles_lst(self, worker_id: int) -> None:
         if self._has_piles_lst:
@@ -199,10 +198,9 @@ class Hdf5WriterProcessor(Processor):
 
         piles_lst_split = np.array_split([i for i in range(self.n_piles)], self.max_workers)
         self._piles_lst = [int(i) for i in piles_lst_split[worker_id]]
-        self._worker_offsets = {i: len(piles_lst_split[i]) * i for i in range(len(piles_lst_split))}
 
         if self.pile_assignment == "deque":
-            self._pile_deque = deque(map(int, self._piles_lst))
+            self._pile_deque = deque(range(len(self._piles_lst)))
 
         self._worker_id = worker_id
         self._has_piles_lst = True
@@ -490,7 +488,7 @@ class Hdf5WriterProcessor(Processor):
         return None
 
     def set_current_pile_idx(self, value: int) -> None:
-        self._current_pile_idx = value + self._worker_offsets[self._worker_id]
+        self._current_pile_idx = self._piles_lst[value]
         return None
 
     @property
