@@ -15,6 +15,7 @@ class RootWriterPostprocessor(Postprocessor):
         save_node: str = "output",
         tree_name: str = "physics",
         compression_level: int = 4,
+        disable: bool = False,
         prefix: str = "",
     ) -> None:
         """Postprocessor that writes awkward arrays to ROOT files, splitting across multiple files.
@@ -40,6 +41,8 @@ class RootWriterPostprocessor(Postprocessor):
             Name of the TTree in the ROOT file, by default "physics".
         compression_level : int, optional
             ZSTD compression level (0-9), by default 1.
+        disable : bool, optional
+            Whether to disable this postprocessor, by default False.
         prefix : str, optional
             Optional prefix for the processor name, by default "".
         """
@@ -50,6 +53,7 @@ class RootWriterPostprocessor(Postprocessor):
         self.save_node = save_node
         self.tree_name = tree_name
         self.compression_level = compression_level
+        self.disable = disable
 
         Path(self.output_files_path).parent.mkdir(parents=True, exist_ok=True)
 
@@ -79,6 +83,9 @@ class RootWriterPostprocessor(Postprocessor):
         self._file_idx += 1
 
     def run(self, processors: dict[str, Processor]) -> dict[str, dict[str, Processor]]:
+        if self.disable:
+            return {"processors": processors}
+
         arrays_processor = processors[self.save_node]
 
         self._file_prefix = arrays_processor.reports.get("name", self.save_node)

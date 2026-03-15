@@ -79,7 +79,6 @@ dev = [
     "pytest-cov>=5.0.0,<6",
     "ruff>=0.8.0,<1",
 ]
-pygraphviz = ["pygraphviz>=1.14,<2"]
 
 [tool.uv]
 conflicts = [[{ extra = "torch-cpu" }, { extra = "torch-cuda" }]]

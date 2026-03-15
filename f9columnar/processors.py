@@ -1086,9 +1086,12 @@ def count_events(func: Callable | None = None, *, disable: bool = False) -> Call
             if "arrays" not in result or len(result) != 1:
                 return result
 
+            if result["arrays"] is None:
+                return result
+
             obj.set_event_count(start_event_n, len(result["arrays"]), group="event")
 
-            if groups is not None:
+            if groups is not None and hasattr(result["arrays"], "count_group_particles"):
                 end_groups_n = result["arrays"].count_group_particles()
                 for group in groups:
                     if group not in start_groups_n or group not in end_groups_n:
@@ -1177,6 +1180,8 @@ class PostprocessorsGraph(ProcessorsGraph):
 
 
 class Postprocessor(Processor):
+    _skip_auto_count = True
+
     def __init__(self, name: str, save_path: str | None = None) -> None:
         """Postprocessor base class. All postprocessors should inherit from this class.
 
@@ -1196,8 +1201,6 @@ class Postprocessor(Processor):
 
 
 class CheckpointPostprocessor(Postprocessor):
-    _skip_auto_count = True
-
     def __init__(self, name: str, save_input_processors: bool = False) -> None:
         """Checkpoint postprocessor."""
         super().__init__(name)

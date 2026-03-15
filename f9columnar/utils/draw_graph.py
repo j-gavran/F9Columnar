@@ -86,7 +86,7 @@ def draw_graph(
     jupyter: bool = False,
     **kwargs: Any,
 ) -> str:
-    A = nx.nx_agraph.to_agraph(graph)
+    P = nx.nx_pydot.to_pydot(graph)
 
     graph_attrs: dict[str, Any] = {
         "fontsize": fontsize,
@@ -95,25 +95,26 @@ def draw_graph(
         "nodesep": "0.4",
         "bgcolor": "white",
     }
+    graph_attrs.update(kwargs)
+    for k, v in graph_attrs.items():
+        P.set(k, v)
 
-    A.graph_attr.update(**graph_attrs, **kwargs)
+    node_defaults = {
+        "shape": "box",
+        "style": '"rounded,filled"',
+        "fillcolor": "#E8F4FD",
+        "color": "#4A90D9",
+        "fontname": "Helvetica",
+        "fontsize": str(fontsize),
+        "margin": '"0.15,0.08"',
+        "penwidth": "1.5",
+    }
 
-    A.node_attr.update(
-        shape="box",
-        style="rounded,filled",
-        fillcolor="#E8F4FD",
-        color="#4A90D9",
-        fontname="Helvetica",
-        fontsize=str(fontsize),
-        margin="0.15,0.08",
-        penwidth="1.5",
-    )
-
-    A.edge_attr.update(
-        color="#666666",
-        arrowsize="0.8",
-        penwidth="1.2",
-    )
+    edge_defaults = {
+        "color": "#666666",
+        "arrowsize": "0.8",
+        "penwidth": "1.2",
+    }
 
     # auto-color nodes by subgraph identifier
     identifiers: set[str] = set()
@@ -131,32 +132,43 @@ def draw_graph(
 
     auto_color = len(non_empty) > 0
 
-    for node in A.nodes():
-        node_name = str(node)
-        nx_attrs = graph.nodes.get(node_name, {})
+    # apply defaults + per-node coloring directly on each node
+    node_map = {n.get_name(): n for n in P.get_node_list()}
+    for node_name_raw, nx_attrs in graph.nodes(data=True):
+        node = node_map.get(node_name_raw) or node_map.get(f'"{node_name_raw}"')
+        if node is None:
+            continue
 
-        # auto-color by identifier when multiple subgraphs exist
+        for k, v in node_defaults.items():
+            node.set(k, v)
+
         if auto_color:
-            proc = processors.get(node_name)
+            proc = processors.get(node_name_raw)
             if proc:
                 ident = proc._graph_identifier
-                node.attr["fillcolor"] = fill_map.get(ident, _FILL_PALETTE[0])
-                node.attr["color"] = border_map.get(ident, _BORDER_PALETTE[0])
+                node.set("fillcolor", fill_map.get(ident, _FILL_PALETTE[0]))
+                node.set("color", border_map.get(ident, _BORDER_PALETTE[0]))
 
         # explicit style_graph overrides take priority
         if "fillcolor" in nx_attrs:
-            node.attr["fillcolor"] = nx_attrs["fillcolor"]
+            node.set("fillcolor", nx_attrs["fillcolor"])
         if "style" in nx_attrs:
-            node.attr["style"] = f"rounded,{nx_attrs['style']}"
+            node.set("style", f'"rounded,{nx_attrs["style"]}"')
 
-    A.layout(prog="dot")
+    # apply defaults on each edge
+    for edge in P.get_edge_list():
+        for k, v in edge_defaults.items():
+            edge.set(k, v)
+
+    fmt = file_path.rsplit(".", 1)[-1] if "." in file_path else "pdf"
+    raw = P.create(format=fmt, prog="dot")
+
+    with open(file_path, "wb") as f:
+        f.write(raw)
 
     if jupyter:
         from IPython.display import SVG, display  # type: ignore[reportMissingImports]
 
-        A.draw(file_path, format="svg")
         display(SVG(file_path))
-    else:
-        A.draw(file_path)
 
-    return A.to_string()
+    return P.to_string()
