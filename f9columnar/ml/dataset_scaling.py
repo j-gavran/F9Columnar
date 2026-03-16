@@ -223,10 +223,9 @@ class DatasetScaler:
 
     def _scale(self, ds_batch: WeightedDatasetBatch) -> bool:
         for dataset_name in self.dataset_scalers.keys():
-            n_objects = self.selection[dataset_name].n_objects
-
             X = ds_batch[dataset_name].X.numpy()
-            if n_objects > 1:
+
+            if dataset_name != "events":
                 X = X.reshape(-1, X.shape[-1])
 
             break_fit = self._scale_dataset_idx(X, dataset_name)
