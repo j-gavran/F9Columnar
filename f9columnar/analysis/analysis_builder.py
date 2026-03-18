@@ -46,7 +46,6 @@ from f9columnar.analysis.trigger.lepton_triggers import (
 )
 from f9columnar.analysis.trigger.trigger_efficiency import TriggerEfficiency
 from f9columnar.analysis.truth_matching import LeptonTruthMatching
-from f9columnar.analysis.utils import get_year_from_campaign
 from f9columnar.arrays import ArraysProcessor
 from f9columnar.dataset_builder import NtupleDatasetBuilder, RootPhysicsDataset
 from f9columnar.ml.hdf5_parallel_writer import Hdf5WriterProcessor as MLHdf5WriterProcessor
@@ -61,7 +60,7 @@ from f9columnar.processors_collection import ProcessorsCollection
 from f9columnar.root_writer import RootWriterPostprocessor
 from f9columnar.run import ColumnarEventLoop
 from f9columnar.submit.act_handler import ActBatchHandler
-from f9columnar.utils.regex_helpers import extract_campaign_from_file, extract_year_from_file
+from f9columnar.utils.regex_helpers import ParsedJobDatasetInfo, extract_dataset_from_job
 from f9columnar.variations import StartVariations, VariationsProcessor
 
 ANALYSIS_PROCESSORS = {
@@ -828,20 +827,18 @@ class PreselectionPhysicsAnalysis:
         self._built: bool = False
 
     @staticmethod
-    def _make_group_files(file_list: list[str]) -> dict[str, list[str]]:
-        file_pattern = re.compile(r"f9col_(?:(?P<dataset>.+?)_)?(?P<campaign>MC\d{2}[a-z]|Data_\d{2})_.+?_\d+_.*")
+    def _make_group_files(file_list: list[str]) -> dict[ParsedJobDatasetInfo, list[str]]:
+        groups: dict[ParsedJobDatasetInfo, list[str]] = {}
 
-        groups: dict[str, list[str]] = {}
         for f in file_list:
-            match = file_pattern.search(Path(f).name)
-            if match:
-                dataset, campaign = match.group("dataset"), match.group("campaign")
-                dataset_campaign = f"{dataset}_{campaign}" if dataset else campaign
+            info = extract_dataset_from_job(f)
+            if info:
+                if info not in groups:
+                    groups[info] = []
 
-                if dataset_campaign not in groups:
-                    groups[dataset_campaign] = []
-
-                groups[dataset_campaign].append(f)
+                groups[info].append(f)
+            else:
+                raise RuntimeError(f"Could not extract dataset info from file: {f}.")
 
         return groups
 
@@ -862,26 +859,18 @@ class PreselectionPhysicsAnalysis:
         valid_years = set(self.analysis_config.samples.years)
         valid_campaigns = set(self.analysis_config.samples.campaigns)
 
-        for dataset_campaign, files in grouped_files.items():
-            is_data = "data" in dataset_campaign.lower()
-
-            if is_data:
-                year = extract_year_from_file(dataset_campaign)
-                if year is None:
-                    raise RuntimeError(f"Could not extract year from dataset campaign: {dataset_campaign}")
-                campaign = None
+        for info, files in grouped_files.items():
+            if info.is_data:
+                year, campaign = info.year, None
             else:
-                campaign = extract_campaign_from_file(dataset_campaign)
-                if campaign is None:
-                    raise RuntimeError(f"Could not extract campaign from dataset campaign: {dataset_campaign}")
-                year = get_year_from_campaign(campaign)
+                year, campaign = info.year, info.campaign
 
-            if is_data and year not in valid_years:
-                logging.warning(f"Skipping data dataset '{dataset_campaign}' with year {year} not in config.")
+            if info.is_data and year not in valid_years:
+                logging.warning(f"Skipping data dataset '{info.dataset}' with year {year} not in config.")
                 continue
 
-            if not is_data and campaign not in valid_campaigns:
-                logging.warning(f"Skipping MC dataset '{dataset_campaign}' with campaign '{campaign}' not in config.")
+            if not info.is_data and campaign not in valid_campaigns:
+                logging.warning(f"Skipping MC dataset '{info.dataset}' with campaign '{campaign}' not in config.")
                 continue
 
             if year in {15, 16, 1516, 17, 18}:
@@ -889,12 +878,12 @@ class PreselectionPhysicsAnalysis:
             elif year in {22, 23, 24}:
                 run_name = 3
             else:
-                raise RuntimeError(f"Unrecognized year '{year}' extracted from dataset campaign '{dataset_campaign}'.")
+                raise RuntimeError(f"Unrecognized year '{year}' extracted from dataset '{info.dataset}'.")
 
             dataset = RootPhysicsDataset(
-                name=dataset_campaign,
+                name=info.name,
                 root_files=files,
-                is_data=is_data,
+                is_data=info.is_data,
                 extra_desc_dct={
                     "year": year,
                     "campaign": campaign,
@@ -906,7 +895,7 @@ class PreselectionPhysicsAnalysis:
                 },
             )
 
-            if is_data:
+            if info.is_data:
                 data_datasets.append(dataset)
             else:
                 mc_datasets.append(dataset)

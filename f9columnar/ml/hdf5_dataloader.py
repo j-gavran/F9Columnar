@@ -574,9 +574,6 @@ class MLHdf5Iterator(Hdf5Iterator):
                 X_dataset_stack = X_categ_dataset_stack
                 categ_idx, numer_idx = np.arange(categ_shape[-1]), None
 
-            else:
-                raise RuntimeError("Both X_numer and X_categ are None!")
-
             stacked_datasets[dataset_name] = StackedDataset(
                 X=X_dataset_stack,
                 categ_idx=categ_idx,

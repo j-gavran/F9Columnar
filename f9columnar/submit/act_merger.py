@@ -13,6 +13,7 @@ from f9columnar.histograms import resolve_combine_saved_hists
 from f9columnar.utils.cut_flow import CutFlow, TimeFlow
 from f9columnar.utils.helpers import dump_pickle, load_json
 from f9columnar.utils.loggers import get_progress
+from f9columnar.utils.regex_helpers import extract_process_name
 
 
 @dataclass
@@ -86,12 +87,10 @@ class ActMerger:
         return True
 
     def _search_process_name(self, dir_name: str) -> str:
-        match = re.search(rf"f9col_(.*?)_{self.job_name}", dir_name)
-        if match:
-            result = match.group(1)
-            return result
-        else:
+        result = extract_process_name(dir_name, self.job_name)
+        if result == "unknown":
             raise ValueError(f"Could not find job name in directory name {dir_name}!")
+        return result
 
     def _merge_hists(self, grouped_by_process: dict[str, ProcessDirectory]) -> None:
         merged_hists_by_process: dict[str, dict[str, dict[str, dict[str, hist.Hist]]]] = {}

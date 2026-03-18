@@ -23,6 +23,7 @@ from f9columnar.analysis.config import AnalysisConfigBuilder
 from f9columnar.submit.act_driver import ActDriver
 from f9columnar.submit.act_merger import ActMerger
 from f9columnar.utils.loggers import setup_logger
+from f9columnar.utils.regex_helpers import extract_process_name as _extract_process_name
 
 plt.style.use(mplhep.style.ATLAS)
 plt.rcParams.update(
@@ -146,11 +147,9 @@ class ActMonitor:
             return []
         return [d for d in os.listdir(output_dir) if os.path.isdir(os.path.join(output_dir, d))]
 
-    def extract_process_name(self, jobname: str, job_name: str) -> str:
-        match = re.search(rf"f9col_(.*?)_{re.escape(job_name)}", jobname)
-        if match:
-            return match.group(1)
-        return "unknown"
+    @staticmethod
+    def extract_process_name(jobname: str, job_name: str) -> str:
+        return _extract_process_name(jobname, job_name)
 
     def get_job_summary(self, job_name: str, all_state: pd.DataFrame | None) -> dict:
         total = self.get_total_jobs(job_name)

@@ -648,7 +648,7 @@ def get_root_dataloader(
             key,
             step_size,
             num_workers,
-            prepare_num_workers=None,
+            prepare_num_workers=original_num_workers if partition_size is not None else None,
             file_entry_ranges=file_entry_ranges,
         )
         worker_iterators_df = df_maker.make()
