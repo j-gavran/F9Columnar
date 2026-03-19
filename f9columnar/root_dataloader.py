@@ -477,56 +477,6 @@ class RootIterableDataset(IterableDataset):
         )
 
 
-def _partition_worker_iterators(
-    worker_iterators_df: pd.DataFrame,
-    partition_size: int,
-    num_workers: int,
-) -> pd.DataFrame:
-    """Partition file ranges into globally-balanced partitions of roughly equal event count."""
-    total_events = int((worker_iterators_df["stop"] - worker_iterators_df["start"]).sum())
-    target_per_partition = total_events / partition_size
-
-    boundaries = [round(i * total_events / partition_size) for i in range(partition_size + 1)]
-
-    uniform_dct: dict[str, list[Any]] = {"worker_id": [], "file": [], "start": [], "stop": [], "step_size": []}
-    global_offset = 0
-    partition_idx = 0
-
-    for _, row in worker_iterators_df.iterrows():
-        file_start, file_stop, step_size = row["start"], row["stop"], row["step_size"]
-        file_global_start = global_offset
-        file_global_stop = global_offset + (file_stop - file_start)
-        cursor = file_start
-
-        while cursor < file_stop and partition_idx < partition_size:
-            partition_end_global = boundaries[partition_idx + 1]
-            partition_end_local = file_start + (partition_end_global - file_global_start)
-            chunk_stop = min(file_stop, partition_end_local)
-            chunk_stop = max(chunk_stop, cursor + 1)
-
-            uniform_dct["file"].append(row["file"])
-            uniform_dct["start"].append(cursor)
-            uniform_dct["stop"].append(chunk_stop)
-            uniform_dct["step_size"].append(min(step_size, chunk_stop - cursor))
-            uniform_dct["worker_id"].append(partition_idx % num_workers)
-
-            cursor = chunk_stop
-
-            while (
-                partition_idx < partition_size - 1
-                and (global_offset + (cursor - file_start)) >= boundaries[partition_idx + 1]
-            ):
-                partition_idx += 1
-
-        global_offset = file_global_stop
-
-    part_df = pd.DataFrame(uniform_dct).reset_index(drop=True)
-
-    logging.info(f"Split dataset into {len(part_df)} partitions (target_per_partition={target_per_partition:.0f}).")
-
-    return part_df
-
-
 def get_root_dataloader(
     name: str,
     files: list[str],
@@ -536,7 +486,6 @@ def get_root_dataloader(
     processors: list[Callable[[ak.Array, dict], tuple[ak.Array, dict]]] | ProcessorsGraph | None = None,
     filter_name: Callable[[str], bool] | None = None,
     root_files_desc_dct: dict[str, dict[str, Any]] | None = None,
-    partition_size: int | None = None,
     cached_worker_iterators_df: pd.DataFrame | None = None,
     file_entry_ranges: dict[str, tuple[int, int]] | None = None,
     dataloader_kwargs: dict[str, Any] | None = None,
@@ -579,11 +528,6 @@ def get_root_dataloader(
         Dictionary mapping base file names (without extensions) to metadata
         dictionaries. This metadata is merged into the reports for each batch.
         Useful for storing per-file metadata. Default is None.
-    partition_size : int, optional
-        If specified, splits the dataset into this many uniform partitions and
-        assigns them round-robin to workers. Must be a multiple of num_workers.
-        Useful for finer-grained parallelism or to ensure more uniform batch
-        sizes. Default is None (standard splitting).
     cached_worker_iterators_df : pd.DataFrame, optional
         Pre-computed DataFrame specifying worker assignments and file ranges.
         If provided, skips the file preparation phase. Useful for running the
@@ -622,8 +566,7 @@ def get_root_dataloader(
       during initialization, which can take some time for large file sets.
     - Files with zero entries (or zero entries in the specified range) are
       automatically skipped with a warning.
-    - When num_workers=0, the DataLoader runs in single-threaded mode for easier
-      debugging.
+    - When num_workers=0, the DataLoader runs in single-threaded mode.
     - The persistent_workers flag is automatically set based on num_workers to
       avoid recreating worker processes between epochs.
 
@@ -637,10 +580,6 @@ def get_root_dataloader(
     else:
         single_threaded = False
 
-    if partition_size is not None:
-        original_num_workers = num_workers
-        num_workers = 1
-
     if cached_worker_iterators_df is None:
         df_maker = UprootIteratorsDfMaker(
             name,
@@ -648,7 +587,6 @@ def get_root_dataloader(
             key,
             step_size,
             num_workers,
-            prepare_num_workers=original_num_workers if partition_size is not None else None,
             file_entry_ranges=file_entry_ranges,
         )
         worker_iterators_df = df_maker.make()
@@ -656,17 +594,10 @@ def get_root_dataloader(
         df_maker = None
         worker_iterators_df = cached_worker_iterators_df
 
-    if partition_size is not None and cached_worker_iterators_df is None:
-        worker_iterators_df = _partition_worker_iterators(worker_iterators_df, partition_size, original_num_workers)
-
     if df_maker is not None:
         total_num_entries = df_maker.total_num_entries
     else:
         total_num_entries = -1
-
-    if partition_size is not None and total_num_entries != -1:
-        if int((worker_iterators_df["stop"] - worker_iterators_df["start"]).sum()) != total_num_entries:
-            raise RuntimeError("Wrong total number of entries in worker iterators DataFrame!")
 
     root_iterable_dataset = RootIterableDataset(
         name,
@@ -679,23 +610,18 @@ def get_root_dataloader(
     if dataloader_kwargs is None:
         dataloader_kwargs = {}
 
-    if partition_size is None:
-        dl_workers = num_workers
-    else:
-        dl_workers = original_num_workers
-
     if single_threaded:
-        dl_workers = 0
-        logging.info(f"Using single-threaded DataLoader, setting num_workers to {dl_workers}.")
+        num_workers = 0
+        logging.info(f"Using single-threaded DataLoader, setting num_workers to {num_workers}.")
 
-    if dl_workers == 0:
+    if num_workers == 0:
         dataloader_kwargs.pop("prefetch_factor", None)
 
     root_dataloader = DataLoader(
         root_iterable_dataset,
         batch_size=None,
-        num_workers=dl_workers,
-        persistent_workers=True if dl_workers > 0 else False,
+        num_workers=num_workers,
+        persistent_workers=True if num_workers > 0 else False,
         **dataloader_kwargs,
     )
 

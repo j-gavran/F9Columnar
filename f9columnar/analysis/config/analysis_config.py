@@ -213,7 +213,6 @@ class DataLoaderConfig(BaseConfig):
     num_workers: int = 1
     prefetch_factor: int = 2
     pin_memory: bool = False
-    partition_size: int | None = None
 
     @classmethod
     def required(self) -> set[str]:
@@ -476,7 +475,6 @@ class AnalysisConfigBuilder:
             num_workers=dataloader_dct.get("num_workers", 1),
             prefetch_factor=dataloader_dct.get("prefetch_factor", 2),
             pin_memory=dataloader_dct.get("pin_memory", False),
-            partition_size=dataloader_dct.get("partition_size", None),
         )
 
     def _build_submit_config(self, raw_config: dict[str, Any]) -> SubmitConfig:
