@@ -55,6 +55,10 @@ class StackedDataset:
         return self.X
 
     @property
+    def is_empty(self) -> bool:
+        return self.X.shape[0] == 0
+
+    @property
     def numer_features(self) -> np.ndarray | None:
         if self.numer_idx is None:
             return None
@@ -574,6 +578,10 @@ class MLHdf5Iterator(Hdf5Iterator):
                 X_dataset_stack = X_categ_dataset_stack
                 categ_idx, numer_idx = np.arange(categ_shape[-1]), None
 
+            else:
+                X_dataset_stack = np.array([])
+                categ_idx, numer_idx = None, None
+
             stacked_datasets[dataset_name] = StackedDataset(
                 X=X_dataset_stack,
                 categ_idx=categ_idx,
@@ -703,7 +711,7 @@ def default_setup_func(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5Ite
     for ds_name in dataset_keys:
         ds = stacked_datasets[ds_name]
 
-        X = ds.X.astype(np.float32)
+        X = ds.X.astype(np.float32) if not ds.is_empty else None
         y = ds.get_extra("label_type", None)
         w = ds.get_extra("weights", None)
         y_aux = None
@@ -718,9 +726,14 @@ def default_setup_func(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5Ite
                 return None
 
         if mask_unmapped is not None:
-            X = X[mask_unmapped]
+            if X is not None:
+                X = X[mask_unmapped]
             if w is not None:
                 w = w[mask_unmapped]
+
+        if X is None:
+            n_samples = y.shape[0] if y is not None else (w.shape[0] if w is not None else 0)
+            X = np.empty((n_samples, 0), dtype=np.float32)
 
         weighted_datase_batch[ds_name] = WeightedBatch(X, y, w, y_aux)
 
