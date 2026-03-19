@@ -313,6 +313,9 @@ class UprootIteratorsDfMaker:
 
                 delta_entry = entry_stop - entry_start
 
+                if delta_entry == 0:
+                    continue
+
                 range_start, range_stop = self.entry_ranges_dct[root_file]
                 num_entries = range_stop - range_start
 
@@ -418,6 +421,9 @@ class RootLoaderIterator:
         return self
 
     def __next__(self) -> tuple[ak.Array, dict] | ProcessorsGraph:
+        if len(self.iterators_df) == 0:
+            raise StopIteration
+
         try:
             if self.current_df_idx == self.current_iterator_idx:
                 self._iterate_df()

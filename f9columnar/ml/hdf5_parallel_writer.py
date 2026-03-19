@@ -329,14 +329,14 @@ class Hdf5WriterProcessor(Processor):
                 w.create_datasets(
                     dataset_names=["events"],
                     mode="w",
-                    shape=(self.chunk_shape,),
+                    shape=(0,),
                     maxshape=(None,),
                     dtype=dtype,
                     **self.hdf5_kwargs,
                 )
                 self.object_piles_info_dct["events"][p] = {
                     "current_idx": 0,
-                    "current_shape": self.chunk_shape,
+                    "current_shape": 0,
                 }
                 self._writers_with_new_datasets.add(w.file_path)
 
@@ -394,14 +394,14 @@ class Hdf5WriterProcessor(Processor):
                     w.create_datasets(
                         dataset_names=[physics_object_name],
                         mode=mode,
-                        shape=(self.chunk_shape, max_length),
+                        shape=(0, max_length),
                         maxshape=(None, max_length),
                         dtype=physics_object_dtype,
                         **self.hdf5_kwargs,
                     )
                     self.object_piles_info_dct[physics_object_name][p] = {
                         "current_idx": 0,
-                        "current_shape": self.chunk_shape,
+                        "current_shape": 0,
                     }
                     self._writers_with_new_datasets.add(w.file_path)
 
