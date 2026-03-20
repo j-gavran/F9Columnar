@@ -80,6 +80,8 @@ class LightningHdf5DataModule(L.LightningDataModule):
             for key in [k for k in dl_kwargs if k.endswith("_batch_size")]:
                 dl_kwargs.pop(key)
 
+        ds_kwargs = dict(self.dataset_kwargs) if self.dataset_kwargs is not None else None
+
         dl, self._selection, _ = get_ml_hdf5_dataloader(
             f"{stage} - {self.dl_name}",
             self.files,
@@ -88,7 +90,7 @@ class LightningHdf5DataModule(L.LightningDataModule):
             stage=stage,
             shuffle=self.shuffle,
             collate_fn=self.collate_fn,
-            dataset_kwargs=self.dataset_kwargs,
+            dataset_kwargs=ds_kwargs,
             dataloader_kwargs=dl_kwargs,
         )
         return dl
