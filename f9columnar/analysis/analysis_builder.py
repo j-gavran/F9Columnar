@@ -5,7 +5,6 @@ import glob
 import inspect
 import logging
 import os
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Type
@@ -848,6 +847,10 @@ class PreselectionPhysicsAnalysis:
         logging.info(f"Setting up local inputs from: {ntuple_location}")
 
         root_files = glob.glob(os.path.join(ntuple_location, "*.root"))
+
+        if len(root_files) == 0:
+            raise RuntimeError(f"No ROOT files found in ntuple location: {ntuple_location}!")
+
         grouped_files = self._make_group_files(root_files)
 
         mc_datasets: list[RootPhysicsDataset] = []

@@ -2,12 +2,17 @@ import argparse
 import logging
 import os
 
-from analysis.utils import get_analysis_config
-from f9columnar.analysis.config.analysis_config import AnalysisConfigBuilder, PlotConfig
+from f9columnar.analysis.config import AnalysisConfig, AnalysisConfigBuilder
+from f9columnar.analysis.config.analysis_config import PlotConfig
 from f9columnar.analysis.merge_hists import MergedHistsBuilder
 from f9columnar.analysis.plotting.plot_merged_hists import MergedHistsPlotter
 from f9columnar.utils.helpers import load_pickle
 from f9columnar.utils.loggers import setup_logger
+
+
+def _get_analysis_config(config_path: str) -> AnalysisConfig:
+    analysis_config_builder = AnalysisConfigBuilder(config_path)
+    return analysis_config_builder.build()
 
 
 def main() -> None:
@@ -45,7 +50,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    analysis_config = get_analysis_config(args.config_path)
+    analysis_config = _get_analysis_config(args.config_path)
 
     analysis_config_builder = AnalysisConfigBuilder(args.config_path)
     analysis_config_builder.build()
