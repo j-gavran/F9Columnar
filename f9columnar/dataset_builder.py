@@ -4,6 +4,7 @@ import glob
 import logging
 import os
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -16,6 +17,7 @@ from f9columnar.analysis.utils import get_luminosity, get_year_from_campaign
 from f9columnar.hdf5_dataloader import get_hdf5_dataloader
 from f9columnar.processors import ProcessorsGraph
 from f9columnar.root_dataloader import get_root_dataloader
+from f9columnar.utils.hdf5_dataloader_helpers import ColumnSelection
 from f9columnar.utils.helpers import dump_pickle, load_pickle, split_by_chunk
 
 
@@ -118,45 +120,67 @@ class Hdf5PhysicsDataset(PhysicsDataset):
         self,
         name: str,
         hdf5_files: str | list[str],
-        is_data: bool,
-        dataset_names: str | list[str] | None,
+        column_names: list[str],
+        step_size: int | None = None,
+        setup_fn: Callable | None = None,
+        collate_fn: Callable | None = None,
+        dataset_kwargs: dict[str, Any] | None = None,
     ) -> None:
-        super().__init__(name, is_data=is_data)
+        """HDF5 dataset wrapper for non-ML tasks. Mainly used for columnar analysis of HDF5 files.
+
+        Parameters
+        ----------
+        name : str
+            Identifier for this dataset instance.
+        hdf5_files : str or list of str
+            Path(s) to HDF5 file(s).
+        column_names : list of str
+            Columns to load from each dataset in the HDF5 file(s).
+        step_size : int or None, optional
+            Number of entries to load into memory per step. Batches of size `batch_size`
+            are then yielded from each step. If None, all entries from a file are loaded at once.
+        setup_fn : callable or None, optional
+            Pile-level transform that converts `StackedDatasets` into
+            `WeightedDatasetBatch`. When *None*, the default setup function is used.
+        collate_fn : callable or None, optional
+            Batch collation function passed to the `DataLoader`. When None,
+            the default collate function is used.
+        dataset_kwargs : dict or None, optional
+            Extra keyword arguments forwarded to `Hdf5IterableDataset` (e.g. `batch_size`).
+        """
+        super().__init__(name, is_data=False)
         self.hdf5_files = hdf5_files
+        self.column_names = column_names
+        self.step_size = step_size
+        self.setup_fn = setup_fn
+        self.collate_fn = collate_fn
 
-        self.dataset_names: str | list[str]
+        if dataset_kwargs is None:
+            dataset_kwargs = {}
 
-        if dataset_names is None:
-            self.dataset_names = "data" if is_data else "mc"
-        else:
-            self.dataset_names = dataset_names
+        self.dataset_kwargs = dataset_kwargs
+
+        self.column_selection: ColumnSelection
 
     def _setup_file_desc_dct(self) -> dict[str, Any]:
-        exclude_attrs = {"hdf5_files", "dataloader", "num_entries", "file_desc_dct"}
-        base_dct = {k: v for k, v in self.__dict__.items() if k not in exclude_attrs}
-        return {os.path.basename(hdf5_file): base_dct.copy() for hdf5_file in self.hdf5_files}
+        return {}
 
     def setup_dataloader(self, **kwargs: Any) -> Hdf5PhysicsDataset:
-        if "processors" in kwargs:
-            raise ValueError("Processors should not be passed in setup_dataloader!")
-
-        if "dataset_names" in kwargs:
-            raise ValueError("Dataset names should not be passed in setup_dataloader!")
-
         self.dataloader_config = kwargs
-
-        self.file_desc_dct = self._setup_file_desc_dct()
-
         return self
 
     def init_dataloader(self, processors: ProcessorsGraph | None = None) -> Hdf5PhysicsDataset:
-        self.dataloader, self.num_entries = get_hdf5_dataloader(
+        self.dataloader, self.column_selection, self.num_entries = get_hdf5_dataloader(
             self.name,
             files=self.hdf5_files,
-            dataset_names=self.dataset_names,
+            column_names=self.column_names,
+            step_size=self.step_size,
+            num_workers=self.dataloader_config.pop("num_workers", 0),
+            setup_fn=self.setup_fn,
+            collate_fn=self.collate_fn,
             processors=processors,
-            hdf5_files_desc_dct=self.file_desc_dct,
-            **self.dataloader_config,
+            dataset_kwargs=self.dataset_kwargs,
+            dataloader_kwargs=self.dataloader_config,
         )
         return self
 

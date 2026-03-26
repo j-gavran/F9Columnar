@@ -8,8 +8,8 @@ except ImportError:
 
 from torch.utils.data import DataLoader
 
-from f9columnar.ml.dataloader_helpers import ColumnSelection
-from f9columnar.ml.hdf5_dataloader import WeightedDatasetBatch, get_ml_hdf5_dataloader
+from f9columnar.hdf5_dataloader import Hdf5Iterator, StackedDatasets, get_hdf5_dataloader
+from f9columnar.utils.data_containers import ColumnSelection, WeightedDatasetBatch
 
 
 class LightningHdf5DataModule(L.LightningDataModule):
@@ -20,6 +20,7 @@ class LightningHdf5DataModule(L.LightningDataModule):
         column_names: list[str],
         stage_split_piles: dict[str, list[int] | int],
         shuffle: bool = False,
+        setup_fn: Callable[[StackedDatasets, Hdf5Iterator], WeightedDatasetBatch | None] | None = None,
         collate_fn: Callable[[tuple[WeightedDatasetBatch, dict[str, Any]]], Any] | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
         dataloader_kwargs: dict[str, Any] | None = None,
@@ -38,6 +39,9 @@ class LightningHdf5DataModule(L.LightningDataModule):
             Mapping of stage name ("train", "val", "test") to pile indices used for splitting the data.
         shuffle : bool, optional
             Whether to shuffle the data. Default is False.
+        setup_fn : callable or None, optional
+            Pile-level transform that converts `StackedDatasets` into `WeightedDatasetBatch`.
+            Defaults to `default_setup_fn`.
         collate_fn : callable or None, optional
             Custom collate function for the DataLoader.
         dataset_kwargs : dict or None, optional
@@ -54,6 +58,7 @@ class LightningHdf5DataModule(L.LightningDataModule):
         self.column_names = column_names
         self.stage_split_piles = stage_split_piles
         self.shuffle = shuffle
+        self.setup_fn = setup_fn
         self.collate_fn = collate_fn
         self.dataset_kwargs = dataset_kwargs
         self.dl_kwargs = dataloader_kwargs
@@ -80,15 +85,16 @@ class LightningHdf5DataModule(L.LightningDataModule):
             for key in [k for k in dl_kwargs if k.endswith("_batch_size")]:
                 dl_kwargs.pop(key)
 
-        ds_kwargs = dict(self.dataset_kwargs) if self.dataset_kwargs is not None else None
+        ds_kwargs = dict(self.dataset_kwargs) if self.dataset_kwargs is not None else {}
+        ds_kwargs["shuffle"] = self.shuffle
 
-        dl, self._selection, _ = get_ml_hdf5_dataloader(
+        dl, self._selection, _ = get_hdf5_dataloader(
             f"{stage} - {self.dl_name}",
             self.files,
             self.column_names,
             stage_split_piles=self.stage_split_piles,
             stage=stage,
-            shuffle=self.shuffle,
+            setup_fn=self.setup_fn,
             collate_fn=self.collate_fn,
             dataset_kwargs=ds_kwargs,
             dataloader_kwargs=dl_kwargs,

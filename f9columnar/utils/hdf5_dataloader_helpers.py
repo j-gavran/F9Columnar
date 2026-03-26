@@ -4,30 +4,12 @@ import glob
 import json
 import logging
 import os
-from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any
 
 import h5py
 import numpy as np
-from numpy.lib import recfunctions
 
-from f9columnar.utils.helpers import dump_json
-
-
-def column_stack_structured_array(structured_array: np.ndarray, fields: list[str] | None = None) -> np.ndarray:
-    if fields is None:
-        fields = list(structured_array.dtype.names)  # type: ignore[arg-type]
-
-    selected_columns = structured_array[fields]
-
-    return recfunctions.structured_to_unstructured(selected_columns, dtype=np.float32)
-
-
-def padding_mask(X: np.ndarray, pad_value: float | None) -> np.ndarray | None:
-    if pad_value is None:
-        return None
-
-    return ~(X == pad_value).all(axis=1)
+from f9columnar.utils.data_containers import ColumnSelection, DatasetColumn
 
 
 def _find_first_hdf5(pattern: str) -> str | None:
@@ -108,6 +90,9 @@ def get_hdf5_columns(hdf5_file: str, resolve_path: bool = False) -> dict[str, li
                 continue
 
             dataset = f[dataset_name]
+            if dataset.dtype.names is None:
+                continue
+
             columns_dct[dataset_name] = list(dataset.dtype.names)
 
     return columns_dct
@@ -125,6 +110,9 @@ def get_hdf5_dtypes(hdf5_file: str, resolve_path: bool = False) -> dict[str, dic
                 continue
 
             dataset = f[dataset_name]
+            if dataset.dtype.names is None:
+                continue
+
             dtypes_dct[dataset_name] = {col: str(dataset[col].dtype) for col in dataset.dtype.names}
 
     return dtypes_dct
@@ -141,125 +129,16 @@ def get_hdf5_shapes(hdf5_file: str, resolve_path: bool = False) -> dict[str, tup
             if dataset_name == "metadata":
                 continue
 
-            dataset_shape = f[dataset_name].shape
-            feature_shape = len(f[dataset_name].dtype.names)
+            dataset = f[dataset_name]
+            if dataset.dtype.names is None:
+                continue
+
+            dataset_shape = dataset.shape
+            feature_shape = len(dataset.dtype.names)
 
             shapes_dct[dataset_name] = (*dataset_shape, feature_shape)
 
     return shapes_dct
-
-
-@dataclass(slots=True, eq=False)
-class DatasetColumn:
-    """Container representing the columns of a dataset in an HDF5 file."""
-
-    column_name: str
-    all_columns: list[str]
-    used_columns: list[str]
-    extra_columns: list[str]
-    numer_columns: list[str]
-    categ_columns: list[str]
-    numer_columns_idx: np.ndarray
-    categ_columns_idx: np.ndarray
-    shape: tuple[int, ...]
-    pad_value: float | None
-    labels: dict[str, int] | None
-
-    offset_used_columns: list[str] = field(init=False)
-    offset_numer_columns_idx: np.ndarray = field(init=False)
-    offset_categ_columns_idx: np.ndarray = field(init=False)
-
-    has_numer_columns: bool = field(init=False)
-    has_categ_columns: bool = field(init=False)
-
-    n_objects: int = field(init=False)
-
-    def __post_init__(self) -> None:
-        self.offset_used_columns = self.numer_columns + self.categ_columns
-
-        self.offset_numer_columns_idx = np.arange(len(self.numer_columns_idx))
-        self.offset_categ_columns_idx = np.arange(
-            len(self.numer_columns_idx), len(self.numer_columns_idx) + len(self.categ_columns_idx)
-        )
-
-        self.has_numer_columns = len(self.numer_columns) > 0
-        self.has_categ_columns = len(self.categ_columns) > 0
-
-        if len(self.shape) == 2:
-            self.n_objects = 1
-        else:
-            self.n_objects = self.shape[1]
-
-    def __repr__(self) -> str:
-        return f"{self.column_name}Column(all_columns={len(self.all_columns)}, used_columns={len(self.used_columns)})"
-
-    def __str__(self) -> str:
-        s = f"{self.column_name}Column(all_columns={len(self.all_columns)}, used_columns={len(self.used_columns)}, "
-        s += f"extra_columns={len(self.extra_columns)}, numer_columns={len(self.numer_columns)}, "
-        s += f"categ_columns={len(self.categ_columns)})"
-        return s
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "column_name": self.column_name,
-            "all_columns": self.all_columns,
-            "used_columns": self.used_columns,
-            "extra_columns": self.extra_columns,
-            "numer_columns": self.numer_columns,
-            "categ_columns": self.categ_columns,
-            "numer_columns_idx": self.numer_columns_idx.tolist(),
-            "categ_columns_idx": self.categ_columns_idx.tolist(),
-            "shape": self.shape,
-            "pad_value": self.pad_value,
-            "offset_used_columns": self.offset_used_columns,
-            "offset_numer_columns_idx": self.offset_numer_columns_idx.tolist(),
-            "offset_categ_columns_idx": self.offset_categ_columns_idx.tolist(),
-            "has_numer_columns": self.has_numer_columns,
-            "has_categ_columns": self.has_categ_columns,
-            "n_objects": self.n_objects,
-        }
-
-    def to_json(self, output_file: str) -> None:
-        return dump_json(self.to_dict(), output_file)
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class ColumnSelection:
-    """Container for selected columns from multiple datasets in HDF5 files."""
-
-    _selection: dict[str, DatasetColumn] = field(default_factory=dict)
-
-    def keys(self) -> list[str]:
-        return list(self._selection.keys())
-
-    def __len__(self) -> int:
-        return len(self._selection)
-
-    def __setitem__(self, dataset_name: str, dataset_column: DatasetColumn) -> None:
-        self._selection[dataset_name] = dataset_column
-
-    def __getitem__(self, dataset_name: str) -> Any:
-        return self._selection[dataset_name]
-
-    def __contains__(self, dataset_name: str) -> bool:
-        return dataset_name in self._selection
-
-    def __repr__(self) -> str:
-        columns_repr = ", ".join([f"{k}: {v.__repr__()}" for k, v in self._selection.items()])
-        return f"ColumnSelection({columns_repr})"
-
-    def __str__(self) -> str:
-        columns_str = ", ".join([f"{k}: {v.__str__()}" for k, v in self._selection.items()])
-        return f"ColumnSelection({columns_str})"
-
-    def items(self) -> Iterable[tuple[str, DatasetColumn]]:
-        return self._selection.items()
-
-    def to_dict(self) -> dict[str, Any]:
-        return {k: v.to_dict() for k, v in self._selection.items()}
-
-    def to_json(self, output_file: str) -> None:
-        return dump_json(self.to_dict(), output_file)
 
 
 def column_selection_from_dict(columns_dct: dict[str, Any]) -> ColumnSelection:

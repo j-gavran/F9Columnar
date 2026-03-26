@@ -2,12 +2,10 @@ from __future__ import annotations
 
 import copy
 import glob
-import json
 import logging
 import os
-from collections.abc import Callable
 from itertools import product
-from typing import Any, Type
+from typing import Any, Callable, Type
 
 import h5py
 import numpy as np
@@ -19,7 +17,19 @@ from rich.table import Table
 from torch import multiprocessing
 from torch.utils.data import DataLoader, IterableDataset
 
+from f9columnar.ml.imbalanced_sampler import ImbalancedSampler
+from f9columnar.ml.scalers import NumerCategDatasetScaler
 from f9columnar.processors import ProcessorsGraph
+from f9columnar.utils.array_utils import column_stack_structured_array, make_packed_batch
+from f9columnar.utils.data_containers import (
+    FullWeightedBatchType,
+    StackedDataset,
+    StackedDatasets,
+    WeightedBatch,
+    WeightedBatchType,
+    WeightedDatasetBatch,
+)
+from f9columnar.utils.hdf5_dataloader_helpers import ColumnSelection, get_column_selection, get_hdf5_metadata
 from f9columnar.utils.helpers import get_file_size
 
 
@@ -28,70 +38,80 @@ class Hdf5Iterator:
         self,
         file: str,
         dataset_names: list[str],
-        chunk_size: int | None,
         start_entry: int,
         stop_entry: int,
-        shuffle: bool = False,
-        load_column_names_dct: dict[str, list[str]] | None = None,
-        filter_dataset_kwargs: bool = True,
+        step_size: int | None = None,
+        is_varlen: bool = False,
+        setup_fn: Callable[[StackedDatasets, Hdf5Iterator], WeightedDatasetBatch | None] | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
     ) -> None:
         self.file = file
+        self.dataset_names = dataset_names
         self.stop_entry = stop_entry
+        self.is_varlen = is_varlen
 
-        if dataset_kwargs is None:
-            self.dataset_kwargs = {}
-        else:
-            self.dataset_kwargs = dataset_kwargs
+        # default setup
+        self.step_size = self.stop_entry - start_entry if step_size is None else step_size
+        self.setup_fn = setup_fn if setup_fn is not None else default_setup_fn
+        self.dataset_kwargs = dataset_kwargs if dataset_kwargs is not None else {}
 
-        self.shuffle = shuffle
-
-        if chunk_size is None:
-            self.chunk_size = self.stop_entry - start_entry
-        else:
-            self.chunk_size = chunk_size
-
-        self.pile_name: str | None = None
-
+        # piles and dataset name parsing
         split_file = self.file.split(":")
-        self.file = split_file[0]
+        self.file, self.pile_name = split_file[0], split_file[1]
 
-        if len(split_file) == 3:
-            self.pile_name = split_file[1]
-            dataset_name = split_file[2]
-        else:
-            self.pile_name = None
-            dataset_name = split_file[1]
-
-        if dataset_name == "combined":
-            self.combined_dataset = True
-            self.dataset_names = dataset_names
-        else:
-            self.combined_dataset = False
-            self.dataset_names = [dataset_name]
-
-        self.load_columns_dct: dict[str, list[str]] | None = None
-
-        if load_column_names_dct is not None:
-            if self.combined_dataset:
-                if set(self.dataset_names) != set(load_column_names_dct.keys()):
-                    raise ValueError(
-                        "load_column_names_dct keys must match dataset_names when combined_dataset is True."
-                    )
-                self.load_columns_dct = load_column_names_dct
-            else:
-                self.load_columns_dct = {dataset_name: load_column_names_dct[dataset_name]}
-
+        # handle and index setup
         self.handle = h5py.File(self.file, "r")
 
         self._current_start_entry = start_entry
-        self._current_stop_entry = start_entry + self.chunk_size
+        self._current_stop_entry = min(start_entry + self.step_size, self.stop_entry)
 
-        if self._current_stop_entry > self.stop_entry:
-            self._current_stop_entry = self.stop_entry
+        self.total, self.current = 0, 0
 
-        if filter_dataset_kwargs:
-            self._filter_dataset_kwargs()
+        # batch setup
+        self.batch_size = self.dataset_kwargs.get("batch_size", None)
+
+        if self.batch_size is None:
+            self.batch_size = self.step_size
+
+        self.drop_last = self.dataset_kwargs.get("drop_last", False)
+
+        # setup imbalanced class sampling
+        self.imbalanced_sampler: ImbalancedSampler | None
+
+        self.used_imbalanced_sampler = self.dataset_kwargs.get("imbalanced_sampler", None)
+
+        if self.used_imbalanced_sampler is not None:
+            imbalanced_sampler_kwargs = self.dataset_kwargs.get("imbalanced_sampler_kwargs", {})
+            self.imbalanced_sampler = ImbalancedSampler(
+                self.used_imbalanced_sampler,
+                imbalanced_sampler_kwargs,
+                class_labels=self.dataset_kwargs.get("class_labels", None),
+            )
+        else:
+            self.imbalanced_sampler = None
+
+        # setup column selection
+        self.selection: ColumnSelection = self.dataset_kwargs["selection"]
+
+        # feature scaling setup
+        self.dataset_scaler = NumerCategDatasetScaler(
+            selection=self.selection,
+            numer_scaler_type=self.dataset_kwargs.get("numer_scaler_type", None),
+            categ_scaler_type=self.dataset_kwargs.get("categ_scaler_type", None),
+            scaler_path=self.dataset_kwargs.get("scaler_path", None),
+            extra_hash=self.dataset_kwargs.get("scalers_extra_hash", ""),
+        )
+
+        self.save_numer_unscaled_jagged = self.dataset_kwargs.get("save_numer_unscaled_jagged_features", False)
+        self.save_categ_unscaled_jagged = self.dataset_kwargs.get("save_categ_unscaled_jagged_features", False)
+
+        self._save_unscaled_jagged = self.save_numer_unscaled_jagged or self.save_categ_unscaled_jagged
+
+        # remove unnecessary dataset kwargs for lighter reports
+        self._filter_dataset_kwargs()
+
+        # internal data types
+        self.weighted_dataset_batch: WeightedDatasetBatch
 
     def _filter_dataset_kwargs(self, add_types: list[Type[Any]] | None = None) -> None:
         allowed_types = [int, float, str, bool, list, tuple, dict]
@@ -109,59 +129,195 @@ class Hdf5Iterator:
 
         self.dataset_kwargs = _dataset_kwargs
 
-    def close(self) -> None:
-        self.handle.close()
+    def _split_and_feature_scale(
+        self, dataset_arrays_dct: dict[str, np.ndarray], dataset_culens_dct: dict[str, np.ndarray | None]
+    ) -> StackedDatasets:
+        stacked_datasets = StackedDatasets()
 
-    def make_report(self) -> dict[str, Any]:
+        for dataset_name, arrays in dataset_arrays_dct.items():
+            numer_names = self.selection[dataset_name].numer_columns
+            categ_names = self.selection[dataset_name].categ_columns
+
+            extra: dict[str, Any] = {}
+
+            extra_names = self.selection[dataset_name].extra_columns
+            if len(extra_names) != 0:
+                extra = {name: arrays[name].copy() for name in extra_names}
+
+            if len(numer_names) != 0:
+                X_numer_dataset_stack = column_stack_structured_array(arrays, numer_names)
+                numer_shape = X_numer_dataset_stack.shape
+            else:
+                X_numer_dataset_stack = None
+
+            if len(categ_names) != 0:
+                X_categ_dataset_stack = column_stack_structured_array(arrays, categ_names)
+                categ_shape = X_categ_dataset_stack.shape
+            else:
+                X_categ_dataset_stack = None
+
+            if self._save_unscaled_jagged and dataset_name != "events":
+                if self.save_numer_unscaled_jagged and X_numer_dataset_stack is not None:
+                    extra["X_numer_unscaled"] = X_numer_dataset_stack.copy()
+                else:
+                    extra["X_numer_unscaled"] = None
+
+                if self.save_categ_unscaled_jagged and X_categ_dataset_stack is not None:
+                    extra["X_categ_unscaled"] = X_categ_dataset_stack.copy()
+                else:
+                    extra["X_categ_unscaled"] = None
+
+            X_numer_dataset_stack, X_categ_dataset_stack = self.dataset_scaler.scale(
+                X_numer_dataset_stack, X_categ_dataset_stack, dataset_name
+            )
+
+            if X_numer_dataset_stack is not None and X_categ_dataset_stack is not None:
+                X_dataset_stack = np.concatenate([X_numer_dataset_stack, X_categ_dataset_stack], axis=-1)
+                numer_idx = np.arange(numer_shape[-1])
+                categ_idx = np.arange(numer_shape[-1], numer_shape[-1] + categ_shape[-1])
+
+            elif X_numer_dataset_stack is not None:
+                X_dataset_stack = X_numer_dataset_stack
+                categ_idx, numer_idx = None, np.arange(numer_shape[-1])
+
+            elif X_categ_dataset_stack is not None:
+                X_dataset_stack = X_categ_dataset_stack
+                categ_idx, numer_idx = np.arange(categ_shape[-1]), None
+
+            else:
+                X_dataset_stack = np.array([])
+                categ_idx, numer_idx = None, None
+
+            extra["culens"] = dataset_culens_dct[dataset_name]
+
+            stacked_datasets[dataset_name] = StackedDataset(
+                X=X_dataset_stack,
+                categ_idx=categ_idx,
+                numer_idx=numer_idx,
+                extra=extra,
+            )
+
+        return stacked_datasets
+
+    def _get_dataset_array(self, dataset_name: str) -> np.ndarray:
+        dataset = self.handle[dataset_name]
+        load_columns = self.selection[dataset_name].used_columns
+
+        slc = slice(self._current_start_entry, self._current_stop_entry)
+        arrays = dataset.fields(load_columns)[slc]
+
+        return arrays
+
+    def _get_dataset_varlen_array(self, dataset_name: str) -> tuple[np.ndarray, np.ndarray]:
+        dataset = self.handle[dataset_name]
+        load_columns = self.selection[dataset_name].used_columns
+
+        cu_seqlens = self.handle[f"{dataset_name}_culens"][self._current_start_entry : self._current_stop_entry + 1]
+
+        packed_slc = slice(int(cu_seqlens[0]), int(cu_seqlens[-1]))
+        arrays = dataset.fields(load_columns)[packed_slc]
+
+        cu_seqlens = cu_seqlens - cu_seqlens[0]
+
+        return arrays, cu_seqlens
+
+    def _on_next(self) -> bool:
+        dataset_arrays_dct: dict[str, np.ndarray] = {}
+        dataset_culens_dct: dict[str, np.ndarray | None] = {}
+
+        for dataset_name in self.dataset_names:
+            if self.is_varlen and dataset_name != "events":
+                array, cu_seqlens = self._get_dataset_varlen_array(dataset_name)
+            else:
+                array, cu_seqlens = self._get_dataset_array(dataset_name), None
+
+            dataset_arrays_dct[dataset_name] = array
+            dataset_culens_dct[dataset_name] = cu_seqlens
+
+        stacked_datasets = self._split_and_feature_scale(dataset_arrays_dct, dataset_culens_dct)
+
+        setup_fn_return = self.setup_fn(stacked_datasets, self)
+
+        if setup_fn_return is None:
+            return False
+
+        self.weighted_dataset_batch = setup_fn_return
+
+        if set(self.dataset_names) != set(self.weighted_dataset_batch.keys()):
+            logging.critical(f"Expected: {self.dataset_names}, have: {self.weighted_dataset_batch.keys()}!")
+            raise RuntimeError("Dataset names mismatch!")
+
+        self.total = self.weighted_dataset_batch.dim
+
+        if self.batch_size > self.total:
+            self.batch_size = self.total
+
+        return True
+
+    def _advance_step(self) -> bool:
+        self._current_start_entry = self._current_stop_entry
+        self._current_stop_entry = min(self._current_start_entry + self.step_size, self.stop_entry)
+        self.current = 0
+        return self._on_next()
+
+    def _make_report(self) -> dict[str, Any]:
         report = {
             "file": self.file,
             "dataset_names": self.dataset_names,
-            "chunk_size": self.chunk_size,
+            "step_size": self.step_size,
             "start": self._current_start_entry,
             "stop": self._current_stop_entry,
             "pile_name": self.pile_name,
-            "combined_dataset": self.combined_dataset,
-            "load_columns_dct": self.load_columns_dct,
+            "batch_current": self.current,
+            "batch_total": self.total,
+            "batch_size": self.batch_size,
+            "drop_last": self.drop_last,
+            "used_imbalanced_sampler": self.used_imbalanced_sampler,
+            "numer_feature_scaler_dct": self.dataset_scaler.numer_feature_scaler_dct,
+            "categ_feature_scaler_dct": self.dataset_scaler.categ_feature_scaler_dct,
         }
         return report | self.dataset_kwargs
+
+    def close(self) -> None:
+        self.handle.close()
 
     def __iter__(self) -> Hdf5Iterator:
         return self
 
-    def _get_dataset_array(self, dataset_name: str) -> np.ndarray:
-        if self.pile_name is None:
-            dataset = self.handle[dataset_name]
-        else:
-            dataset = self.handle[dataset_name][self.pile_name]
+    def __next__(self) -> tuple[WeightedDatasetBatch, dict[str, Any]]:
+        if self.current == 0:
+            start_status = self._on_next()
+            if not start_status:
+                raise StopIteration
 
-        if self.combined_dataset:
-            load_columns = self.load_columns_dct.get(dataset_name, None) if self.load_columns_dct is not None else None
-        else:
-            load_columns = self.load_columns_dct[dataset_name] if self.load_columns_dct is not None else None
+        if self.current == self.total:
+            if self._current_stop_entry < self.stop_entry:
+                if not self._advance_step():
+                    self.close()
+                    raise StopIteration
+            else:
+                self.close()
+                raise StopIteration
 
-        if load_columns:
-            arrays = dataset[*load_columns][self._current_start_entry : self._current_stop_entry]
-        else:
-            arrays = dataset[self._current_start_entry : self._current_stop_entry]
+        next_current = self.current + self.batch_size
+        if next_current >= self.total:
+            next_current = self.total
 
-        return arrays
+        if self.drop_last:
+            if next_current - self.current < self.batch_size:
+                self.close()
+                raise StopIteration
 
-    def __next__(self) -> tuple[Any, dict[str, Any]]:
-        if self._current_start_entry >= self.stop_entry:
-            raise StopIteration
+        iter_weighted_dataset_batch = WeightedDatasetBatch()
 
-        dataset_arrays_dct: dict[str, np.ndarray] = {}
+        for ds_name in self.weighted_dataset_batch.keys():
+            iter_weighted_dataset_batch[ds_name] = self.weighted_dataset_batch[ds_name, self.current : next_current]
 
-        for dataset_name in self.dataset_names:
-            array = self._get_dataset_array(dataset_name)
-            dataset_arrays_dct[dataset_name] = array
+        self.current = next_current
 
-        self._current_start_entry = self._current_stop_entry
-        self._current_stop_entry = min(self._current_stop_entry + self.chunk_size, self.stop_entry)
+        reports = self._make_report()
 
-        reports = self.make_report()
-
-        return dataset_arrays_dct, reports
+        return iter_weighted_dataset_batch, reports
 
 
 class Hdf5IteratorDfMaker:
@@ -169,17 +325,15 @@ class Hdf5IteratorDfMaker:
         self,
         name: str,
         hdf5_files_metadata: dict[str, dict[str, Any]],
+        step_size: int | None,
         num_workers: int,
         shape: tuple[int, ...],
-        chunk_size: int | None = None,
-        shuffle: bool = False,
     ) -> None:
         self.name = name
         self.hdf5_files_metadata = hdf5_files_metadata
+        self.step_size = step_size
         self.num_workers = num_workers
         self.shape = shape
-        self.chunk_size = chunk_size
-        self.shuffle = shuffle
 
         self.total_num_entries = shape[0]
         self.all_num_entries_dct: dict[str, int] = {}
@@ -187,7 +341,6 @@ class Hdf5IteratorDfMaker:
     def _log_info(self) -> None:
         all_hdf5_files = list(self.hdf5_files_metadata.keys())
         hdf5_files = set([f.split(":")[0] for f in all_hdf5_files])
-        hdf5_datasets = set([f.split(":")[1] for f in all_hdf5_files])
 
         total_files_size = sum([get_file_size(file) for file in hdf5_files])
 
@@ -199,7 +352,6 @@ class Hdf5IteratorDfMaker:
 
         table.add_row("Name:", self.name)
         table.add_row("Number of HDF5 files:", str(len(hdf5_files)))
-        table.add_row("Number of datasets:", str(len(hdf5_datasets)))
         table.add_row("Total size:", f"{total_files_size:.3f} GB")
         table.add_row("Total number of entries:", f"{self.total_num_entries:,}")
 
@@ -217,7 +369,7 @@ class Hdf5IteratorDfMaker:
         self.all_num_entries_dct = {file: metadata["shape"][0] for file, metadata in self.hdf5_files_metadata.items()}
         num_entries_dct = copy.deepcopy(self.all_num_entries_dct)
 
-        # keep track of the start and stop entries for each root file
+        # keep track of the start and stop entries for each hdf5 file
         hdf5_files_start_dct: dict[str, int] = {file: 0 for file in self.hdf5_files_metadata.keys()}
 
         result: list[dict[str, list[int]]] = [{} for _ in range(len(splits))]
@@ -254,14 +406,7 @@ class Hdf5IteratorDfMaker:
     def make(self) -> pd.DataFrame:
         split_result = self._split()
 
-        worker_df: dict[str, list] = {
-            "worker_id": [],
-            "file": [],
-            "start": [],
-            "stop": [],
-            "chunk_size": [],
-            "shuffle": [],
-        }
+        worker_df: dict[str, list] = {"worker_id": [], "file": [], "start": [], "stop": [], "step_size": []}
 
         check_total = 0
         for i, result_dct in enumerate(split_result):
@@ -269,12 +414,25 @@ class Hdf5IteratorDfMaker:
                 entry_start, entry_stop = start_stop
                 check_total += entry_stop - entry_start
 
+                delta_entry = entry_stop - entry_start
+
+                if self.step_size is None:
+                    step_size = delta_entry
+                else:
+                    num_entries = self.all_num_entries_dct[hdf5_file]
+
+                    if self.step_size > delta_entry:
+                        step_size = delta_entry
+                    elif self.step_size > num_entries:
+                        step_size = num_entries
+                    else:
+                        step_size = self.step_size
+
                 worker_df["worker_id"].append(i)
                 worker_df["file"].append(hdf5_file)
                 worker_df["start"].append(entry_start)
                 worker_df["stop"].append(entry_stop)
-                worker_df["chunk_size"].append(self.chunk_size)
-                worker_df["shuffle"].append(self.shuffle)
+                worker_df["step_size"].append(step_size)
 
         if check_total != self.total_num_entries:
             raise ValueError("Total number of entries does not match.")
@@ -289,46 +447,42 @@ class Hdf5LoaderIterator:
         dataset_names: list[str],
         iterators_df: pd.DataFrame,
         worker_id: int,
+        is_varlen: bool = False,
         processors: list[Callable[[Any, dict], tuple[Any, dict]]] | ProcessorsGraph | None = None,
-        hdf5_files_desc_dct: dict[str, dict[str, Any]] | None = None,
-        load_column_names_dct: dict[str, list[str]] | None = None,
-        iterator_class: Type[Hdf5Iterator] | None = None,
+        setup_fn: Callable[[StackedDatasets, Hdf5Iterator], WeightedDatasetBatch | None] | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
     ) -> None:
         self.name = name
         self.dataset_names = dataset_names
         self.iterators_df = iterators_df
         self.worker_id = worker_id
+        self.is_varlen = is_varlen
         self.processors = processors
-        self.hdf5_files_desc_dct = hdf5_files_desc_dct
-        self.load_column_names_dct = load_column_names_dct
+        self.setup_fn = setup_fn
         self.dataset_kwargs = dataset_kwargs
 
-        if iterator_class is None:
-            self.iterator_class = Hdf5Iterator
-        else:
-            self.iterator_class = iterator_class
+        self._current_df_idx, self._current_iterator_idx = 0, 0
 
-        self.current_df_idx, self.current_iterator_idx = 0, 0
+        self.iterator: Hdf5Iterator
 
     def _make_hdf5_iterator(self, df: pd.Series) -> Hdf5Iterator:
-        iterator = self.iterator_class(
+        iterator = Hdf5Iterator(
             df["file"],
             self.dataset_names,
-            chunk_size=df["chunk_size"],
             start_entry=df["start"],
             stop_entry=df["stop"],
+            step_size=df["step_size"],
+            is_varlen=self.is_varlen,
             dataset_kwargs=self.dataset_kwargs,
-            shuffle=df["shuffle"],
-            load_column_names_dct=self.load_column_names_dct,
+            setup_fn=self.setup_fn,
         )
 
         return iterator
 
     def _iterate_df(self) -> None:
-        df = self.iterators_df.iloc[self.current_iterator_idx]
+        df = self.iterators_df.iloc[self._current_iterator_idx]
         self.iterator = self._make_hdf5_iterator(df)
-        self.current_df_idx += 1
+        self._current_df_idx += 1
 
     def _run_processors(self, arrays_obj: Any, reports: dict[str, Any]) -> tuple[Any, dict] | ProcessorsGraph:
         if self.processors is None:
@@ -345,11 +499,6 @@ class Hdf5LoaderIterator:
 
     def _make_report(self, reports: Any) -> dict:
         reports = {"name": self.name, "worker_id": self.worker_id} | reports
-
-        if self.hdf5_files_desc_dct is not None:
-            file_name = os.path.basename(reports["file"])
-            reports = reports | self.hdf5_files_desc_dct[file_name]
-
         return reports
 
     def __iter__(self) -> Hdf5LoaderIterator:
@@ -357,19 +506,19 @@ class Hdf5LoaderIterator:
 
     def __next__(self) -> tuple[Any, dict] | ProcessorsGraph:
         try:
-            if self.current_df_idx == self.current_iterator_idx:
+            if self._current_df_idx == self._current_iterator_idx:
                 self._iterate_df()
 
             arrays, reports = next(self.iterator)
 
         except StopIteration:
             self.iterator.close()
-            self.current_iterator_idx += 1
+            self._current_iterator_idx += 1
 
-            if self.current_iterator_idx == len(self.iterators_df):
+            if self._current_iterator_idx == len(self.iterators_df):
                 raise StopIteration
 
-            if self.current_df_idx == self.current_iterator_idx:
+            if self._current_df_idx == self._current_iterator_idx:
                 self._iterate_df()
 
             arrays, reports = next(self.iterator)
@@ -387,18 +536,12 @@ class Hdf5IterableDataset(IterableDataset):
         name: str,
         files: str | list[str],
         dataset_names: list[str],
+        step_size: int | None,
         num_workers: int,
-        chunk_size: int | None = None,
-        use_piles: bool = False,
         stage_split_piles: dict[str, list[int] | int] | None = None,
         stage: str | None = None,
-        shuffle: bool = False,
         processors: list[Callable[[Any, dict], tuple[Any, dict]]] | ProcessorsGraph | None = None,
-        hdf5_files_desc_dct: dict[str, dict[str, Any]] | None = None,
-        load_column_names_dct: dict[str, list[str]] | None = None,
-        combine_datasets: bool = False,
-        allow_carrying_over: bool = True,
-        iterator_class: Type[Hdf5Iterator] | None = None,
+        setup_fn: Callable[[StackedDatasets, Hdf5Iterator], WeightedDatasetBatch | None] | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
     ) -> None:
         """Iterable dataset for loading HDF5 files in structured array format.
@@ -408,55 +551,29 @@ class Hdf5IterableDataset(IterableDataset):
         name : str
             Name of the dataset, used for logging and debugging.
         files : list[str]
-            List of HDF5 files to load.
+            List of HDF5 files to load. Can also be a wildcard string (e.g., "data/*") to load multiple
+            files matching the pattern.
         dataset_names : list[str]
             List of dataset names to load from the HDF5 files.
         num_workers : int
             Number of workers to use for loading the data. If -1, will use all available CPU cores.
-        chunk_size : int | None, optional
-            Size of the chunks to load from the HDF5 files. If None, will load the entire dataset at once.
-            If `use_piles` is True, this parameter is ignored and the chunk size is determined by the pile size.
-        use_piles : bool, optional
-            Whether to use piles for loading the data. If True, will load data in piles instead of chunks.
-            Piles are defined in the metadata of the HDF5 files. If False, will load data in chunks. By default False.
         stage_split_piles : dict[str, list[int] | int] | None, optional
             Dictionary containing the stage split piles. The keys are the stage names and the values are either
             lists of integers representing the indices of the piles to use for each stage, or integers representing
             the number of piles to use for each stage. If None, no stage split piles will be used. By default None.
         stage : str | None, optional
-            The stage to use for loading the data. If None, will load all data. If provided, will load only the data for the specified stage.
-            This is used in conjunction with `stage_split_piles` to load only the data for the specified stage.
-            If `stage_split_piles` is provided, this parameter must also be set. By default None.
-        shuffle : bool, optional
-            Whether to shuffle the data before loading. If True, will shuffle the data before loading.
+            The stage to use for loading the data. If None, will load all data. If provided, will load only the data
+            for the specified stage. This is used in conjunction with `stage_split_piles` to load only the data for
+            the specified stage. If `stage_split_piles` is provided, this parameter must also be set. By default None.
         processors : list[Callable[[Any, dict], tuple[Any, dict]]] | ProcessorsGraph | None, optional
-            List of processors to apply to the data before loading. Each processor should be a callable that
-            takes an array-like object (or a dict) and a dictionary of reports, and returns a tuple of the processed
-            array and the updated reports. If a ProcessorsGraph is provided, it will be used to process the data.
+            List of processors to apply per batch yield. Each processor should be a callable that
+            takes a WeightedDatasetBatch and a dictionary of reports, and returns a tuple of the processed
+            batch and the updated reports. If a ProcessorsGraph is provided, it will be used to process the data.
             If None, no processors will be applied. By default None.
-        hdf5_files_desc_dct : dict[str, dict[str, Any]] | None, optional
-            Dictionary containing additional metadata for the HDF5 files. The keys are the file names and the values are
-            dictionaries containing metadata for each file. If None, no additional metadata will be used. By default None.
-        load_column_names_dct : dict[str, list[str]] | None, optional
-            Dictionary containing the column names to load for each dataset. The keys are the dataset names and the values are
-            lists of column names to load. If None, all columns will be loaded. By default None.
-        combine_datasets : bool, optional
-            Whether to combine the datasets into a single dataset. If True, iterator will return a single dataset as
-            a dictionary with the dataset names as keys. If False, iterator will return each dataset separately.
-        allow_carrying_over : bool, optional
-            If True will assign workers to piles in a round-robin fashion. If False, each worker will only be assigned
-            to specific piles and will not carry over to other piles in such a way that each worker gets approximately
-            equal number of entries. By default True. If False, assumes piles are roughly equal in size.
         """
         super().__init__()
         if (stage is None) != (stage_split_piles is None):
             raise ValueError("stage and stage_split_piles must be set together.")
-
-        if not allow_carrying_over and chunk_size is not None:
-            logging.warning(
-                "Allow carry over is set to False, but chunk size is not None. "
-                "This may lead to unexpected behavior. Consider setting allow_carrying_over to True."
-            )
 
         if type(files) is str and files.endswith("*"):
             files = glob.glob(f"{files}.hdf5")
@@ -469,20 +586,11 @@ class Hdf5IterableDataset(IterableDataset):
             raise RuntimeError("No HDF5 files found!")
 
         self.files = files
-
-        if len(self.files) == 1 and (stage or stage_split_piles) and not use_piles:
-            raise ValueError("stage and stage_split_piles require use_piles=True.")
-
         self.name = name
         self.dataset_names = dataset_names
-        self.chunk_size = chunk_size
-        self.use_piles = use_piles
-        self.shuffle = shuffle
-        self.hdf5_files_desc_dct = hdf5_files_desc_dct
-        self.load_column_names_dct = load_column_names_dct
-        self.combine_datasets = combine_datasets
-        self.allow_carrying_over = allow_carrying_over
-        self.iterator_class = iterator_class
+        self.step_size = step_size
+        self.processors = processors
+        self.setup_fn = setup_fn
         self.dataset_kwargs = dataset_kwargs
 
         if num_workers == -1:
@@ -500,21 +608,14 @@ class Hdf5IterableDataset(IterableDataset):
                 logging.info("Using custom stage split piles.")
                 self.stage_idx, self.total_stage_split = self._get_stage_split_piles_from_lst(stage_split_piles, stage)  # type: ignore[arg-type]
 
-        self.processors = processors
-        self.metadata: dict[str, dict[str, Any]] = {}
-
-        if self.use_piles:
-            self._setup_piles()
-        else:
-            self._setup()
-
-        if self.combine_datasets:
-            combined_metadata = self._make_combined_metadata()
-            self.metadata = combined_metadata
-
+        self.metadata = self._setup_piles()
         self.shape = self._get_total_shape()
 
         self.worker_iterators_df = self._get_df_iterators()
+
+        self.is_varlen = get_hdf5_metadata(self.files[0]).get("varlen", False)
+        if self.is_varlen:
+            logging.info("Packed variable-length dataset detected.")
 
     def _get_stage_split_piles_from_lst(
         self, stage_split_piles: dict[str, list[int]], stage: str
@@ -533,69 +634,6 @@ class Hdf5IterableDataset(IterableDataset):
 
         return valid_idx, sum([len(v) for v in _split_n_piles.values()])
 
-    def _setup(self) -> None:
-        if self.stage_idx is not None and self.total_stage_split > len(self.files):
-            raise RuntimeError(
-                f"Total stage split {self.total_stage_split} is greater than number of files {len(self.files)}. "
-                "Please check your stage_split_piles configuration."
-            )
-
-        if self.stage_idx is not None:
-            files = [self.files[i] for i in self.stage_idx]
-        else:
-            files = self.files
-
-        for file in files:
-            for dataset_name in self.dataset_names:
-                if dataset_name not in self._get_keys(file):
-                    logging.warning(f"Dataset {dataset_name} not found in {file}. Skipping!")
-                    continue
-
-                metadata_key = f"{file}:{dataset_name}"
-
-                self.metadata[metadata_key] = {"shape": None}
-
-                shape = self._get_shape(file, dataset_name)
-                self.metadata[metadata_key]["shape"] = shape
-
-    def _setup_piles(self) -> None:
-        piles_metadata: dict[str, dict[str, Any]] = {}
-
-        for file, dataset_name in product(self.files, self.dataset_names):
-            if dataset_name not in self._get_keys(file):
-                logging.warning(f"Dataset {dataset_name} not found in {file}. Skipping!")
-                continue
-
-            piles_key = f"{file}:{dataset_name}"
-
-            if file not in piles_metadata:
-                piles_metadata[piles_key] = {"piles_lst": [], "piles_shapes": []}
-
-            piles_lst = self._get_piles_metadata(file)["piles"][dataset_name]
-
-            if self.stage_idx is not None and self.total_stage_split > len(piles_lst):
-                raise RuntimeError(
-                    f"Total stage split {self.total_stage_split} is greater than number of piles {len(piles_lst)}. "
-                    "Please check your stage_split_piles configuration."
-                )
-
-            if self.stage_idx is not None:
-                piles_lst = [piles_lst[i] for i in self.stage_idx]
-
-            piles_metadata[piles_key]["piles_lst"] += piles_lst
-
-            piles_shapes = self._get_piles_shape(file, dataset_name, piles_lst)
-
-            if self.stage_idx is not None:
-                piles_shapes = [piles_shapes[i] for i in self.stage_idx]
-
-            piles_metadata[piles_key]["piles_shapes"] += piles_shapes
-
-        for piles_key, metadata in piles_metadata.items():
-            for pile, shape in zip(metadata["piles_lst"], metadata["piles_shapes"]):
-                metadata_key = f"{piles_key}:{pile}"
-                self.metadata[metadata_key] = {"shape": shape}
-
     @staticmethod
     def _get_keys(file_path: str) -> list[str]:
         with h5py.File(file_path, "r") as f:
@@ -604,40 +642,39 @@ class Hdf5IterableDataset(IterableDataset):
         return keys
 
     @staticmethod
-    def _get_piles_metadata(file_path: str) -> dict[str, Any]:
+    def _get_pile_shape(file_path: str, dataset_name: str) -> tuple[int, int]:
         with h5py.File(file_path, "r") as f:
-            metadata = json.loads(f["metadata"][()])
-
-        if "piles" not in metadata:
-            raise KeyError(f"No piles metadata found in {file_path}. Please disable use_piles.")
-
-        return metadata
-
-    @staticmethod
-    def _get_shape(file_path: str, dataset_name: str) -> tuple[int, ...]:
-        shape = []
-
-        with h5py.File(file_path, "r") as f:
-            rows, columns = f[dataset_name].shape, len(f[dataset_name].dtype.names)
-
-        for r in rows:
-            shape.append(r)
-
-        shape.append(columns)
-
-        return tuple(shape)
-
-    @staticmethod
-    def _get_piles_shape(file_path: str, dataset_name: str, piles_lst: str) -> list[tuple[int, int]]:
-        with h5py.File(file_path, "r") as f:
-            shape = [f[dataset_name][pile].shape for pile in piles_lst]
+            obj = f[dataset_name]
+            shape = obj.shape
 
         return shape
+
+    def _setup_piles(self) -> dict[str, dict[str, Any]]:
+        piles_metadata: dict[str, dict[str, Any]] = {}
+
+        for file, dataset_name in product(self.files, self.dataset_names):
+            if dataset_name not in self._get_keys(file):
+                logging.warning(f"Dataset {dataset_name} not found in {file}. Skipping!")
+                continue
+
+            pile_name = os.path.basename(file).split(".")[0]
+            pile_idx = int(pile_name[1:])
+            pile_key = f"{file}:p{pile_idx}"
+
+            if self.stage_idx is not None and pile_idx not in self.stage_idx:
+                continue
+
+            if file not in piles_metadata:
+                piles_metadata[pile_key] = {}
+
+            piles_metadata[pile_key]["shape"] = self._get_pile_shape(file, dataset_name)
+
+        return piles_metadata
 
     def _get_total_shape(self) -> tuple[int, ...]:
         total_shapes: dict[int, list[int]] = {}
 
-        for i, metadata_shape in enumerate(self.metadata.values()):
+        for _, metadata_shape in enumerate(self.metadata.values()):
             shape = metadata_shape["shape"]
 
             for i, s in enumerate(shape):
@@ -655,40 +692,14 @@ class Hdf5IterableDataset(IterableDataset):
 
         return tuple(total_shape)
 
-    def _make_combined_metadata(self) -> dict[str, dict[str, Any]]:
-        _metadata = {}
-
-        for file_key, shape_metadata in self.metadata.items():
-            split_file_key = file_key.split(":")
-
-            file_name = split_file_key[0]
-
-            if self.use_piles:
-                file_name = f"{file_name}:{split_file_key[2]}"
-
-            if file_name not in _metadata:
-                _metadata[file_name] = shape_metadata
-
-        combined_metadata = {}
-        for k, v in _metadata.items():
-            combined_key = f"{k}:combined"
-            combined_metadata[combined_key] = v
-
-        return combined_metadata
-
     def _get_df_iterators(self) -> pd.DataFrame:
         df = Hdf5IteratorDfMaker(
             self.name,
             self.metadata,
-            self.num_workers if self.allow_carrying_over else 1,
+            self.step_size,
+            self.num_workers,
             self.shape,
-            self.chunk_size,
-            self.shuffle,
         ).make()
-
-        if not self.allow_carrying_over:
-            for i in range(len(df)):
-                df.at[i, "worker_id"] = i % self.num_workers
 
         return df
 
@@ -710,11 +721,10 @@ class Hdf5IterableDataset(IterableDataset):
             self.dataset_names,
             iterators_df,
             worker_id,
+            self.is_varlen,
             self.processors,
-            self.hdf5_files_desc_dct,
-            self.load_column_names_dct,
-            self.iterator_class,
-            self.dataset_kwargs,
+            setup_fn=self.setup_fn,
+            dataset_kwargs=self.dataset_kwargs,
         )
 
 
@@ -722,26 +732,184 @@ def default_collate_fn(batch: Any) -> Any:
     return batch
 
 
+def events_collate_fn(batch: tuple[WeightedDatasetBatch, dict[str, Any]]) -> WeightedBatchType:
+    ds, reports = batch[0]["events"], batch[1]
+
+    numer_feature_scaler_dct = reports.pop("numer_feature_scaler_dct")
+    categ_feature_scaler_dct = reports.pop("categ_feature_scaler_dct")
+
+    reports["numer_scaler"] = numer_feature_scaler_dct["events"]
+    reports["categ_scaler"] = categ_feature_scaler_dct["events"]
+
+    return ds.X, ds.y, ds.w, ds.y_aux, reports
+
+
+def full_collate_fn(batch: tuple[WeightedDatasetBatch, dict[str, Any]]) -> FullWeightedBatchType:
+    datasets_batch, reports = batch[0].make_batch(), batch[1]
+    return datasets_batch, reports
+
+
+def remap_labels_lookup(y: np.ndarray, max_label: int, remap_labels: dict[int, int]) -> tuple[np.ndarray, np.ndarray]:
+    lookup = np.full(max_label + 1, -1)
+
+    for old_label, new_label in remap_labels.items():
+        lookup[old_label] = new_label
+
+    y = lookup[y]
+
+    mask_unmapped = y != -1
+
+    return y[mask_unmapped], mask_unmapped
+
+
+def default_setup_fn(stacked_datasets: StackedDatasets, ml_iterator: Hdf5Iterator) -> WeightedDatasetBatch | None:
+    """Pile-level transform (raw arrays -> structured batch)."""
+    weighted_datase_batch = WeightedDatasetBatch()
+
+    dataset_keys = stacked_datasets.keys()
+    if "events" in dataset_keys:
+        dataset_keys.remove("events")
+        dataset_keys.insert(0, "events")
+
+    shuffle = ml_iterator.dataset_kwargs.get("shuffle", False)
+
+    mask_unmapped: np.ndarray | None = None
+    shuffle_idx: np.ndarray | None = None
+
+    for ds_name in dataset_keys:
+        ds = stacked_datasets[ds_name]
+
+        X = ds.X.astype(np.float32) if not ds.is_empty else None
+        y = ds.get_extra("label_type", None)
+        w = ds.get_extra("weights", None)
+        culens = ds.get_extra("culens", None)
+
+        if culens is not None:
+            culens = culens.astype(np.int32)
+
+        if y is not None:
+            remap_labels: dict[int, int] | None = ml_iterator.dataset_kwargs.get("remap_labels", None)
+            if remap_labels is not None:
+                max_label = ml_iterator.dataset_kwargs["max_label"]
+                y, mask_unmapped = remap_labels_lookup(y, max_label, remap_labels)
+
+            if y.shape[0] == 0:
+                return None
+
+        if mask_unmapped is not None:
+            if w is not None:
+                w = w[mask_unmapped]
+
+            if culens is not None and X is not None:
+                # build particle-level mask from event-level mask using culens
+                lengths = np.diff(culens)
+                kept_lengths = lengths[mask_unmapped]
+
+                particle_mask = np.zeros(int(culens[-1]), dtype=bool)
+                for i in np.where(mask_unmapped)[0]:
+                    particle_mask[int(culens[i]) : int(culens[i + 1])] = True
+
+                X = X[particle_mask]
+                culens = np.concatenate([[0], np.cumsum(kept_lengths)])
+            elif X is not None:
+                X = X[mask_unmapped]
+
+        if X is None:
+            n_samples = y.shape[0] if y is not None else (w.shape[0] if w is not None else 0)
+            X = np.empty((n_samples, 0), dtype=np.float32)
+
+        if shuffle:
+            # compute shuffle_idx once from the events dataset, reuse for all others
+            if shuffle_idx is None:
+                n_events = y.shape[0] if y is not None else X.shape[0]
+                shuffle_idx = np.random.permutation(n_events)
+
+            if culens is not None:
+                culens, X = make_packed_batch(shuffle_idx, culens, X)
+            else:
+                X = X[shuffle_idx]
+
+            if y is not None:
+                y = y[shuffle_idx]
+            if w is not None:
+                w = w[shuffle_idx]
+
+        weighted_datase_batch[ds_name] = WeightedBatch(X, y, w, y_aux=None, culens=culens)
+
+    return weighted_datase_batch
+
+
 def get_hdf5_dataloader(
     name: str,
     files: str | list[str],
-    dataset_names: str | list[str],
+    column_names: list[str],
+    step_size: int | None = None,
     num_workers: int | None = None,
-    chunk_size: int | None = None,
-    use_piles: bool = False,
     stage_split_piles: dict[str, list[int] | int] | None = None,
     stage: str | None = None,
-    shuffle: bool = False,
-    hdf5_files_desc_dct: dict[str, dict[str, Any]] | None = None,
+    setup_fn: Callable[[StackedDatasets, Hdf5Iterator], WeightedDatasetBatch | None] | None = None,
+    collate_fn: Callable[[tuple[WeightedDatasetBatch, dict[str, Any]]], Any] | None = None,
     processors: list[Callable[[Any, dict], tuple[Any, dict]]] | ProcessorsGraph | None = None,
-    load_column_names_dct: dict[str, list[str]] | None = None,
-    combine_datasets: bool = False,
-    allow_carrying_over: bool = True,
-    iterator_class: Type[Hdf5Iterator] | None = None,
-    collate_fn: Callable | None = None,
     dataset_kwargs: dict[str, Any] | None = None,
     dataloader_kwargs: dict[str, Any] | None = None,
-) -> tuple[DataLoader, int]:
+) -> tuple[DataLoader, ColumnSelection, int]:
+    """Create an HDF5 DataLoader with column selection and optional stage splitting.
+
+    Parameters
+    ----------
+    name : str
+        Identifier for this dataloader instance.
+    files : str or list of str
+        Path(s) to HDF5 file(s).
+    column_names : list of str
+        Columns to load from each dataset.
+    step_size : int or None, optional
+        Number of entries to load into memory per step. Batches of size `batch_size`
+        are then yielded from each step. If None, all entries from a file are loaded at once.
+    num_workers : int or None, optional
+        Number of worker processes. Use -1 for all CPUs, None defaults to 0
+        (single process).
+    stage_split_piles : dict or None, optional
+        Mapping of stage names to pile indices (or count) for splitting data
+        across stages.
+    stage : str or None, optional
+        Which stage to load when using `stage_split_piles`.
+    collate_fn : callable or None, optional
+        Required callable to collate batches from the iterable dataset.
+    processors : list of callable, ProcessorsGraph, or None, optional
+        Processing pipeline applied per batch yield on the WeightedDatasetBatch.
+    setup_fn : callable or None, optional
+        Pile-level transform that converts `StackedDatasets` into `WeightedDatasetBatch`.
+        Defaults to `default_setup_fn`.
+    dataset_kwargs : dict or None, optional
+        Extra kwargs forwarded to `Hdf5IterableDataset` (e.g. batch_size).
+    dataloader_kwargs : dict or None, optional
+        Extra kwargs forwarded to `torch.utils.data.DataLoader` (e.g. num_workers, prefetch_factor).
+
+    Returns
+    -------
+    dataloader : DataLoader
+        The configured HDF5-backed DataLoader.
+    selection : ColumnSelection
+        The resolved column selection mapping.
+    n_samples : int
+        Total number of samples across all selected piles.
+    """
+    selection = get_column_selection(files, column_names)
+
+    if dataset_kwargs is None:
+        dataset_kwargs = {}
+
+    if type(dataset_kwargs) is not dict:
+        raise TypeError(f"dataset_kwargs must be a dict, got {type(dataset_kwargs)} instead.")
+
+    dataset_kwargs["selection"] = selection
+
+    if dataloader_kwargs is not None:
+        if "batch_size" not in dataset_kwargs and "batch_size" in dataloader_kwargs:
+            dataset_kwargs["batch_size"] = dataloader_kwargs.pop("batch_size")
+            logging.info(f"Set batch size to {dataset_kwargs['batch_size']}.")
+
     if dataloader_kwargs is None:
         dataloader_kwargs = {}
 
@@ -757,32 +925,23 @@ def get_hdf5_dataloader(
         dataloader_kwargs["num_workers"] = 0
         logging.info("num_workers is set to 0, using single process for loading data.")
 
-    if multiprocessing.get_start_method() == "fork" and num_workers > 0:
-        logging.debug("Using 'fork' start method. Consider using 'spawn' or 'forkserver'.")
-
-    if type(dataset_names) is str:
-        dataset_names = [dataset_names]
-    elif type(dataset_names) is not list:
-        raise ValueError("dataset_names must be a string or a list of strings!")
+    if "num_workers" not in dataloader_kwargs:
+        dataloader_kwargs["num_workers"] = num_workers
 
     logging.info(f"Using {num_workers} workers for loading data.")
+
+    dataset_names = selection.keys()
 
     hdf5_dataset = Hdf5IterableDataset(
         name,
         files,
         dataset_names,
+        step_size=step_size,
         num_workers=num_workers if num_workers > 0 else 1,
-        chunk_size=chunk_size,
-        use_piles=use_piles,
         stage_split_piles=stage_split_piles,
         stage=stage,
-        shuffle=shuffle,
         processors=processors,
-        hdf5_files_desc_dct=hdf5_files_desc_dct,
-        load_column_names_dct=load_column_names_dct,
-        combine_datasets=combine_datasets,
-        allow_carrying_over=allow_carrying_over,
-        iterator_class=iterator_class,
+        setup_fn=setup_fn,
         dataset_kwargs=dataset_kwargs,
     )
 
@@ -794,8 +953,9 @@ def get_hdf5_dataloader(
     hdf5_dataloader = DataLoader(
         hdf5_dataset,
         batch_size=None,
-        collate_fn=collate_fn,
+        collate_fn=collate_fn,  # type: ignore[arg-type]
+        persistent_workers=True if num_workers > 0 else False,
         **dataloader_kwargs,
     )
 
-    return hdf5_dataloader, hdf5_dataset.shape[0]
+    return hdf5_dataloader, selection, hdf5_dataset.shape[0]

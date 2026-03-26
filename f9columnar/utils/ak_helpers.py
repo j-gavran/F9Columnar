@@ -63,3 +63,42 @@ def format_ak_array(arr: ak.Array, n: int | None = 10, precision: int = 3, name:
         lines.append(f"  ... ({total - n} more sub-arrays)")
 
     return "\n".join(lines)
+
+
+def ak_pack(jagged: ak.Array) -> tuple[np.ndarray, np.ndarray]:
+    """Pack a jagged awkward array into a flat array and cumulative sequence lengths.
+
+    Parameters
+    ----------
+    jagged : ak.Array
+        Variable-length array to pack.
+
+    Returns
+    -------
+    cu_seqlens : np.ndarray
+        Cumulative sequence lengths. Shape (B+1,).
+    packed : np.ndarray
+        Flattened content. Shape (total_entries, ...).
+    """
+    cu_seqlens = np.asarray(jagged.layout.offsets)
+    packed = ak.flatten(jagged).to_numpy()
+    return cu_seqlens, packed
+
+
+def ak_unpack(cu_seqlens: np.ndarray, packed: np.ndarray) -> ak.Array:
+    """Unpack a flat array into a jagged awkward array using cumulative sequence lengths.
+
+    Parameters
+    ----------
+    cu_seqlens : np.ndarray
+        Cumulative sequence lengths. Shape (B+1,).
+    packed : np.ndarray
+        Flattened content. Shape (total_entries, ...).
+
+    Returns
+    -------
+    jagged : ak.Array
+        Variable-length array.
+    """
+    counts = np.diff(cu_seqlens)
+    return ak.unflatten(packed, counts)

@@ -193,37 +193,68 @@ def make_simple_ntuple_dataset(
 current_dir = os.path.dirname(os.path.abspath(__file__))
 test_data_dir = os.path.join(current_dir, "data")
 
-os.makedirs(test_data_dir, exist_ok=True)
 
-simple_ntuples_arrays = make_simple_ntuple_dataset(os.path.join(test_data_dir, "simpleNTuple.root"), random_seed=0)
+def _is_valid_root_file(file_path: str, key: str) -> bool:
+    try:
+        with uproot.open(file_path) as f:
+            if key not in f:
+                return False
+            return f[key].num_entries > 0
+    except Exception:
+        return False
 
-datasets = FileDatasetCollection(
-    [
-        FileDataset(
-            "simpleNTuple",
-            input_files_path=os.path.join(test_data_dir, "simpleNTuple_*.root"),
-            key="physics",
-            description="Simple ntuple like dataset with synthetic data for testing.",
-        ),
-    ]
-)
 
-array_datasets = ArrayDatasetCollection(
-    [
-        ArrayDataset(
-            "simpleNTupleArrays",
-            arrays=simple_ntuples_arrays,
-            description="Arrays corresponding to the simple ntuple dataset.",
-        ),
-    ]
-)
+def _build_test_datasets() -> tuple[FileDatasetCollection, ArrayDatasetCollection]:
+    os.makedirs(test_data_dir, exist_ok=True)
+
+    root_file = os.path.join(test_data_dir, "simpleNTuple.root")
+    file_glob = os.path.join(test_data_dir, "simpleNTuple_*.root")
+    files = glob.glob(file_glob)
+
+    if len(files) == 0 or any(not _is_valid_root_file(file_path, "physics") for file_path in files):
+        for file_path in files:
+            if os.path.isfile(file_path):
+                os.remove(file_path)
+        simple_ntuples_arrays = make_simple_ntuple_dataset(root_file, random_seed=0)
+    else:
+        simple_ntuples_arrays = make_simple_ntuple_dataset(root_file, random_seed=0)
+
+    datasets = FileDatasetCollection(
+        [
+            FileDataset(
+                "simpleNTuple",
+                input_files_path=file_glob,
+                key="physics",
+                description="Simple ntuple like dataset with synthetic data for testing.",
+            ),
+        ]
+    )
+
+    array_datasets = ArrayDatasetCollection(
+        [
+            ArrayDataset(
+                "simpleNTupleArrays",
+                arrays=simple_ntuples_arrays,
+                description="Arrays corresponding to the simple ntuple dataset.",
+            ),
+        ]
+    )
+
+    return datasets, array_datasets
+
+
+@pytest.fixture(scope="session")
+def prepared_test_datasets() -> tuple[FileDatasetCollection, ArrayDatasetCollection]:
+    return _build_test_datasets()
 
 
 @pytest.fixture
-def simple_ntuples() -> FileDataset:
+def simple_ntuples(prepared_test_datasets: tuple[FileDatasetCollection, ArrayDatasetCollection]) -> FileDataset:
+    datasets, _ = prepared_test_datasets
     return datasets["simpleNTuple"]
 
 
 @pytest.fixture
-def simple_array_ntuples() -> ArrayDataset:
+def simple_array_ntuples(prepared_test_datasets: tuple[FileDatasetCollection, ArrayDatasetCollection]) -> ArrayDataset:
+    _, array_datasets = prepared_test_datasets
     return array_datasets["simpleNTupleArrays"]

@@ -7,9 +7,10 @@ from typing import Any
 import numpy as np
 from torch.utils.data import DataLoader
 
-from f9columnar.ml.dataloader_helpers import ColumnSelection, padding_mask
-from f9columnar.ml.hdf5_dataloader import WeightedDatasetBatch, get_ml_hdf5_dataloader
+from f9columnar.hdf5_dataloader import get_hdf5_dataloader
 from f9columnar.ml.scalers import CategoricalFeatureScaler, FeatureScaler, NumericalFeatureScaler
+from f9columnar.utils.array_utils import padding_mask
+from f9columnar.utils.data_containers import ColumnSelection, WeightedDatasetBatch
 from f9columnar.utils.loggers import get_batch_progress
 
 
@@ -111,7 +112,7 @@ class DatasetScaler:
         dataloader_kwargs: dict[str, Any],
     ) -> tuple[DataLoader, ColumnSelection, int]:
         logging.info("[green]Initializing dataloaders...[/green]")
-        dl, selection, num_entries = get_ml_hdf5_dataloader(
+        dl, selection, num_entries = get_hdf5_dataloader(
             "featureScaling",
             files,
             column_names,
@@ -206,7 +207,7 @@ class DatasetScaler:
             return False
 
     def _scale_dataset_idx(self, X: np.ndarray, dataset_name: str) -> bool:
-        if dataset_name != "events":
+        if X.ndim == 3:
             padding_mask = self._get_padding_mask(X, dataset_name)
         else:
             padding_mask = None
@@ -225,7 +226,7 @@ class DatasetScaler:
         for dataset_name in self.dataset_scalers.keys():
             X = ds_batch[dataset_name].X.numpy()
 
-            if dataset_name != "events":
+            if X.ndim == 3:
                 X = X.reshape(-1, X.shape[-1])
 
             break_fit = self._scale_dataset_idx(X, dataset_name)

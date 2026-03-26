@@ -19,6 +19,8 @@ from tqdm import tqdm
 from uncertainties import unumpy
 from uproot.exceptions import KeyInFileError
 
+INVALID_CATEG_TOKEN = np.iinfo(np.int32).min  # -2147483648
+
 
 def load_pickle(name: str) -> Any:
     with open(name, "rb") as f:
