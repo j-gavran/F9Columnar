@@ -102,11 +102,6 @@ class Hdf5Iterator:
             extra_hash=self.dataset_kwargs.get("scalers_extra_hash", ""),
         )
 
-        self.save_numer_unscaled_jagged = self.dataset_kwargs.get("save_numer_unscaled_jagged_features", False)
-        self.save_categ_unscaled_jagged = self.dataset_kwargs.get("save_categ_unscaled_jagged_features", False)
-
-        self._save_unscaled_jagged = self.save_numer_unscaled_jagged or self.save_categ_unscaled_jagged
-
         # remove unnecessary dataset kwargs for lighter reports
         self._filter_dataset_kwargs()
 
@@ -155,17 +150,6 @@ class Hdf5Iterator:
                 categ_shape = X_categ_dataset_stack.shape
             else:
                 X_categ_dataset_stack = None
-
-            if self._save_unscaled_jagged and dataset_name != "events":
-                if self.save_numer_unscaled_jagged and X_numer_dataset_stack is not None:
-                    extra["X_numer_unscaled"] = X_numer_dataset_stack.copy()
-                else:
-                    extra["X_numer_unscaled"] = None
-
-                if self.save_categ_unscaled_jagged and X_categ_dataset_stack is not None:
-                    extra["X_categ_unscaled"] = X_categ_dataset_stack.copy()
-                else:
-                    extra["X_categ_unscaled"] = None
 
             X_numer_dataset_stack, X_categ_dataset_stack = self.dataset_scaler.scale(
                 X_numer_dataset_stack, X_categ_dataset_stack, dataset_name

@@ -19,6 +19,7 @@ class LightningHdf5DataModule(L.LightningDataModule):
         files: str | list[str],
         column_names: list[str],
         stage_split_piles: dict[str, list[int] | int],
+        step_size: int | None = None,
         shuffle: bool = False,
         setup_fn: Callable[[StackedDatasets, Hdf5Iterator], WeightedDatasetBatch | None] | None = None,
         collate_fn: Callable[[tuple[WeightedDatasetBatch, dict[str, Any]]], Any] | None = None,
@@ -39,6 +40,8 @@ class LightningHdf5DataModule(L.LightningDataModule):
             Mapping of stage name ("train", "val", "test") to pile indices used for splitting the data.
         shuffle : bool, optional
             Whether to shuffle the data. Default is False.
+        step_size : int or None, optional
+            Step size for iterating through the dataset. If None, the entire dataset is used as a single batch.
         setup_fn : callable or None, optional
             Pile-level transform that converts `StackedDatasets` into `WeightedDatasetBatch`.
             Defaults to `default_setup_fn`.
@@ -58,6 +61,7 @@ class LightningHdf5DataModule(L.LightningDataModule):
         self.column_names = column_names
         self.stage_split_piles = stage_split_piles
         self.shuffle = shuffle
+        self.step_size = step_size
         self.setup_fn = setup_fn
         self.collate_fn = collate_fn
         self.dataset_kwargs = dataset_kwargs
@@ -88,10 +92,15 @@ class LightningHdf5DataModule(L.LightningDataModule):
         ds_kwargs = dict(self.dataset_kwargs) if self.dataset_kwargs is not None else {}
         ds_kwargs["shuffle"] = self.shuffle
 
+        if stage != "train":
+            logging.info("Disabling shuffling for non-training stage.")
+            ds_kwargs["shuffle"] = False
+
         dl, self._selection, _ = get_hdf5_dataloader(
             f"{stage} - {self.dl_name}",
             self.files,
             self.column_names,
+            step_size=self.step_size,
             stage_split_piles=self.stage_split_piles,
             stage=stage,
             setup_fn=self.setup_fn,

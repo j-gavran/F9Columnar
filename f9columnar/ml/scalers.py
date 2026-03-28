@@ -45,11 +45,16 @@ class LogitTransform(BaseEstimator, TransformerMixin):
         return np.log(x / (1 - x))
 
     def fit(self, X: np.ndarray, y=None) -> LogitTransform:
+        self.is_fitted_ = True
+        return self
+
+    def partial_fit(self, X: np.ndarray, y=None) -> LogitTransform:
+        self.is_fitted_ = True
         return self
 
     def transform(self, X: np.ndarray, y=None) -> np.ndarray:
         self.validate_data(X)
-        return self.logit_transform(X)
+        return self.logit_transform(np.clip(X, 0.0, 1.0))
 
     def fit_transform(self, X: np.ndarray, y=None) -> np.ndarray:
         return self.transform(X)
@@ -155,7 +160,7 @@ class NumericalFeatureScaler(FeatureScaler):
         super().__init__(scaler_type, save_path, **scaler_kwargs)
 
         if partial_fit:
-            if self.scaler_type not in ["minmax", "maxabs", "standard"]:
+            if self.scaler_type not in ["minmax", "maxabs", "standard", "logit", "standard_logit"]:
                 raise ValueError(f"Invalid scale type: {self.scaler_type} for partial fit!")
 
         self.partial_fit = partial_fit
@@ -219,9 +224,12 @@ class NumericalFeatureScaler(FeatureScaler):
         valid_mask = np.all(np.isfinite(X), axis=1)
         X_valid = X[valid_mask]
 
-        self.scaler.partial_fit(X_valid)
-        self.n_total += X.shape[0]
+        if isinstance(self.scaler, Pipeline):
+            self._partial_fit_pipeline(X_valid)
+        else:
+            self.scaler.partial_fit(X_valid)
 
+        self.n_total += X.shape[0]
         self.is_fitted = True
 
         if self.n_total >= self.n_max:
@@ -229,6 +237,15 @@ class NumericalFeatureScaler(FeatureScaler):
             return None
         else:
             return self
+
+    def _partial_fit_pipeline(self, X: np.ndarray) -> None:
+        """Partial fit a Pipeline by partial fitting each step and transforming data through for the next."""
+        X_intermediate = X
+        for _, step in self.scaler.steps:
+            if hasattr(step, "partial_fit"):
+                step.partial_fit(X_intermediate)
+            if hasattr(step, "transform"):
+                X_intermediate = step.transform(X_intermediate)
 
     def _accumulated_fit(self, X: np.ndarray) -> NumericalFeatureScaler | None:
         valid_mask = np.all(np.isfinite(X), axis=1)
@@ -326,10 +343,10 @@ class CategoricalFeatureScaler(FeatureScaler):
 
             counts_dct = self.categories[n]
             for u, counts in zip(un, un_counts):
-                u = float(u)
-
                 if u == INVALID_CATEG_TOKEN:
                     continue
+
+                u = float(u)
 
                 if u not in counts_dct:
                     counts_dct[u] = 0
