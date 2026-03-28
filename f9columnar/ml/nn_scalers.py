@@ -356,6 +356,8 @@ class NNDatasetScaler(nn.Module):
             else:
                 scaled_numer = self.numer_scalers[dataset_name](x[..., numer_idx])
 
+            scaled_numer = torch.nan_to_num(scaled_numer, nan=0.0)  # NaN flag invalid rows
+
             idx_expanded = numer_idx.expand(*x.shape[:-1], -1)
             x = x.scatter(-1, idx_expanded, scaled_numer)
 
