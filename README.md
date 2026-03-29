@@ -7,6 +7,7 @@
 [![pytorch](https://img.shields.io/badge/-PyTorch_2.9+-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
 [![pytorch](https://img.shields.io/pypi/v/f9columnar)](https://pypi.org/project/f9columnar/)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.19312298.svg)](https://doi.org/10.5281/zenodo.19312298)
 
 </div>
 
@@ -515,4 +516,19 @@ dm = LightningHdf5DataModule(
     dataset_kwargs=dataset_kwargs, # kwargs for the dataset
     dataloader_kwargs=dataloader_kwargs, # kwargs for the dataloader
 )
+```
+
+## Citation
+
+If found F9Columnar useful, please consider citing its zenodo record [10.5281/zenodo.19312298](https://zenodo.org/records/19312298).
+
+You can find an example bibtex entry below.
+```
+@software{F9Columnar,
+  author       = {Gavranovic, Jan},
+  title        = {F9Columnar},
+  publisher    = {Zenodo},
+  doi          = {10.5281/zenodo.19312298},
+  url          = {https://doi.org/10.5281/zenodo.19312298},
+}
 ```
