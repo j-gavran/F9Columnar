@@ -520,7 +520,7 @@ dm = LightningHdf5DataModule(
 
 ## Citation
 
-If found F9Columnar useful, please consider citing its zenodo record [10.5281/zenodo.19312298](https://zenodo.org/records/19312298).
+If you found F9Columnar useful, please consider citing its Zenodo record [10.5281/zenodo.19312298](https://zenodo.org/records/19312298).
 
 You can find an example bibtex entry below.
 ```
