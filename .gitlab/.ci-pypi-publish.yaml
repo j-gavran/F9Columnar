@@ -1,5 +1,5 @@
 release:
-  image: registry.cern.ch/docker.io/python:3.12
+  image: registry.cern.ch/docker.io/python:3.14
   stage: publish
   script:
     - curl -LsSf https://astral.sh/uv/install.sh | sh

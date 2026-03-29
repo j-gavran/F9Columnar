@@ -11,14 +11,16 @@ from f9columnar.run import ColumnarEventLoop
 from tests.conftest import FileDataset, test_data_dir
 
 
+def _filter_pt_branches(name: str) -> bool:
+    return name in ["el_pt", "mu_pt", "jet_pt"]
+
+
 @pytest.mark.parametrize("step_size", [2**10, 2**12])
 @pytest.mark.parametrize("num_workers", [0, 1, -1])
 def test_get_root_dataloader(step_size: int, num_workers: int, simple_ntuples: FileDataset) -> None:
     cpu = os.cpu_count()
     if num_workers == -1 and (cpu is not None and cpu <= 1):
         pytest.skip("Requires more than 1 CPU core.")
-
-    name_func = lambda x: x in ["el_pt", "mu_pt", "jet_pt"]
 
     dl, total, _ = get_root_dataloader(
         simple_ntuples.name,
@@ -27,7 +29,7 @@ def test_get_root_dataloader(step_size: int, num_workers: int, simple_ntuples: F
         step_size=step_size,
         num_workers=num_workers,
         processors=None,
-        filter_name=name_func,
+        filter_name=_filter_pt_branches,
     )
 
     assert total == simple_ntuples.total_events

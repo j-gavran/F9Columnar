@@ -1,5 +1,5 @@
 # Use official Python image as base
-FROM registry.cern.ch/docker.io/python:3.12-slim
+FROM registry.cern.ch/docker.io/python:3.14-slim
 
 # Set working directory
 WORKDIR /app
@@ -15,8 +15,8 @@ RUN apt-get update && apt-get install -y \
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
 # Set UV environment variables
-ENV UV_CACHE_DIR=/root/.cache/uv
 ENV UV_LINK_MODE=copy
+ENV UV_NO_CACHE=1
 
 # Create virtual environment
 RUN uv venv /app/.venv

@@ -5,8 +5,8 @@ workflow:
     - when: always
 
 stages:
-  - build
   - lint
+  - build
   - test
   - coverage
   - publish
