@@ -1,0 +1,39 @@
+{
+  "metadata": {
+    "title": "F9Columnar",
+    "description": "<p>F9Columnar is a PyTorch-based Python library for processing ROOT and HDF5 event data in high-energy physics. It provides a modular framework for efficient data loading, transformation, and analysis, bridging traditional HEP data formats (ROOT) and modern machine learning workflows.</p>",
+    "access_right": "open",
+    "creators": [
+      {
+        "person_or_org": {
+          "given_name": "Jan",
+          "family_name": "Gavranovic",
+          "type": "personal"
+        }
+      }
+    ],
+    "language": "eng",
+    "custom": {
+      "code:codeRepository": "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar",
+      "code:programmingLanguage": [
+        {
+          "id": "python",
+          "title": {
+            "en": "Python"
+          }
+        }
+      ],
+      "code:developmentStatus": {
+        "id": "active",
+        "title": {
+          "en": "Active"
+        }
+      }
+    },
+    "license": "mit",
+    "publisher": "Zenodo",
+    "resource_type": {
+      "id": "software"
+    }
+  }
+}
