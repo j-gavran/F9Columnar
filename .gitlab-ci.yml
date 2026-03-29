@@ -10,7 +10,7 @@ stages:
   - test
   - coverage
   - publish
-  - deploy_zenodo
+  - zenodo
 
 include:
   - .gitlab/.ci-build.yaml
