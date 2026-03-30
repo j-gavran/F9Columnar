@@ -526,7 +526,7 @@ You can find an example bibtex entry below.
 ```
 @software{F9Columnar,
   author       = {Gavranovic, Jan},
-  title        = {F9Columnar},
+  title        = {F9Columnar: PyTorch Library for HEP Data Processing and Analysis},
   publisher    = {Zenodo},
   doi          = {10.5281/zenodo.19312298},
   url          = {https://doi.org/10.5281/zenodo.19312298},
