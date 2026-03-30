@@ -1,6 +1,6 @@
 {
   "metadata": {
-    "title": "F9Columnar: PyTorch Library for HEP Data Processing and Analysis",
+    "title": "F9Columnar: A PyTorch-Based Library for High Energy Physics Data Processing and Analysis",
     "description": "<p>F9Columnar is a PyTorch-based Python library for processing ROOT and HDF5 event data in high-energy physics. It provides a modular framework for efficient data loading, transformation, and analysis, bridging traditional HEP data formats (ROOT) and modern machine learning workflows.</p>",
     "access_right": "open",
     "creators": [
