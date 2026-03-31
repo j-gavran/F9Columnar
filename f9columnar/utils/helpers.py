@@ -1,4 +1,7 @@
+import ctypes
+import ctypes.util
 import datetime
+import gc
 import json
 import logging
 import os
@@ -290,3 +293,19 @@ def create_tar_file(
 
     with tarfile.open(str(output_path), mode) as tar:
         tar.add(str(source_path), arcname=source_path.name, filter=filter_func)
+
+
+def force_cleanup() -> None:
+    """Aggressive memory cleanup.
+
+    See: https://stackoverflow.com/questions/51938963/python-memory-not-being-released-on-linux
+
+    """
+    gc.collect()
+
+    try:
+        ctypes.CDLL(ctypes.util.find_library("c")).malloc_trim(0)
+    except Exception:
+        pass
+
+    return None

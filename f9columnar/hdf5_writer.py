@@ -11,7 +11,7 @@ import numpy as np
 
 from f9columnar.processors import Processor
 from f9columnar.utils.ak_helpers import ak_pack
-from f9columnar.utils.helpers import INVALID_CATEG_TOKEN
+from f9columnar.utils.helpers import INVALID_CATEG_TOKEN, force_cleanup
 
 
 def sanitize_invalid(array: np.ndarray, target_dtype: np.dtype | None) -> np.ndarray:
@@ -46,6 +46,32 @@ class ArraysHdf5Writer:
         self.file_path = file_path
 
         self._write_handle: h5py.File | None = None
+        self._write_mode: str = "a"
+
+    def __getstate__(self) -> dict:
+        state = self.__dict__.copy()
+        state["_write_handle"] = None
+        return state
+
+    def _get_write_handle(self, mode: str = "a") -> h5py.File:
+        if self._write_handle is not None and self._write_mode != mode:
+            self._write_handle.close()
+            self._write_handle = None
+
+        if self._write_handle is None:
+            self._write_handle = h5py.File(self.file_path, mode)
+            self._write_mode = mode
+
+        return self._write_handle
+
+    def _flush_write_handle(self) -> None:
+        if self._write_handle is not None:
+            self._write_handle.flush()
+
+    def _close_write_handle(self) -> None:
+        if self._write_handle is not None:
+            self._write_handle.close()
+            self._write_handle = None
 
     def create_datasets(
         self,
@@ -67,31 +93,31 @@ class ArraysHdf5Writer:
         if chunks in {None, False} and (maxshape is not None or compression is not None):
             chunks = True
 
-        with h5py.File(self.file_path, mode) as f:
-            for dataset_name in dataset_names:
-                dataset_name_split = dataset_name.split("/")
+        f = self._get_write_handle(mode)
+        for dataset_name in dataset_names:
+            dataset_name_split = dataset_name.split("/")
 
-                f_obj = f
-                for i, group in enumerate(dataset_name_split):
-                    if i == len(dataset_name_split) - 1:
-                        f_obj.create_dataset(
-                            group,
-                            shape=shape,
-                            chunks=chunks,
-                            maxshape=maxshape,
-                            dtype=dtype,
-                            compression=compression,
-                            compression_opts=compression_opts,
-                        )
-                    elif i == 0:
-                        if group not in f_obj:
-                            g = f.create_group(group)
-                            f_obj = g
-                        else:
-                            f_obj = f_obj[group]
-                    else:
-                        g = g.create_group(group)
+            f_obj = f
+            for i, group in enumerate(dataset_name_split):
+                if i == len(dataset_name_split) - 1:
+                    f_obj.create_dataset(
+                        group,
+                        shape=shape,
+                        chunks=chunks,
+                        maxshape=maxshape,
+                        dtype=dtype,
+                        compression=compression,
+                        compression_opts=compression_opts,
+                    )
+                elif i == 0:
+                    if group not in f_obj:
+                        g = f.create_group(group)
                         f_obj = g
+                    else:
+                        f_obj = f_obj[group]
+                else:
+                    g = g.create_group(group)
+                    f_obj = g
 
     def add_data(
         self,
@@ -100,15 +126,15 @@ class ArraysHdf5Writer:
         idx: tuple[int, int],
         resize: tuple | None = None,
     ) -> None:
-        with h5py.File(self.file_path, "a") as f:
-            dataset = f[dataset_name]
+        f = self._get_write_handle("a")
+        dataset = f[dataset_name]
 
-            if resize:
-                dataset.resize(resize)
+        if resize:
+            dataset.resize(resize)
 
-            start, end = idx
-            for column_name, column_data in data_dct.items():
-                dataset[column_name, start:end] = column_data
+        start, end = idx
+        for column_name, column_data in data_dct.items():
+            dataset[column_name, start:end] = column_data
 
     def add_array(
         self,
@@ -117,40 +143,23 @@ class ArraysHdf5Writer:
         idx: tuple[int, int],
         resize: tuple | None = None,
     ) -> None:
-        with h5py.File(self.file_path, "a") as f:
-            dataset = f[dataset_name]
+        f = self._get_write_handle("a")
+        dataset = f[dataset_name]
 
-            if resize:
-                dataset.resize(resize)
+        if resize:
+            dataset.resize(resize)
 
-            start, end = idx
-            dataset[start:end] = data
+        start, end = idx
+        dataset[start:end] = data
 
     def add_metadata(self, metadata_dct: dict[str, Any], group_name: str | None = None) -> None:
-        with h5py.File(self.file_path, "a") as f:
-            if group_name is not None:
-                group = f[group_name]
-            else:
-                group = f
-
-            group.create_dataset("metadata", data=json.dumps(metadata_dct))
-
-    def get_metadata(self, group_name: str | None = None) -> dict[str, Any]:
-        if group_name is None:
-            group_name = "metadata"
+        f = self._get_write_handle("a")
+        if group_name is not None:
+            group = f[group_name]
         else:
-            group_name = f"{group_name}/metadata"
+            group = f
 
-        with h5py.File(self.file_path, "r") as f:
-            metadata = json.loads(f[group_name][()])
-
-        return metadata
-
-    def get_keys(self) -> list[str]:
-        with h5py.File(self.file_path, "r") as f:
-            keys = list(f.keys())
-
-        return keys
+        group.create_dataset("metadata", data=json.dumps(metadata_dct))
 
 
 class Hdf5WriterProcessor(Processor):
@@ -295,6 +304,9 @@ class Hdf5WriterProcessor(Processor):
             if not varlen:
                 self._set_max_lengths(jagged_column_names, max_lengths)
                 self._set_pad_values(jagged_column_names, pad_values)
+            else:
+                if max_lengths is not None and max_lengths != 0:
+                    self._set_max_lengths(jagged_column_names, max_lengths)
 
             for physics_object_name, physics_object_column_names in jagged_column_names.items():
                 self.object_column_names_dct[physics_object_name] = physics_object_column_names
@@ -353,6 +365,7 @@ class Hdf5WriterProcessor(Processor):
             metadata = {}
 
         metadata["pad_values"] = self.pad_values
+        metadata["max_lengths"] = self.max_lengths if self.max_lengths else None
         metadata["varlen"] = self.varlen
 
         return metadata
@@ -625,15 +638,22 @@ class Hdf5WriterProcessor(Processor):
         packed_arrays = []
         cu_seqlens: np.ndarray | None = None
 
+        max_length = self.max_lengths.get(self._current_dataset_name, None)
+
         for column_name in column_names:
             if column_name not in arrays.fields:
                 raise RuntimeError(f"Column {column_name} not found in arrays!")
 
             column = arrays[column_name]
-            offsets, packed = ak_pack(column)
+
+            if max_length is not None:
+                column = column[:, :max_length]
 
             if cu_seqlens is None:
+                offsets, packed = ak_pack(column)
                 cu_seqlens = offsets.astype(np.int64)
+            else:
+                packed = ak.flatten(column).to_numpy()
 
             target_dtype = None
             if self.enforce_dtypes is not None and column_name in self.enforce_dtypes:
@@ -839,4 +859,15 @@ class Hdf5WriterProcessor(Processor):
                 is_flat=(physics_object_name == "events"),
             )
 
+        for writer in self.writers:
+            writer._flush_write_handle()
+
+        force_cleanup()
+
         return {"arrays": arrays}
+
+    def close(self) -> None:
+        for writer in self.writers:
+            writer._close_write_handle()
+
+        logging.info(f"Closed {len(self.writers)} HDF5 writers.")
