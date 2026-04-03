@@ -52,7 +52,7 @@ class Hdf5Iterator:
 
         # default setup
         self.step_size = self.stop_entry - start_entry if step_size is None else step_size
-        self.setup_fn = setup_fn if setup_fn is not None else default_setup_fn
+        self.setup_fn = setup_fn if setup_fn is not None else DefaultSetupFn()
         self.dataset_kwargs = dataset_kwargs if dataset_kwargs is not None else {}
 
         # piles and dataset name parsing
@@ -239,10 +239,13 @@ class Hdf5Iterator:
         return True
 
     def _advance_step(self) -> bool:
-        self._current_start_entry = self._current_stop_entry
-        self._current_stop_entry = min(self._current_start_entry + self.step_size, self.stop_entry)
-        self.current = 0
-        return self._on_next()
+        while self._current_stop_entry < self.stop_entry:
+            self._current_start_entry = self._current_stop_entry
+            self._current_stop_entry = min(self._current_start_entry + self.step_size, self.stop_entry)
+            self.current = 0
+            if self._on_next():
+                return True
+        return False
 
     def _make_report(self) -> dict[str, Any]:
         report = {
@@ -270,9 +273,9 @@ class Hdf5Iterator:
 
     def __next__(self) -> tuple[WeightedDatasetBatch, dict[str, Any]]:
         if self.current == 0:
-            start_status = self._on_next()
-            if not start_status:
-                raise StopIteration
+            if not self._on_next():
+                if not self._advance_step():
+                    raise StopIteration
 
         if self.current == self.total:
             if self._current_stop_entry < self.stop_entry:
@@ -592,14 +595,14 @@ class Hdf5IterableDataset(IterableDataset):
                 logging.info("Using custom stage split piles.")
                 self.stage_idx, self.total_stage_split = self._get_stage_split_piles_from_lst(stage_split_piles, stage)  # type: ignore[arg-type]
 
+        self.is_varlen = get_hdf5_metadata(self.files[0]).get("varlen", False)
+        if self.is_varlen:
+            logging.info("Packed variable-length dataset detected.")
+
         self.metadata = self._setup_piles()
         self.shape = self._get_total_shape()
 
         self.worker_iterators_df = self._get_df_iterators()
-
-        self.is_varlen = get_hdf5_metadata(self.files[0]).get("varlen", False)
-        if self.is_varlen:
-            logging.info("Packed variable-length dataset detected.")
 
     def _get_stage_split_piles_from_lst(
         self, stage_split_piles: dict[str, list[int]], stage: str
@@ -636,7 +639,9 @@ class Hdf5IterableDataset(IterableDataset):
     def _setup_piles(self) -> dict[str, dict[str, Any]]:
         piles_metadata: dict[str, dict[str, Any]] = {}
 
-        for file, dataset_name in product(self.files, self.dataset_names):
+        shape_dataset_names = ["events"] if self.is_varlen else self.dataset_names
+
+        for file, dataset_name in product(self.files, shape_dataset_names):
             if dataset_name not in self._get_keys(file):
                 logging.warning(f"Dataset {dataset_name} not found in {file}. Skipping!")
                 continue
@@ -746,81 +751,223 @@ def remap_labels_lookup(y: np.ndarray, max_label: int, remap_labels: dict[int, i
     return y[mask_unmapped], mask_unmapped
 
 
-def default_setup_fn(stacked_datasets: StackedDatasets, ml_iterator: Hdf5Iterator) -> WeightedDatasetBatch | None:
+class DefaultSetupFn:
     """Pile-level transform (raw arrays -> structured batch)."""
-    weighted_datase_batch = WeightedDatasetBatch()
 
-    dataset_keys = stacked_datasets.keys()
-    if "events" in dataset_keys:
-        dataset_keys.remove("events")
-        dataset_keys.insert(0, "events")
+    def __call__(self, stacked_datasets: StackedDatasets, ml_iterator: Hdf5Iterator) -> WeightedDatasetBatch | None:
+        self._dataset_kwargs = ml_iterator.dataset_kwargs
 
-    shuffle = ml_iterator.dataset_kwargs.get("shuffle", False)
+        self._is_unmapped: bool = False
+        self._mask_unmapped: np.ndarray | None = None
 
-    mask_unmapped: np.ndarray | None = None
-    shuffle_idx: np.ndarray | None = None
+        self._is_shuffled: bool = False
+        self._shuffle = self._dataset_kwargs.get("shuffle", False)
+        self._shuffle_idx: np.ndarray | None = None
 
-    for ds_name in dataset_keys:
-        ds = stacked_datasets[ds_name]
+        self._is_resampled: bool = False
+        self._imbalanced_sampler = ml_iterator.imbalanced_sampler
+        self._resampled_indices: np.ndarray | None = None
 
+        batch = WeightedDatasetBatch()
+        dataset_keys = self._ordered_keys(stacked_datasets)
+
+        for ds_name in dataset_keys:
+            ds = stacked_datasets[ds_name]
+            X, y, w, culens = self._extract_arrays(ds)
+            y_aux = self._extract_y_aux(ds_name, ds)
+
+            y = self._remap_labels(y)  # sets self._mask_unmapped
+            if y is not None and y.shape[0] == 0:
+                self._cleanup()
+                return None
+
+            X, w, culens = self._apply_unmapped_mask(X, w, culens)
+            if y_aux is not None and self._is_unmapped:
+                y_aux = y_aux[self._mask_unmapped]
+
+            had_labels = y is not None
+            X, y, w = self._apply_imbalanced_sampler(X, y, w)  # sets self._resampled_indices
+            if had_labels and y is None:  # single-class pile — imbalanced sampler can't fit, skip
+                self._cleanup()
+                return None
+
+            culens, X = self._apply_resampled_indices(X, culens)
+            if y_aux is not None and self._is_resampled:
+                y_aux = y_aux[self._resampled_indices]
+
+            X = self._ensure_X(X, y, w)
+            X, y, w, culens = self._apply_shuffle(X, y, w, culens)  # sets self._shuffle_idx
+            if y_aux is not None and self._is_shuffled:
+                y_aux = y_aux[self._shuffle_idx]
+
+            batch[ds_name] = WeightedBatch(X, y, w, y_aux=y_aux, culens=culens)
+
+        self._cleanup()
+        return batch
+
+    @staticmethod
+    def _ordered_keys(stacked_datasets: StackedDatasets) -> list[str]:
+        """Return dataset keys with `"events"` first (if present)."""
+        keys = stacked_datasets.keys()
+        if "events" in keys:
+            keys.remove("events")
+            keys.insert(0, "events")
+        return keys
+
+    @staticmethod
+    def _extract_arrays(ds) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
         X = ds.X.astype(np.float32) if not ds.is_empty else None
         y = ds.get_extra("label_type", None)
         w = ds.get_extra("weights", None)
         culens = ds.get_extra("culens", None)
 
+        if y is not None:
+            y = y.astype(np.int64)
+
+        if w is not None:
+            w = w.astype(np.float32)
+
+        return X, y, w, culens
+
+    @staticmethod
+    def _extract_y_aux(_ds_name: str, _ds) -> np.ndarray | None:
+        return None
+
+    def _remap_labels(self, y: np.ndarray | None) -> np.ndarray | None:
+        if y is None:
+            return None
+
+        remap_labels: dict[int, int] | None = self._dataset_kwargs.get("remap_labels", None)
+        if remap_labels is not None:
+            max_label = self._dataset_kwargs["max_label"]
+            y, self._mask_unmapped = remap_labels_lookup(y, max_label, remap_labels)
+            self._is_unmapped = True
+
+        return y
+
+    def _apply_unmapped_mask(
+        self,
+        X: np.ndarray | None,
+        w: np.ndarray | None,
+        culens: np.ndarray | None,
+    ) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+        if not self._is_unmapped:
+            return X, w, culens
+
+        mask: np.ndarray = self._mask_unmapped  # type: ignore[assignment]
+
+        if w is not None:
+            w = w[mask]
+
+        if culens is not None and X is not None:
+            lengths = np.diff(culens)
+            kept_lengths = lengths[mask]
+            particle_mask = np.repeat(mask, lengths.astype(np.int64))
+
+            X = X[particle_mask]
+            culens = np.concatenate([[0], np.cumsum(kept_lengths)])
+        elif X is not None:
+            X = X[mask]
+
+        return X, w, culens
+
+    def _apply_imbalanced_sampler(
+        self,
+        X: np.ndarray | None,
+        y: np.ndarray | None,
+        w: np.ndarray | None,
+    ) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+        if self._imbalanced_sampler is None or y is None or w is None:
+            return X, y, w
+
+        if len(np.unique(y)) < 2:
+            return None, None, w
+
+        if X is not None:
+            X = np.concatenate([X, w[:, None]], axis=1)
+            X, y = self._imbalanced_sampler.fit(X, y)
+            X, w = X[:, :-1], X[:, -1]
+        else:
+            dummy = w[:, None]
+            dummy, y = self._imbalanced_sampler.fit(dummy, y)
+            w = dummy[:, 0]
+
+        self._resampled_indices = self._imbalanced_sampler.sampler.sample_indices_
+        self._is_resampled = True
+        return X, y, w
+
+    def _apply_resampled_indices(
+        self,
+        X: np.ndarray | None,
+        culens: np.ndarray | None,
+    ) -> tuple[np.ndarray | None, np.ndarray | None]:
+        if not self._is_resampled or X is None:
+            return culens, X
+
+        resampled_indices: np.ndarray = self._resampled_indices  # type: ignore[assignment]
+
         if culens is not None:
-            culens = culens.astype(np.int32)
+            culens, X = make_packed_batch(resampled_indices, culens, X)
+        else:
+            X = X[resampled_indices]
+
+        return culens, X
+
+    @staticmethod
+    def _ensure_X(
+        X: np.ndarray | None,
+        y: np.ndarray | None,
+        w: np.ndarray | None,
+    ) -> np.ndarray:
+        if X is not None:
+            return X
+
+        n_samples = y.shape[0] if y is not None else (w.shape[0] if w is not None else 0)
+        return np.empty((n_samples, 0), dtype=np.float32)
+
+    def _apply_shuffle(
+        self,
+        X: np.ndarray,
+        y: np.ndarray | None,
+        w: np.ndarray | None,
+        culens: np.ndarray | None,
+    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+        if not self._shuffle:
+            return X, y, w, culens
+
+        # compute shuffle_idx once from the events dataset, reuse for all others
+        if not self._is_shuffled:
+            n_events = y.shape[0] if y is not None else X.shape[0]
+            self._shuffle_idx = np.random.permutation(n_events)
+            self._is_shuffled = True
+
+        shuffle_idx: np.ndarray = self._shuffle_idx  # type: ignore[assignment]
+
+        if culens is not None:
+            culens, X = make_packed_batch(shuffle_idx, culens, X)
+        else:
+            X = X[shuffle_idx]
 
         if y is not None:
-            remap_labels: dict[int, int] | None = ml_iterator.dataset_kwargs.get("remap_labels", None)
-            if remap_labels is not None:
-                max_label = ml_iterator.dataset_kwargs["max_label"]
-                y, mask_unmapped = remap_labels_lookup(y, max_label, remap_labels)
+            y = y[shuffle_idx]
+        if w is not None:
+            w = w[shuffle_idx]
 
-            if y.shape[0] == 0:
-                return None
+        return X, y, w, culens
 
-        if mask_unmapped is not None:
-            if w is not None:
-                w = w[mask_unmapped]
+    def _cleanup(self) -> None:
+        self._dataset_kwargs = {}
 
-            if culens is not None and X is not None:
-                # build particle-level mask from event-level mask using culens
-                lengths = np.diff(culens)
-                kept_lengths = lengths[mask_unmapped]
+        self._is_unmapped = False
+        self._mask_unmapped = None
 
-                particle_mask = np.zeros(int(culens[-1]), dtype=bool)
-                for i in np.where(mask_unmapped)[0]:
-                    particle_mask[int(culens[i]) : int(culens[i + 1])] = True
+        self._is_shuffled = False
+        self._shuffle = None
+        self._shuffle_idx = None
 
-                X = X[particle_mask]
-                culens = np.concatenate([[0], np.cumsum(kept_lengths)])
-            elif X is not None:
-                X = X[mask_unmapped]
-
-        if X is None:
-            n_samples = y.shape[0] if y is not None else (w.shape[0] if w is not None else 0)
-            X = np.empty((n_samples, 0), dtype=np.float32)
-
-        if shuffle:
-            # compute shuffle_idx once from the events dataset, reuse for all others
-            if shuffle_idx is None:
-                n_events = y.shape[0] if y is not None else X.shape[0]
-                shuffle_idx = np.random.permutation(n_events)
-
-            if culens is not None:
-                culens, X = make_packed_batch(shuffle_idx, culens, X)
-            else:
-                X = X[shuffle_idx]
-
-            if y is not None:
-                y = y[shuffle_idx]
-            if w is not None:
-                w = w[shuffle_idx]
-
-        weighted_datase_batch[ds_name] = WeightedBatch(X, y, w, y_aux=None, culens=culens)
-
-    return weighted_datase_batch
+        self._is_resampled = False
+        self._imbalanced_sampler = None
+        self._resampled_indices = None
 
 
 def get_hdf5_dataloader(
@@ -864,7 +1011,7 @@ def get_hdf5_dataloader(
         Processing pipeline applied per batch yield on the WeightedDatasetBatch.
     setup_fn : callable or None, optional
         Pile-level transform that converts `StackedDatasets` into `WeightedDatasetBatch`.
-        Defaults to `default_setup_fn`.
+        Defaults to `DefaultSetupFn()`.
     dataset_kwargs : dict or None, optional
         Extra kwargs forwarded to `Hdf5IterableDataset` (e.g. batch_size).
     dataloader_kwargs : dict or None, optional

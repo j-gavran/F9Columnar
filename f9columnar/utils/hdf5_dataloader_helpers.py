@@ -158,7 +158,9 @@ def column_selection_from_dict(columns_dct: dict[str, Any]) -> ColumnSelection:
             np.array(dataset_columns["categ_columns_idx"]),
             tuple(dataset_columns["shape"]),
             dataset_columns.get("pad_value", None),
+            dataset_columns.get("max_length", None),
             dataset_columns.get("labels", None),
+            dataset_columns.get("is_varlen", False),
         )
 
     return selection
@@ -254,8 +256,11 @@ def get_column_selection(hdf5_files: str | list[str], column_names: list[str]) -
     shapes_dct = get_hdf5_shapes(resolved_hdf5_file_path)
 
     metadata = get_hdf5_metadata(resolved_hdf5_file_path)
+
     pad_values = metadata.get("pad_values", None)
+    max_lengths = metadata.get("max_lengths", None)
     labels = metadata.get("labels", None)
+    is_varlen = metadata.get("varlen", False)
 
     selection = ColumnSelection()
 
@@ -264,6 +269,11 @@ def get_column_selection(hdf5_files: str | list[str], column_names: list[str]) -
             pad_value = float(pad_values[dataset_name])
         else:
             pad_value = None
+
+        if max_lengths is not None and dataset_name in max_lengths:
+            max_length = int(max_lengths[dataset_name])
+        else:
+            max_length = None
 
         selection[dataset_name] = DatasetColumn(
             dataset_name,
@@ -276,7 +286,9 @@ def get_column_selection(hdf5_files: str | list[str], column_names: list[str]) -
             categ_columns_idx_dct[dataset_name],
             shapes_dct[dataset_name],
             pad_value,
+            max_length,
             labels,
+            is_varlen,
         )
 
     return selection

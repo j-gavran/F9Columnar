@@ -59,7 +59,7 @@ def pack_arrays(mask: np.ndarray, *arrays: np.ndarray) -> tuple[np.ndarray, tupl
 
 
 def unpack_arrays(
-    cu_seqlens: np.ndarray, *arrays: np.ndarray, max_length: int | None = None
+    cu_seqlens: np.ndarray, *arrays: np.ndarray, max_length: int | None = None, pad_value: float = 0.0
 ) -> tuple[np.ndarray, tuple[np.ndarray, ...]]:
     """Unpack arrays based on the provided cumulative sequence lengths.
 
@@ -73,6 +73,8 @@ def unpack_arrays(
     max_length : int or None, optional
         Maximum length to pad the sequences to. If None, uses the
         maximum sequence length in the batch.
+    pad_value : float, optional
+        Value to use for padding. Default is 0.0.
 
     Returns
     -------
@@ -92,8 +94,9 @@ def unpack_arrays(
     batched_arrays = []
     for array in arrays:
         feature_like_dims = array.shape[1:]
-        batched_array = np.zeros(
+        batched_array = np.full(
             (batch_size, max_length, *feature_like_dims),
+            pad_value,
             dtype=array.dtype,
         )
         batched_array[mask] = array
@@ -109,13 +112,14 @@ def pack_array(mask: np.ndarray, array: np.ndarray) -> tuple[np.ndarray, np.ndar
 
 
 def unpack_array(
-    cu_seqlens: np.ndarray, array: np.ndarray, *, max_length: int | None = None
+    cu_seqlens: np.ndarray, array: np.ndarray, *, max_length: int | None = None, pad_value: float = 0.0
 ) -> tuple[np.ndarray, np.ndarray]:
     """Convenience wrapper around `unpack_arrays` for a single array."""
-    mask, (batched_array,) = unpack_arrays(cu_seqlens, array, max_length=max_length)
+    mask, (batched_array,) = unpack_arrays(cu_seqlens, array, max_length=max_length, pad_value=pad_value)
     return mask, batched_array
 
 
+@torch.no_grad()
 def pack_tensors(mask: torch.Tensor, *tensors: torch.Tensor) -> tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
     """Pack tensors based on the provided mask.
 
@@ -157,14 +161,16 @@ def pack_tensors(mask: torch.Tensor, *tensors: torch.Tensor) -> tuple[torch.Tens
     return cu_seqlens, tuple(packed_tensors)
 
 
+@torch.no_grad()
 def pack_tensor(mask: torch.Tensor, tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Convenience wrapper around `pack_tensors` for a single tensor."""
     cu_seqlens, (packed_tensor,) = pack_tensors(mask, tensor)
     return cu_seqlens, packed_tensor
 
 
+@torch.no_grad()
 def unpack_tensors(
-    cu_seqlens: torch.Tensor, *tensors: torch.Tensor, max_length: int | None = None
+    cu_seqlens: torch.Tensor, *tensors: torch.Tensor, max_length: int | None = None, pad_value: float = 0.0
 ) -> tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
     """Unpack tensors based on the provided cumulative sequence lengths.
 
@@ -178,6 +184,8 @@ def unpack_tensors(
     max_length : int or None, optional
         Maximum length to pad the sequences to. If None, uses the
         maximum sequence length in the batch.
+    pad_value : float, optional
+        Value to use for padding. Default is 0.0.
 
     Returns
     -------
@@ -197,8 +205,9 @@ def unpack_tensors(
     batched_tensors = []
     for tensor in tensors:
         feature_like_dims = tensor.shape[1:]
-        batched_tensor = torch.zeros(
+        batched_tensor = torch.full(
             (batch_size, max_length, *feature_like_dims),
+            pad_value,
             device=tensor.device,
             dtype=tensor.dtype,
         )
@@ -208,11 +217,12 @@ def unpack_tensors(
     return mask, tuple(batched_tensors)
 
 
+@torch.no_grad()
 def unpack_tensor(
-    cu_seqlens: torch.Tensor, tensor: torch.Tensor, *, max_length: int | None = None
+    cu_seqlens: torch.Tensor, tensor: torch.Tensor, *, max_length: int | None = None, pad_value: float = 0.0
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Convenience wrapper around `unpack_tensors` for a single tensor."""
-    mask, (batched_tensor,) = unpack_tensors(cu_seqlens, tensor, max_length=max_length)
+    mask, (batched_tensor,) = unpack_tensors(cu_seqlens, tensor, max_length=max_length, pad_value=pad_value)
     return mask, batched_tensor
 
 

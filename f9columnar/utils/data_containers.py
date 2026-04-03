@@ -27,6 +27,7 @@ class DatasetColumn:
     categ_columns_idx: np.ndarray
     shape: tuple[int, ...]
     pad_value: float | None
+    max_length: int | None
     labels: dict[str, int] | None
 
     offset_used_columns: list[str] = field(init=False)
@@ -37,6 +38,7 @@ class DatasetColumn:
     has_categ_columns: bool = field(init=False)
 
     n_objects: int = field(init=False)
+    is_varlen: bool = False
 
     def __post_init__(self) -> None:
         self.offset_used_columns = self.numer_columns + self.categ_columns
@@ -75,12 +77,14 @@ class DatasetColumn:
             "categ_columns_idx": self.categ_columns_idx.tolist(),
             "shape": self.shape,
             "pad_value": self.pad_value,
+            "max_length": self.max_length,
             "offset_used_columns": self.offset_used_columns,
             "offset_numer_columns_idx": self.offset_numer_columns_idx.tolist(),
             "offset_categ_columns_idx": self.offset_categ_columns_idx.tolist(),
             "has_numer_columns": self.has_numer_columns,
             "has_categ_columns": self.has_categ_columns,
             "n_objects": self.n_objects,
+            "is_varlen": self.is_varlen,
         }
 
     def to_json(self, output_file: str) -> None:
@@ -124,6 +128,9 @@ class ColumnSelection:
 
     def to_json(self, output_file: str) -> None:
         return dump_json(self.to_dict(), output_file)
+
+    def is_varlen(self) -> bool:
+        return any(col.is_varlen for col in self._selection.values())
 
 
 @dataclass(frozen=True, slots=True, repr=False, eq=False)

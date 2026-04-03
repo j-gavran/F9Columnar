@@ -44,7 +44,7 @@ class LightningHdf5DataModule(L.LightningDataModule):
             Step size for iterating through the dataset. If None, the entire dataset is used as a single batch.
         setup_fn : callable or None, optional
             Pile-level transform that converts `StackedDatasets` into `WeightedDatasetBatch`.
-            Defaults to `default_setup_fn`.
+            Defaults to `DefaultSetupFn()`.
         collate_fn : callable or None, optional
             Custom collate function for the DataLoader.
         dataset_kwargs : dict or None, optional

@@ -173,7 +173,7 @@ class Hdf5WriterProcessor(Processor):
         jagged_column_names: dict[str, list[str]] | None = None,
         default_chunk_shape: int = 1024,
         custom_chunk_shape_dct: dict[str, int] | None = None,
-        max_lengths: dict[str, int] | int = 10,
+        max_lengths: dict[str, int] | int | None = 10,
         pad_values: dict[str, float] | float | None = 0.0,
         n_piles: int | None = None,
         pile_assignment: str = "random",
@@ -203,7 +203,7 @@ class Hdf5WriterProcessor(Processor):
         custom_chunk_shape_dct : dict[str, int] | None, optional
             Dictionary of custom chunk shapes for each physics process. The keys are the names of the physics
             processes, and the values are the chunk shapes. If None, default_chunk_shape will be used for all processes.
-        max_lengths : dict[str, int] | int, optional
+        max_lengths : dict[str, int] | int | None, optional
             Maximum length of the jagged arrays. If an int is provided, it will be used for all jagged arrays.
             If a dictionary is provided, the keys must match the keys in jagged_column_names and the values are the
             maximum lengths for each jagged array.
@@ -301,12 +301,8 @@ class Hdf5WriterProcessor(Processor):
         if jagged_column_names is not None:
             self.write_jagged = True
 
-            if not varlen:
-                self._set_max_lengths(jagged_column_names, max_lengths)
-                self._set_pad_values(jagged_column_names, pad_values)
-            else:
-                if max_lengths is not None and max_lengths != 0:
-                    self._set_max_lengths(jagged_column_names, max_lengths)
+            self._set_max_lengths(jagged_column_names, max_lengths)
+            self._set_pad_values(jagged_column_names, pad_values)
 
             for physics_object_name, physics_object_column_names in jagged_column_names.items():
                 self.object_column_names_dct[physics_object_name] = physics_object_column_names
@@ -338,13 +334,20 @@ class Hdf5WriterProcessor(Processor):
         self._worker_id = worker_id
         self._has_piles_lst = True
 
-    def _set_max_lengths(self, jagged_column_names: dict[str, list[str]], max_lengths: dict[str, int] | int) -> None:
-        if type(max_lengths) is int:
+    def _set_max_lengths(
+        self, jagged_column_names: dict[str, list[str]], max_lengths: dict[str, int] | int | None
+    ) -> None:
+        if max_lengths is None:
+            self.max_lengths = {}
+        elif type(max_lengths) is int:
             self.max_lengths = {column_name: max_lengths for column_name in jagged_column_names.keys()}
         elif type(max_lengths) is dict:
             self.max_lengths = max_lengths
         else:
-            raise TypeError("max_lengths must be an int or a dictionary with column names as keys.")
+            raise TypeError("max_lengths must be an int, None or a dictionary with column names as keys.")
+
+        if self.max_lengths == 0:
+            raise ValueError("max_lengths cannot be 0, disable jagged writing instead!")
 
     def _set_pad_values(
         self, jagged_column_names: dict[str, list[str]], pad_values: dict[str, float] | float | None
@@ -869,5 +872,3 @@ class Hdf5WriterProcessor(Processor):
     def close(self) -> None:
         for writer in self.writers:
             writer._close_write_handle()
-
-        logging.info(f"Closed {len(self.writers)} HDF5 writers.")

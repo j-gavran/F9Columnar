@@ -278,6 +278,7 @@ def _make_dataset_column(
         categ_columns_idx=np.arange(len(numer_cols), len(numer_cols) + len(categ_cols)),
         shape=shape,
         pad_value=pad_value,
+        max_length=None,
         labels=None,
     )
 
