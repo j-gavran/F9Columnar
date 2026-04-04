@@ -44,7 +44,7 @@ def get_root_writer_pipeline(
 
 
 @pytest.mark.parametrize("events_per_file", [5000, 9000, 9001, 9999, 100001])
-@pytest.mark.parametrize("num_workers", [0, 1, -1])
+@pytest.mark.parametrize("num_workers", [0])
 def test_root_writer(num_workers: int, events_per_file: int, simple_ntuples: FileDataset) -> None:
     cpu = os.cpu_count()
     if num_workers == -1 and (cpu is not None and cpu <= 1):

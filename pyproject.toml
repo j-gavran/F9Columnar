@@ -46,6 +46,7 @@ dependencies = [
     "dill>=0.4.1,<1",
     "aiohttp>=3.13.3,<4",
     "flask>=3.1.2,<4",
+    "hdf5plugin>=6.0.0,<7",
     "act-client",
 ]
 
@@ -136,6 +137,8 @@ addopts = [
 ]
 testpaths = ["tests"]
 pythonpath = ["."]
+log_cli = true
+log_cli_level = "INFO"
 
 [tool.coverage.run]
 source = ["f9columnar"]

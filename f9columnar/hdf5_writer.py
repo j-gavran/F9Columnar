@@ -7,11 +7,14 @@ from typing import Any
 
 import awkward as ak
 import h5py
+import hdf5plugin
 import numpy as np
 
 from f9columnar.processors import Processor
 from f9columnar.utils.ak_helpers import ak_pack
 from f9columnar.utils.helpers import INVALID_CATEG_TOKEN, force_cleanup
+
+SUPPORTED_COMPRESSIONS = {"gzip", "lzf", "szip", "lz4"}
 
 
 def sanitize_invalid(array: np.ndarray, target_dtype: np.dtype | None) -> np.ndarray:
@@ -81,17 +84,26 @@ class ArraysHdf5Writer:
         chunks: bool | tuple | None = None,
         maxshape: tuple | None = None,
         dtype: str | np.dtype = "float32",
-        compression: str | None = "lzf",
+        compression: str = "lz4",
+        shuffle_filter: bool = True,
         compression_opts: int | None = None,
     ) -> None:
         if maxshape is not None and shape is None:
             raise RuntimeError("Shape must be provided if maxshape is provided!")
+
+        if compression not in SUPPORTED_COMPRESSIONS:
+            raise ValueError(
+                f"Compression {compression} not supported! Supported compressions are: {SUPPORTED_COMPRESSIONS}."
+            )
 
         if type(dataset_names) is str:
             dataset_names = [dataset_names]
 
         if chunks in {None, False} and (maxshape is not None or compression is not None):
             chunks = True
+
+        if compression == "lz4":
+            lz4_compression = hdf5plugin.LZ4(nbytes=0)
 
         f = self._get_write_handle(mode)
         for dataset_name in dataset_names:
@@ -106,7 +118,8 @@ class ArraysHdf5Writer:
                         chunks=chunks,
                         maxshape=maxshape,
                         dtype=dtype,
-                        compression=compression,
+                        shuffle=shuffle_filter,
+                        compression=compression if compression != "lz4" else lz4_compression,
                         compression_opts=compression_opts,
                     )
                 elif i == 0:

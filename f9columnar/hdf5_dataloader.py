@@ -8,6 +8,7 @@ from itertools import product
 from typing import Any, Callable, Type
 
 import h5py
+import hdf5plugin  # register hdf5plugin filters (e.g., lz4)
 import numpy as np
 import pandas as pd
 import torch

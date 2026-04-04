@@ -22,6 +22,7 @@ def get_hdf5_writer_pipeline(output_path: str, varlen: bool = False) -> tuple[Pr
         pile_assignment="deque",
         full_metadata=True,
         varlen=varlen,
+        default_chunk_shape=16384,
     )
 
     if not varlen:
@@ -51,7 +52,7 @@ def _run_write_pipeline(simple_ntuples: FileDataset, output_dir: str, varlen: bo
     mc_datasets = [RootPhysicsDataset(name=simple_ntuples.name, root_files=mc_files, is_data=False)]
 
     dataloader_config = {
-        "step_size": 2**10,
+        "step_size": 16384,
         "key": simple_ntuples.key,
         "num_workers": 0,
     }
@@ -227,6 +228,7 @@ def _get_append_pipeline(output_path: str, varlen: bool) -> tuple[ProcessorsGrap
         full_metadata=True,
         varlen=varlen,
         append=True,
+        default_chunk_shape=16384,
     )
 
     if not varlen:
@@ -259,7 +261,7 @@ def appended_hdf5_files(request: pytest.FixtureRequest, simple_ntuples: FileData
         os.remove(stale)
 
     mc_files = simple_ntuples.files
-    dataloader_config = {"step_size": 2**10, "key": simple_ntuples.key, "num_workers": 0}
+    dataloader_config = {"step_size": 16384, "key": simple_ntuples.key, "num_workers": 0}
 
     # first write (creates fresh files since append=True but no file exists yet)
     graph1, _ = _get_append_pipeline(output_dir, varlen=varlen)
