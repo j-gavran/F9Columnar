@@ -8,8 +8,8 @@ import torch
 
 from f9columnar.utils.helpers import dump_json
 
-BatchType = tuple[torch.Tensor | None, ...]
-WeightedBatchType = tuple[*BatchType, dict[str, Any]]
+BatchType = dict[str, torch.Tensor | None]
+WeightedBatchType = tuple[BatchType, dict[str, Any]]
 FullWeightedBatchType = tuple[dict[str, BatchType], dict[str, Any]]
 
 
@@ -286,7 +286,7 @@ class WeightedBatch:
         n_samples = self.X.shape[0]
         for name, val in self._iter_optional():
             if val is not None and val.shape[0] != n_samples:
-                raise RuntimeError(f"X and {name} must have the same first dimension!")
+                raise RuntimeError(f"X and {name} must have the same first dimension! ({n_samples} != {val.shape[0]})")
 
     @staticmethod
     def _to_tensor(val: np.ndarray | torch.Tensor | None) -> torch.Tensor | None:
@@ -295,10 +295,13 @@ class WeightedBatch:
         return val
 
     def _iter_optional(self) -> Iterable[tuple[str, torch.Tensor | None]]:
-        """Iterate over all optional tensor fields (fixed + extra)."""
+        """Iterate over standard optional tensor fields (y, w, y_aux)."""
         yield "y", self.y
         yield "w", self.w
         yield "y_aux", self.y_aux
+
+    def _iter_extra(self) -> Iterable[tuple[str, torch.Tensor | None]]:
+        """Iterate over extra tensor fields."""
         for name in self._extra_keys:
             yield name, getattr(self, name)
 
@@ -306,6 +309,7 @@ class WeightedBatch:
         """Iterate over all tensor fields including X."""
         yield "X", self.X
         yield from self._iter_optional()
+        yield from self._iter_extra()
 
     @property
     def extra_keys(self) -> tuple[str, ...]:
@@ -315,10 +319,21 @@ class WeightedBatch:
     def feature_shape(self) -> tuple[int, ...]:
         return tuple(self.X.shape)
 
-    def make_batch(self) -> tuple[torch.Tensor | None, ...]:
-        batch = tuple(val for _, val in self._iter_all())
+    def make_batch(self) -> dict[str, torch.Tensor | None]:
+        batch: dict[str, torch.Tensor | None] = {
+            "X": self.X,
+            "y": self.y,
+            "w": self.w,
+            "y_aux": self.y_aux,
+        }
+
         if self.culens is not None:
-            batch = batch + (self.culens,)
+            batch["culens"] = self.culens
+
+        for name, val in self._iter_extra():
+            if val is not None:
+                batch[name] = val
+
         return batch
 
     def _apply(self, indexer: np.ndarray | torch.Tensor | slice) -> WeightedBatch:
@@ -329,7 +344,12 @@ class WeightedBatch:
             return self._apply_varlen(indexer, self.culens)
 
         kwargs: dict[str, Any] = {}
-        for name, val in self._iter_all():
+        kwargs["X"] = self.X[indexer]
+
+        for name, val in self._iter_optional():
+            kwargs[name] = val[indexer] if val is not None else None
+
+        for name, val in self._iter_extra():
             kwargs[name] = val[indexer] if val is not None else None
 
         return self.__class__(**kwargs)  # type: ignore[arg-type]
@@ -337,7 +357,7 @@ class WeightedBatch:
     def _apply_varlen(
         self, indexer: np.ndarray | torch.Tensor | slice, culens: np.ndarray | torch.Tensor
     ) -> WeightedBatch:
-        # slice event-level fields (y, w, y_aux, extras) normally
+        # slice event-level fields (y, w, y_aux) normally
         kwargs: dict[str, Any] = {}
         for name, val in self._iter_optional():
             kwargs[name] = val[indexer] if val is not None else None
@@ -353,6 +373,9 @@ class WeightedBatch:
         packed_start, packed_stop = int(sub_culens[0]), int(sub_culens[-1])
         kwargs["X"] = self.X[packed_start:packed_stop]
         kwargs["culens"] = sub_culens - sub_culens[0]
+
+        for name, val in self._iter_extra():
+            kwargs[name] = val[indexer] if val is not None else None
 
         return self.__class__(**kwargs)  # type: ignore[arg-type]
 
@@ -433,10 +456,7 @@ class WeightedDatasetBatch:
         return self.__class__(_masked_datasets)
 
     def make_batch(self) -> dict[str, BatchType]:
-        batch = {}
-        for key, ds_batch in self._datasets.items():
-            batch[key] = ds_batch.make_batch()
-        return batch
+        return {key: ds_batch.make_batch() for key, ds_batch in self._datasets.items()}
 
     def __repr__(self) -> str:
         return f"WeightedDatasetBatch({self.keys()})"

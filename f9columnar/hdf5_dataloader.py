@@ -21,7 +21,7 @@ from torch.utils.data import DataLoader, IterableDataset
 from f9columnar.ml.imbalanced_sampler import ImbalancedSampler
 from f9columnar.ml.scalers import NumerCategDatasetScaler
 from f9columnar.processors import ProcessorsGraph
-from f9columnar.utils.array_utils import column_stack_structured_array, make_packed_batch
+from f9columnar.utils.array_utils import column_stack_structured_array, make_packed_batch, unpack_tensor
 from f9columnar.utils.data_containers import (
     FullWeightedBatchType,
     StackedDataset,
@@ -30,7 +30,13 @@ from f9columnar.utils.data_containers import (
     WeightedBatchType,
     WeightedDatasetBatch,
 )
-from f9columnar.utils.hdf5_dataloader_helpers import ColumnSelection, get_column_selection, get_hdf5_metadata
+from f9columnar.utils.hdf5_dataloader_helpers import (
+    ColumnSelection,
+    get_column_selection,
+    get_hdf5_metadata,
+    remap_labels_lookup,
+    torch_compute_varlen_reorder_perm,
+)
 from f9columnar.utils.helpers import get_file_size
 
 
@@ -55,6 +61,15 @@ class Hdf5Iterator:
         self.step_size = self.stop_entry - start_entry if step_size is None else step_size
         self.setup_fn = setup_fn if setup_fn is not None else DefaultSetupFn()
         self.dataset_kwargs = dataset_kwargs if dataset_kwargs is not None else {}
+
+        # combine varlen objects - combine into a single varlen dataset
+        self.combine_varlen_objects = is_varlen and self.dataset_kwargs.get("combine_varlen_objects", False)
+
+        # unpack varlen objects into padded datasets
+        self.varlen_to_padded = is_varlen and self.dataset_kwargs.get("varlen_to_padded", False)
+
+        if self.varlen_to_padded and self.combine_varlen_objects:
+            raise ValueError("varlen_to_padded and combine_varlen_objects cannot both be True!")
 
         # piles and dataset name parsing
         split_file = self.file.split(":")
@@ -263,6 +278,9 @@ class Hdf5Iterator:
             "used_imbalanced_sampler": self.used_imbalanced_sampler,
             "numer_feature_scaler_dct": self.dataset_scaler.numer_feature_scaler_dct,
             "categ_feature_scaler_dct": self.dataset_scaler.categ_feature_scaler_dct,
+            "is_varlen": self.is_varlen and not self.varlen_to_padded,
+            "combine_varlen_objects": self.combine_varlen_objects,
+            "varlen_to_padded": self.varlen_to_padded,
         }
         return report | self.dataset_kwargs
 
@@ -300,6 +318,49 @@ class Hdf5Iterator:
 
         for ds_name in self.weighted_dataset_batch.keys():
             iter_weighted_dataset_batch[ds_name] = self.weighted_dataset_batch[ds_name, self.current : next_current]
+
+        if self.combine_varlen_objects:
+            jagged_culens = []
+            for ds_name in iter_weighted_dataset_batch.keys():
+                if ds_name == "events":
+                    continue
+
+                culens = iter_weighted_dataset_batch[ds_name].culens
+                if culens is not None:
+                    jagged_culens.append(culens)
+
+            if len(jagged_culens) > 0:
+                perm, new_culens = torch_compute_varlen_reorder_perm(jagged_culens)
+                events = iter_weighted_dataset_batch["events"]
+                iter_weighted_dataset_batch["events"] = WeightedBatch(
+                    events.X,
+                    events.y,
+                    events.w,
+                    y_aux=events.y_aux,
+                    varlen_combined_perm=perm,
+                    varlen_combined_culens=new_culens,
+                )
+
+        if self.varlen_to_padded:
+            for ds_name in iter_weighted_dataset_batch.keys():
+                if ds_name == "events":
+                    continue
+
+                ds = iter_weighted_dataset_batch[ds_name]
+                if ds.culens is None:
+                    continue
+
+                pad_value = self.selection[ds_name].pad_value
+                max_length = self.selection[ds_name].max_length
+
+                _, X_padded = unpack_tensor(ds.culens, ds.X, max_length=max_length, pad_value=pad_value)
+
+                iter_weighted_dataset_batch[ds_name] = WeightedBatch(
+                    X_padded,
+                    ds.y,
+                    ds.w,
+                    y_aux=ds.y_aux,
+                )
 
         self.current = next_current
 
@@ -731,25 +792,12 @@ def events_collate_fn(batch: tuple[WeightedDatasetBatch, dict[str, Any]]) -> Wei
     reports["numer_scaler"] = numer_feature_scaler_dct["events"]
     reports["categ_scaler"] = categ_feature_scaler_dct["events"]
 
-    return ds.X, ds.y, ds.w, ds.y_aux, reports
+    return ds.make_batch(), reports
 
 
 def full_collate_fn(batch: tuple[WeightedDatasetBatch, dict[str, Any]]) -> FullWeightedBatchType:
     datasets_batch, reports = batch[0].make_batch(), batch[1]
     return datasets_batch, reports
-
-
-def remap_labels_lookup(y: np.ndarray, max_label: int, remap_labels: dict[int, int]) -> tuple[np.ndarray, np.ndarray]:
-    lookup = np.full(max_label + 1, -1)
-
-    for old_label, new_label in remap_labels.items():
-        lookup[old_label] = new_label
-
-    y = lookup[y]
-
-    mask_unmapped = y != -1
-
-    return y[mask_unmapped], mask_unmapped
 
 
 class DefaultSetupFn:
@@ -830,8 +878,7 @@ class DefaultSetupFn:
 
         return X, y, w, culens
 
-    @staticmethod
-    def _extract_y_aux(_ds_name: str, _ds) -> np.ndarray | None:
+    def _extract_y_aux(self, _ds_name: str, _ds: StackedDataset) -> np.ndarray | None:
         return None
 
     def _remap_labels(self, y: np.ndarray | None) -> np.ndarray | None:
