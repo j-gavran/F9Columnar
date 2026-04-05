@@ -224,10 +224,11 @@ class NumericalFeatureScaler(FeatureScaler):
         valid_mask = np.all(np.isfinite(X), axis=1)
         X_valid = X[valid_mask]
 
-        if isinstance(self.scaler, Pipeline):
-            self._partial_fit_pipeline(X_valid)
-        else:
-            self.scaler.partial_fit(X_valid)
+        if X_valid.shape[0] > 0:
+            if isinstance(self.scaler, Pipeline):
+                self._partial_fit_pipeline(X_valid)
+            else:
+                self.scaler.partial_fit(X_valid)
 
         self.n_total += X.shape[0]
         self.is_fitted = True
