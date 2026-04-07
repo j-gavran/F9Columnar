@@ -23,6 +23,7 @@ test:
         - tests/test_hdf5.py
         - tests/test_array_utils.py
         - tests/test_nn_scalers.py
+        - tests/test_pile_shuffler.py
   rules:
     - if: '$CI_COMMIT_BRANCH'
   artifacts:

@@ -17,6 +17,12 @@ from f9columnar.utils.helpers import INVALID_CATEG_TOKEN, force_cleanup
 SUPPORTED_COMPRESSIONS = {"gzip", "lzf", "szip", "lz4"}
 
 
+def _resolve_compression(compression: str) -> str | hdf5plugin.LZ4:
+    if compression == "lz4":
+        return hdf5plugin.LZ4(nbytes=0)
+    return compression
+
+
 def sanitize_invalid(array: np.ndarray, target_dtype: np.dtype | None) -> np.ndarray:
     if np.issubdtype(array.dtype, np.floating):
         invalid_mask = ~np.isfinite(array)
@@ -102,9 +108,6 @@ class ArraysHdf5Writer:
         if chunks in {None, False} and (maxshape is not None or compression is not None):
             chunks = True
 
-        if compression == "lz4":
-            lz4_compression = hdf5plugin.LZ4(nbytes=0)
-
         f = self._get_write_handle(mode)
         for dataset_name in dataset_names:
             dataset_name_split = dataset_name.split("/")
@@ -119,7 +122,7 @@ class ArraysHdf5Writer:
                         maxshape=maxshape,
                         dtype=dtype,
                         shuffle=shuffle_filter,
-                        compression=compression if compression != "lz4" else lz4_compression,
+                        compression=_resolve_compression(compression),
                         compression_opts=compression_opts,
                     )
                 elif i == 0:

@@ -171,6 +171,8 @@ disable_error_code = ["import-untyped"]
 # aCT client commands
 act_submit = "f9columnar.submit.act_submit:main"
 act_monitor = "f9columnar.submit.act_monitor:main"
+# data preparation commands
+shuffle_piles = "f9columnar.utils.pile_shuffler:main"
 # analysis commands
 analysis_branches = "f9columnar.utils.variations_json:main"
 analysis_prepare_inputs = "f9columnar.analysis.rucio.prepare_inputs:main"
