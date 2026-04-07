@@ -388,6 +388,41 @@ class WeightedBatch:
     def __getitem__(self, value: slice) -> WeightedBatch:
         return self._apply(value)
 
+    @classmethod
+    def cat(cls, batches: list[WeightedBatch]) -> WeightedBatch:
+        """Concatenate multiple WeightedBatch instances along dimension 0."""
+        if len(batches) == 1:
+            return batches[0]
+
+        kwargs: dict[str, Any] = {}
+        has_culens = batches[0].culens is not None
+
+        if has_culens:
+            # merge packed X and culens with proper offset
+            x_parts = [batches[0].X]
+            culens_parts = [batches[0].culens]
+            offset = batches[0].culens[-1]  # type: ignore[index]
+
+            for b in batches[1:]:
+                x_parts.append(b.X)
+                culens_parts.append(b.culens[1:] + offset)  # type: ignore[index]
+                offset = culens_parts[-1][-1]  # type: ignore[index]
+
+            kwargs["X"] = torch.cat(x_parts, dim=0)
+            kwargs["culens"] = torch.cat(culens_parts, dim=0)  # type: ignore[arg-type]
+        else:
+            kwargs["X"] = torch.cat([b.X for b in batches], dim=0)
+
+        for name in ("y", "w", "y_aux"):
+            vals = [getattr(b, name) for b in batches]
+            kwargs[name] = torch.cat(vals, dim=0) if vals[0] is not None else None
+
+        for name in batches[0]._extra_keys:
+            vals = [getattr(b, name) for b in batches]
+            kwargs[name] = torch.cat(vals, dim=0) if vals[0] is not None else None
+
+        return cls(**kwargs)
+
 
 @dataclass(frozen=True, slots=True, repr=False, eq=False)
 class WeightedDatasetBatch:
@@ -457,6 +492,18 @@ class WeightedDatasetBatch:
 
     def make_batch(self) -> dict[str, BatchType]:
         return {key: ds_batch.make_batch() for key, ds_batch in self._datasets.items()}
+
+    @classmethod
+    def cat(cls, batches: list[WeightedDatasetBatch]) -> WeightedDatasetBatch:
+        """Concatenate multiple WeightedDatasetBatch instances along dimension 0."""
+        if len(batches) == 1:
+            return batches[0]
+
+        result = cls()
+        for key in batches[0].keys():
+            result[key] = WeightedBatch.cat([b[key] for b in batches])
+
+        return result
 
     def __repr__(self) -> str:
         return f"WeightedDatasetBatch({self.keys()})"

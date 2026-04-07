@@ -82,6 +82,7 @@ class Hdf5Iterator:
         self._current_stop_entry = min(start_entry + self.step_size, self.stop_entry)
 
         self.total, self.current = 0, 0
+        self._buffer: WeightedDatasetBatch | None = None
 
         # batch setup
         self.batch_size = self.dataset_kwargs.get("batch_size", None)
@@ -90,6 +91,7 @@ class Hdf5Iterator:
             self.batch_size = self.step_size
 
         self.drop_last = self.dataset_kwargs.get("drop_last", False)
+        self._original_batch_size = self.batch_size
 
         # setup imbalanced class sampling
         self.imbalanced_sampler: ImbalancedSampler | None
@@ -123,6 +125,9 @@ class Hdf5Iterator:
 
         # internal data types
         self.weighted_dataset_batch: WeightedDatasetBatch
+
+    def _has_more_steps(self) -> bool:
+        return self._current_stop_entry < self.stop_entry
 
     def _filter_dataset_kwargs(self, add_types: list[Type[Any]] | None = None) -> None:
         allowed_types = [int, float, str, bool, list, tuple, dict]
@@ -247,10 +252,13 @@ class Hdf5Iterator:
             logging.critical(f"Expected: {self.dataset_names}, have: {self.weighted_dataset_batch.keys()}!")
             raise RuntimeError("Dataset names mismatch!")
 
-        self.total = self.weighted_dataset_batch.dim
+        # prepend leftover buffer from previous step
+        if self._buffer is not None:
+            self.weighted_dataset_batch = WeightedDatasetBatch.cat([self._buffer, self.weighted_dataset_batch])
+            self._buffer = None
 
-        if self.batch_size > self.total:
-            self.batch_size = self.total
+        self.total = self.weighted_dataset_batch.dim
+        self.batch_size = min(self._original_batch_size, self.total)
 
         return True
 
@@ -262,6 +270,38 @@ class Hdf5Iterator:
             if self._on_next():
                 return True
         return False
+
+    def _load_next(self) -> bool:
+        """Load the next step, handling first-load and subsequent advances."""
+        if self.total == 0:
+            # first load — try the initial chunk set up in __init__
+            if self._on_next():
+                return True
+
+        # initial chunk had no valid data, fall through to advance
+        if self._advance_step():
+            return True
+
+        # flush buffer as final virtual step
+        if self._buffer is not None:
+            self.weighted_dataset_batch = self._buffer
+            self._buffer = None
+            self.total = self.weighted_dataset_batch.dim
+            self.batch_size = min(self._original_batch_size, self.total)
+            self.current = 0
+            return True
+
+        return False
+
+    def _save_to_buffer(self) -> None:
+        """Buffer remaining events from current step for the next step."""
+        remainder = WeightedDatasetBatch()
+
+        for ds_name in self.weighted_dataset_batch.keys():
+            remainder[ds_name] = self.weighted_dataset_batch[ds_name, self.current : self.total]
+
+        self._buffer = remainder
+        self.current = self.total
 
     def _make_report(self) -> dict[str, Any]:
         report = {
@@ -291,28 +331,31 @@ class Hdf5Iterator:
         return self
 
     def __next__(self) -> tuple[WeightedDatasetBatch, dict[str, Any]]:
-        if self.current == 0:
-            if not self._on_next():
-                if not self._advance_step():
-                    raise StopIteration
-
-        if self.current == self.total:
-            if self._current_stop_entry < self.stop_entry:
-                if not self._advance_step():
+        while True:
+            # load data if current step is exhausted
+            if self.current >= self.total:
+                if not self._load_next():
                     self.close()
                     raise StopIteration
-            else:
-                self.close()
-                raise StopIteration
 
-        next_current = self.current + self.batch_size
-        if next_current >= self.total:
-            next_current = self.total
+            remaining = self.total - self.current
 
-        if self.drop_last:
-            if next_current - self.current < self.batch_size:
-                self.close()
-                raise StopIteration
+            if remaining >= self._original_batch_size:
+                break  # full batch available
+
+            # partial batch — buffer and load next step if possible
+            if self._has_more_steps():
+                self._save_to_buffer()
+                continue
+
+            # last step — yield partial (or drop)
+            break
+
+        next_current = min(self.current + self.batch_size, self.total)
+
+        if self.drop_last and (next_current - self.current) < self._original_batch_size:
+            self.close()
+            raise StopIteration
 
         iter_weighted_dataset_batch = WeightedDatasetBatch()
 
