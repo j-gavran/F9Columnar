@@ -198,6 +198,8 @@ class Hdf5WriterProcessor(Processor):
         max_workers: int | None = None,
         append: bool = False,
         varlen: bool = False,
+        valid: bool | dict[str, tuple[str, list[int]]] | None = None,
+        extra_metadata: dict[str, Any] | None = None,
         **hdf5_kwargs,
     ) -> None:
         """HDF5 writer for physics objects. It supports both flat and jagged arrays.
@@ -246,6 +248,16 @@ class Hdf5WriterProcessor(Processor):
         varlen : bool, optional
             If True, jagged arrays will be saved as packed arrays with an additional dataset for the sequence lengths.
             If False (default), jagged arrays will be saved as padded arrays with a fixed maximum length.
+        valid : bool | dict[str, tuple[str, list[int]]] | None, optional
+            Controls writing an extra boolean "valid" column inside each jagged object struct:
+            - `None` (default): nothing is written.
+            - `True`: "valid" is `True` where a slot holds real data and `False` where it is padding.
+            - `dict[str, tuple[str, list[int]]]`: same as the bool case, additionally ANDed with
+              `arrays[type_field] in keep_values` for each jagged object matched by prefix. E.g.
+              `{"el": ("el_type", [2])}` requires `el_type` to be 2 for every electrons slot.
+        extra_metadata : dict[str, Any] | None, optional
+            Additional metadata entries to merge into the HDF5 metadata. Useful for persisting auxiliary information
+            so it can be recovered by downstream consumers.
         **hdf5_kwargs : Any
             Additional keyword arguments to be passed to the h5py.File.create_dataset method.
         """
@@ -295,6 +307,23 @@ class Hdf5WriterProcessor(Processor):
         self.full_metadata = full_metadata
         self.append = append
         self.varlen = varlen
+        self.extra_metadata = extra_metadata
+
+        self.valid = valid
+        self._valid_ref_column: dict[str, str] = {}
+
+        if valid and jagged_column_names is not None:
+            for obj_name, cols in jagged_column_names.items():
+                if "valid" in cols:
+                    raise ValueError("'valid' is a reserved column name!")
+
+                self._valid_ref_column[obj_name] = cols[0]
+                cols.append("valid")
+
+            if self.enforce_dtypes is None:
+                self.enforce_dtypes = {}
+
+            self.enforce_dtypes["valid"] = "bool"
 
         self.hdf5_kwargs = hdf5_kwargs
 
@@ -387,6 +416,9 @@ class Hdf5WriterProcessor(Processor):
         metadata["max_lengths"] = self.max_lengths if self.max_lengths else None
         metadata["varlen"] = self.varlen
 
+        if self.extra_metadata is not None:
+            metadata.update(self.extra_metadata)
+
         return metadata
 
     @staticmethod
@@ -429,15 +461,17 @@ class Hdf5WriterProcessor(Processor):
             dct: dict[str, list[str]] = {"names": [], "formats": []}
 
             for column_name in physics_object_column_names:
-                if column_name not in arrays.fields:
-                    raise RuntimeError(f"Column {column_name} not found in arrays!")
+                field_name = self._column_field_name(physics_object_name, column_name)
+
+                if field_name not in arrays.fields:
+                    raise RuntimeError(f"Column {field_name} not found in arrays!")
 
                 dct["names"].append(column_name)
 
                 if self.enforce_dtypes is not None and column_name in self.enforce_dtypes:
                     dct["formats"].append(self.enforce_dtypes[column_name])
                 else:
-                    dct["formats"].append(self._get_primitive_from_type(ak.type(arrays[column_name])))
+                    dct["formats"].append(self._get_primitive_from_type(ak.type(arrays[field_name])))
 
             dtypes_dct[physics_object_name] = np.dtype(dct)  # type: ignore
 
@@ -625,14 +659,17 @@ class Hdf5WriterProcessor(Processor):
         save_arrays = []
 
         for column_name in column_names:
-            if column_name not in arrays.fields:
-                raise RuntimeError(f"Column {column_name} not found in arrays!")
+            field_name = self._column_field_name(self._current_dataset_name, column_name)
+            if field_name not in arrays.fields:
+                raise RuntimeError(f"Column {field_name} not found in arrays!")
 
-            column_matrix = arrays[column_name]
+            column_matrix = arrays[field_name]
             elements_type = str(ak.type(column_matrix)).split("*")[-1].strip()
             column_matrix = ak.pad_none(column_matrix, self.max_lengths[self._current_dataset_name], clip=True)
 
-            if self.pad_values is not None:
+            if column_name == "valid":
+                column_matrix = ak.fill_none(column_matrix, False)
+            elif self.pad_values is not None:
                 pad_value = self.pad_values[self._current_dataset_name]
                 column_matrix = ak.fill_none(column_matrix, getattr(np, elements_type)(pad_value))
 
@@ -660,10 +697,11 @@ class Hdf5WriterProcessor(Processor):
         max_length = self.max_lengths.get(self._current_dataset_name, None)
 
         for column_name in column_names:
-            if column_name not in arrays.fields:
-                raise RuntimeError(f"Column {column_name} not found in arrays!")
+            field_name = self._column_field_name(self._current_dataset_name, column_name)
+            if field_name not in arrays.fields:
+                raise RuntimeError(f"Column {field_name} not found in arrays!")
 
-            column = arrays[column_name]
+            column = arrays[field_name]
 
             if max_length is not None:
                 column = column[:, :max_length]
@@ -845,6 +883,49 @@ class Hdf5WriterProcessor(Processor):
 
                 writer.add_data(chunk_arrays_dct, self._current_dataset_name, idx=(start_idx, stop_idx), resize=resize)
 
+    def _column_field_name(self, obj_name: str, column_name: str) -> str:
+        """Map a struct column name to its ak field name on ``arrays``.
+
+        The "valid" column is stored per-object under a hidden field (``_valid_{obj_name}``) to avoid
+        collisions when multiple jagged objects each need their own "valid" mask.
+        """
+        if column_name == "valid":
+            return f"_valid_{obj_name}"
+        return column_name
+
+    def _set_valid_field(self, arrays: ak.Array, obj_name: str) -> ak.Array:
+        """Compute and set the per-object `valid` jagged field on `arrays`.
+
+        All slots that exist before padding are `True`. If `self.valid` is a dict, additionally AND
+        with `arrays[type_field] in keep_values` for the first key that is a prefix of `obj_name`.
+        """
+        ref_col = self._valid_ref_column[obj_name]
+        valid_jagged = ak.values_astype(ak.ones_like(arrays[ref_col]), np.bool_)
+
+        if isinstance(self.valid, dict):
+            spec: tuple[str, list[int]] | None = None
+            for key, value in self.valid.items():
+                if obj_name == key or obj_name.startswith(key):
+                    spec = value
+                    break
+
+            if spec is not None:
+                type_field, keep_values = spec
+                if type_field not in arrays.fields:
+                    raise RuntimeError(f"valid type field '{type_field}' not found in arrays for '{obj_name}'.")
+                if not keep_values:
+                    raise ValueError(f"valid keep_values for '{obj_name}' must be a non-empty list of ints.")
+
+                type_values = arrays[type_field]
+                type_mask = type_values == keep_values[0]
+                for v in keep_values[1:]:
+                    type_mask = type_mask | (type_values == v)
+
+                valid_jagged = valid_jagged & type_mask
+
+        arrays[f"_valid_{obj_name}"] = valid_jagged
+        return arrays
+
     def run(self, arrays: ak.Array | None) -> dict[str, ak.Array | None]:
         if arrays is None or len(arrays) == 0:
             return {"arrays": arrays}
@@ -867,6 +948,10 @@ class Hdf5WriterProcessor(Processor):
             pile_idx_lst = np.random.randint(0, len(self._piles_lst), size=n_add_iters).tolist()
         else:
             pile_idx_lst = [self._get_deque_pile_idx() for _ in range(n_add_iters)]
+
+        if self.valid:
+            for physics_object_name in self._valid_ref_column:
+                arrays = self._set_valid_field(arrays, physics_object_name)
 
         for physics_object_name, physics_object_column_names in self.object_column_names_dct.items():
             self._write_object_arrays(

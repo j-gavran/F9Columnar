@@ -213,6 +213,7 @@ class DataLoaderConfig(BaseConfig):
     num_workers: int = 1
     prefetch_factor: int = 2
     pin_memory: bool = False
+    multiprocessing_context: str = "forkserver"
 
     @classmethod
     def required(self) -> set[str]:
@@ -294,17 +295,18 @@ class SystematicsConfig(BaseConfig):
 
 @dataclass
 class PlotConfig(BaseConfig):
+    var_name: str = ""
     yscale: str = "log"
     xscale: str = "lin"
     use_atlas_style: bool = True
     atlas_label: str | None = "Internal"
-    figsize_inch: tuple[float, float] = (7, 7)
     auto_ylim: bool = True
     ylim: tuple[float | None, float | None] | None = None
     xlim: tuple[float | None, float | None] | None = None
     comparison_ylim: tuple[float, float] = (0.5, 1.5)
     comparison_hline_space: float | None = 0.2
     com: float | None = 13.0
+    log_hist_bins: bool = False
     hist_bins: int | None = None
     hist_range: tuple[float, float] | None = None
     hist_edges: list[float] | np.ndarray | None = None
@@ -315,6 +317,7 @@ class PlotConfig(BaseConfig):
     mc_only: bool = False
     data_only: bool = False
     group_key: str | None = None
+    kwargs: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.hist_bins is not None and self.hist_edges is not None:
@@ -475,6 +478,7 @@ class AnalysisConfigBuilder:
             num_workers=dataloader_dct.get("num_workers", 1),
             prefetch_factor=dataloader_dct.get("prefetch_factor", 2),
             pin_memory=dataloader_dct.get("pin_memory", False),
+            multiprocessing_context=dataloader_dct.get("multiprocessing_context", "forkserver"),
         )
 
     def _build_submit_config(self, raw_config: dict[str, Any]) -> SubmitConfig:
@@ -552,27 +556,33 @@ class AnalysisConfigBuilder:
             plot_mode=plotting_dct.get("plot_mode", "manual"),
         )
 
-    def build(self) -> AnalysisConfig:
+    def build(self, keep: list[str] | None = None) -> AnalysisConfig:
         raw_config = self._load_yaml()
 
-        user_config = self._build_user_config(raw_config)
-        common_config = self._build_common_config(raw_config)
-        samples_config = self._build_samples_config(raw_config)
-        dataloader_config = self._build_dataloader_config(raw_config)
-        systematics_config = self._build_systematic_config(raw_config)
-        submit_config = self._build_submit_config(raw_config)
-        plotting_config = self._build_plotting_config(raw_config)
+        builders: dict[str, tuple[str, Any]] = {
+            "user_config": ("user_config", self._build_user_config),
+            "common": ("common", self._build_common_config),
+            "samples": ("samples", self._build_samples_config),
+            "dataloader": ("dataloader", self._build_dataloader_config),
+            "systematics": ("systematics", self._build_systematic_config),
+            "submit": ("submit", self._build_submit_config),
+            "plotting_config": ("plotting_config", self._build_plotting_config),
+        }
 
-        if not submit_config.local_run and not submit_config.disable:
+        kwargs = {}
+        for name, (field_name, builder) in builders.items():
+            if keep is None or name in keep:
+                kwargs[field_name] = builder(raw_config)
+
+        submit_config = kwargs.get("submit", None)
+        dataloader_config = kwargs.get("dataloader", None)
+        if (
+            submit_config is not None
+            and dataloader_config is not None
+            and not submit_config.local_run
+            and not submit_config.disable
+        ):
             num_workers = submit_config.act_config.thread_count
             dataloader_config.num_workers = num_workers if num_workers > 1 else 0
 
-        return AnalysisConfig(
-            user_config=user_config,
-            common=common_config,
-            samples=samples_config,
-            dataloader=dataloader_config,
-            systematics=systematics_config,
-            submit=submit_config,
-            plotting_config=plotting_config,
-        )
+        return AnalysisConfig(**kwargs)

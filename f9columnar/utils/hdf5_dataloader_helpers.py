@@ -142,14 +142,24 @@ def get_hdf5_shapes(hdf5_file: str, resolve_path: bool = False) -> dict[str, tup
     return shapes_dct
 
 
-def column_selection_from_dict(columns_dct: dict[str, Any]) -> ColumnSelection:
-    selection = ColumnSelection()
+def column_selection_from_dict(columns_dct: dict) -> ColumnSelection:
+    selection = ColumnSelection(
+        labels=columns_dct.get("labels", None),
+        used_labels=columns_dct.get("used_labels", None),
+        class_weights=columns_dct.get("class_weights", None),
+        mc_class_weights=columns_dct.get("mc_class_weights", None),
+    )
 
-    for dataset_name in columns_dct.keys():
-        dataset_columns = columns_dct[dataset_name]
+    skip_keys = {"labels", "used_labels", "class_weights", "mc_class_weights"}
 
-        selection[dataset_name] = DatasetColumn(
-            dataset_name,
+    for key in columns_dct.keys():
+        if key in skip_keys:
+            continue
+
+        dataset_columns = columns_dct[key]
+
+        selection[key] = DatasetColumn(
+            key,
             dataset_columns["all_columns"],
             dataset_columns["used_columns"],
             dataset_columns["extra_columns"],
@@ -160,7 +170,6 @@ def column_selection_from_dict(columns_dct: dict[str, Any]) -> ColumnSelection:
             tuple(dataset_columns["shape"]),
             dataset_columns.get("pad_value", None),
             dataset_columns.get("max_length", None),
-            dataset_columns.get("labels", None),
             dataset_columns.get("is_varlen", False),
         )
 
@@ -263,7 +272,7 @@ def get_column_selection(hdf5_files: str | list[str], column_names: list[str]) -
     labels = metadata.get("labels", None)
     is_varlen = metadata.get("varlen", False)
 
-    selection = ColumnSelection()
+    selection = ColumnSelection(labels=labels)
 
     for dataset_name in used_columns_dct.keys():
         if pad_values is not None and dataset_name in pad_values:
@@ -288,7 +297,6 @@ def get_column_selection(hdf5_files: str | list[str], column_names: list[str]) -
             shapes_dct[dataset_name],
             pad_value,
             max_length,
-            labels,
             is_varlen,
         )
 

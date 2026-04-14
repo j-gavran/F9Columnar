@@ -233,7 +233,7 @@ class NNCategoricalScaler(nn.Module):
             x_col = x[..., col]
             keys = self.category_keys[col]  # NaN-padded beyond valid categories
 
-            invalid_mask = x_col == self.invalid_categ_token
+            invalid_mask = (x_col == self.invalid_categ_token) | ~torch.isfinite(x_col)
 
             # (... , n_cats) broadcast comparison — NaN padding never matches
             matches = x_col.unsqueeze(-1) == keys
@@ -356,7 +356,7 @@ class NNDatasetScaler(nn.Module):
             else:
                 scaled_numer = self.numer_scalers[dataset_name](x[..., numer_idx])
 
-            scaled_numer = torch.nan_to_num(scaled_numer, nan=0.0)  # NaN flag invalid rows
+            scaled_numer = torch.nan_to_num(scaled_numer, nan=0.0, posinf=0.0, neginf=0.0)  # NaN flag invalid rows
 
             idx_expanded = numer_idx.expand(*x.shape[:-1], -1)
             x = x.scatter(-1, idx_expanded, scaled_numer)

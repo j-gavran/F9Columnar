@@ -166,9 +166,107 @@ def switch_on_label(key: str) -> Label:
         case "VH":
             return Label(
                 key,
-                "VH",
-                r"$\mathrm{VH}$",
-                color=get_color("RedDarker").hex,
+                "VH(->bb/cc)",
+                r"$\mathrm{VH}(\rightarrow b\bar{b}/c\bar{c})$",
+                color=get_color("MicroCvdPurple5").hex,
+            )
+        case "EWK":
+            return Label(
+                key,
+                "V(V)+jets",
+                r"$\mathrm{V(V)+jets}$",
+                color=get_color("MicroCvdOrange1").hex,
+            )
+        case "othertop_nottX":
+            return Label(
+                key,
+                "Other top",
+                "Other top",
+                color=get_color("MicroCvdOrange3").hex,
+            )
+        case "ttH_bb":
+            return Label(
+                key,
+                "ttH(->bb)",
+                r"$\mathrm{t\bar{t}H}(\rightarrow b\bar{b})$",
+                color=get_color("MicroCvdPurple1").hex,
+            )
+        case "ttH_cc":
+            return Label(
+                key,
+                "ttH(->cc)",
+                r"$\mathrm{t\bar{t}H}(\rightarrow c\bar{c})$",
+                color=get_color("MicroCvdPurple3").hex,
+            )
+        case "ttH_other":
+            return Label(
+                key,
+                "ttH(->other)",
+                r"$\mathrm{t\bar{t}H}(\rightarrow \mathrm{other})$",
+                color=get_color("MicroCvdPurple4").hex,
+            )
+        case "ttW":
+            return Label(
+                key,
+                "ttW",
+                r"$\mathrm{t\bar{t}W}$",
+                color=get_color("MicroCvdOrange5").hex,
+            )
+        case "ttZ_bb":
+            return Label(
+                key,
+                "ttZ(->bb)",
+                r"$\mathrm{t\bar{t}Z}(\rightarrow b\bar{b})$",
+                color=get_color("MicroCvdBlue2").hex,
+            )
+        case "ttZ_cc":
+            return Label(
+                key,
+                "ttZ(->cc)",
+                r"$\mathrm{t\bar{t}Z}(\rightarrow c\bar{c})$",
+                color=get_color("MicroCvdBlue4").hex,
+            )
+        case "ttZ_other":
+            return Label(
+                key,
+                "ttZ(->other)",
+                r"$\mathrm{t\bar{t}Z}(\rightarrow \mathrm{other})$",
+                color=get_color("MicroCvdBlue5").hex,
+            )
+        case "ttbar_bb_HF1b1B":
+            return Label(
+                key,
+                "tt+1b",
+                r"$\mathrm{t\bar{t}} + 1b$",
+                color=get_color("MicroCvdGreen2").hex,
+            )
+        case "ttbar_bb_HF2bNo1B":
+            return Label(
+                key,
+                "tt+>=2b",
+                r"$\mathrm{t\bar{t}} + \geq 2b$",
+                color=get_color("MicroCvdGreen5").hex,
+            )
+        case "ttbar_enhanced_HF1c1C":
+            return Label(
+                key,
+                "tt+1c",
+                r"$\mathrm{t\bar{t}} + 1c$",
+                color=get_color("MicroCvdTurquoise2").hex,
+            )
+        case "ttbar_enhanced_HF2cNo1C":
+            return Label(
+                key,
+                "tt+>=2c",
+                r"$\mathrm{t\bar{t}} + \geq 2c$",
+                color=get_color("MicroCvdTurquoise5").hex,
+            )
+        case "ttbar_enhanced_HFlight":
+            return Label(
+                key,
+                "tt+light",
+                r"$\mathrm{t\bar{t}} + \mathrm{light}$",
+                color=get_color("MicroCvdGray2").hex,
             )
         case "ttbar_dilepton":
             return Label(

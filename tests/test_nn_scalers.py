@@ -279,7 +279,6 @@ def _make_dataset_column(
         shape=shape,
         pad_value=pad_value,
         max_length=None,
-        labels=None,
     )
 
 

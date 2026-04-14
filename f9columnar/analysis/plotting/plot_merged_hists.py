@@ -1,9 +1,8 @@
-import logging
-
 import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
 from matplotlib.backends.backend_pdf import PdfPages
+from mpl_toolkits.axes_grid1 import Divider, Size
 from plothist import plot_data_model_comparison, plot_hist, plot_model
 
 from f9columnar.analysis.config.analysis_config import PlotConfig, PlottingConfig
@@ -17,6 +16,74 @@ class MergedHistsPlotter:
     def __init__(self, builder: MergedHistsBuilder) -> None:
         self.builder = builder
 
+    @staticmethod
+    def _fix_main_panel_size(
+        fig: plt.Figure,
+        ax: plt.Axes,
+        lower_axes: list[plt.Axes] | None = None,
+        main_size_inch: tuple[float, float] = (4.4, 3.2),
+        lower_panel_height_inch: float = 0.8,
+        panel_gap_inch: float = 0.3,
+        margins_inch: tuple[float, float, float, float] = (1.1, 0.5, 0.5, 0.8),
+    ) -> None:
+        """Enforce fixed absolute inch sizes for the main panel and any lower panels."""
+        lower_axes = lower_axes or []
+        main_w, main_h = main_size_inch
+        left, right, top, bottom = margins_inch
+        n_lower = len(lower_axes)
+        n_gaps = n_lower
+
+        fig_w = left + main_w + right
+        fig_h = bottom + lower_panel_height_inch * n_lower + panel_gap_inch * n_gaps + main_h + top
+        fig.set_size_inches(fig_w, fig_h)
+
+        v_sizes = [Size.Fixed(bottom)]
+        for _ in range(n_lower):
+            v_sizes += [Size.Fixed(lower_panel_height_inch), Size.Fixed(panel_gap_inch)]
+
+        v_sizes += [Size.Fixed(main_h), Size.Fixed(top)]
+        h_sizes = [Size.Fixed(left), Size.Fixed(main_w), Size.Fixed(right)]
+
+        divider = Divider(fig, (0, 0, 1, 1), h_sizes, v_sizes, aspect=False)
+
+        for i, lax in enumerate(lower_axes):
+            ax_ny = 1 + 2 * (n_lower - 1 - i)
+            lax.set_axes_locator(divider.new_locator(nx=1, ny=ax_ny))
+
+        ax.set_axes_locator(divider.new_locator(nx=1, ny=1 + 2 * n_lower))
+
+    @staticmethod
+    def _compute_significance(s: np.ndarray, b: np.ndarray) -> tuple[float, np.ndarray]:
+        """Asimov significance with integrated and per-bin outputs.
+
+        Computes per-bin
+
+            Z_bin = sqrt(2 * ((s+b) * ln(1 + s/b) - s))
+
+        for bins with `s > 0` and `b > 0`, and 0 otherwise.
+
+        Also returns the integrated significance
+
+            Z = sqrt(sum(Z_bin^2)).
+
+        Only bins with `s > 0` and `b > 0` contribute. Falls back gracefully if all bins are empty.
+
+        """
+        s = np.asarray(s, dtype=float)
+        b = np.asarray(b, dtype=float)
+
+        mask = (s > 0) & (b > 0)
+        if not np.any(mask):
+            return 0.0, np.zeros_like(s, dtype=float)
+
+        s_m, b_m = s[mask], b[mask]
+        terms = 2.0 * ((s_m + b_m) * np.log1p(s_m / b_m) - s_m)
+
+        per_bin = np.zeros_like(s, dtype=float)
+        per_bin[mask] = np.sqrt(np.clip(terms, 0.0, None))
+
+        return float(np.sqrt(np.sum(np.clip(terms, 0.0, None)))), per_bin
+
     def plot(
         self,
         variable: str,
@@ -26,8 +93,12 @@ class MergedHistsPlotter:
         plot_signals: list[str] | None = None,
         plot_config: PlotConfig | None = None,
         variation: str = "nominal",
+        yields: bool = False,
+        plot_sb: bool = False,
+        plot_z: bool = False,
+        scale_z: float | None = None,
         save_path: str | None = None,
-    ) -> tuple[plt.Figure, plt.Axes, plt.Axes | None]:
+    ) -> tuple[plt.Figure, plt.Axes, plt.Axes | None, str | None]:
         if plot_config is None:
             plot_config = PlotConfig()
 
@@ -42,10 +113,29 @@ class MergedHistsPlotter:
 
         mc_names, mc_hists = list(grouped_samples_hists.keys()), list(grouped_samples_hists.values())
 
-        mc_hists_sums = np.array([h.sum().value for h in mc_hists])  # type: ignore[union-attr]
+        mc_hists_sums = np.array([h.sum().value for h in mc_hists])  # type: ignore[attr-defined]
         sorted_idx = np.argsort(mc_hists_sums)
 
         mc_names, mc_hists = [mc_names[i] for i in sorted_idx], [mc_hists[i] for i in sorted_idx]
+
+        if yields:
+            yields_str = "Yields:\n\n"
+
+            if not plot_config.mc_only:
+                for h_name, h_obj in data_hists.items():
+                    yields_str += f"{h_name}: \n"
+                    yields_str += f"Variable: {h_obj.name}\n"
+                    yields_str += f"Events: {h_obj.sum().value:.6f}\n"  # type: ignore[attr-defined]
+                    yields_str += h_obj.__str__() + "\n\n"
+
+            if not plot_config.data_only:
+                for h_name, h_obj in zip(mc_names, mc_hists):
+                    yields_str += f"{h_name}: \n"
+                    yields_str += f"Variable: {h_obj.name}\n"
+                    yields_str += f"Events: {h_obj.sum().value:.6f}\n"  # type: ignore[attr-defined]
+                    yields_str += h_obj.__str__() + "\n\n"
+        else:
+            yields_str = None
 
         self.builder.apply_hist_transformations(
             data_hists,
@@ -102,7 +192,7 @@ class MergedHistsPlotter:
                 data_uncertainty_type="symmetrical",
             )
 
-            ax_comparison.set_ylabel("Data / Pred.")
+            ax_comparison.set_ylabel("Data / Pred.", fontsize=ax.yaxis.label.get_size() * 0.8)
 
             if plot_config.xscale == "log":
                 ax.set_xscale("log")
@@ -146,14 +236,21 @@ class MergedHistsPlotter:
             ax.set_ylabel(ylabel)
 
         if has_signal:
+            signal_colors: dict[str, str] = {}
+            for i, signal_name in enumerate(signals_hists.keys()):
+                color = switch_on_label(signal_name).color
+                signal_colors[signal_name] = color if color is not None else f"C{i}"
+
             if not has_mc:
                 fig, ax = plt.subplots()
+                ax.set_xlabel(xlabel)
+                ax.set_ylabel(ylabel)
 
-            for signal_name, signal_hist in signals_hists.items():
-                signal_label = switch_on_label(signal_name)
+            for signal_key, signal_hist in signals_hists.items():
+                signal_label = switch_on_label(signal_key)
 
                 signal_name = signal_label.latex_name
-                signal_color = signal_label.color
+                signal_color = signal_colors[signal_key]
 
                 plot_hist(
                     signal_hist,
@@ -161,16 +258,113 @@ class MergedHistsPlotter:
                     color=signal_color,
                     label=signal_name,
                     histtype="step",
-                    xlabel=xlabel,
-                    ylabel=ylabel,
                 )
 
-        ax.legend(loc="upper right", fontsize=10, ncol=2)
+        legend_fontsize = float(ax.yaxis.label.get_size()) * 0.4
+        ax.legend(loc="upper right", ncol=2, fontsize=legend_fontsize)
 
-        w, h = plot_config.figsize_inch
-        if ax_comparison is None:
-            h *= 0.7
-        fig.set_size_inches(w, h)
+        lower_axes: list[plt.Axes] = []
+        if ax_comparison is not None:
+            lower_axes.append(ax_comparison)
+
+        # additional lower panels for signal vs. background diagnostics
+        show_sb = plot_sb and plot_config.mc_only and has_mc and has_signal
+        show_z = plot_z and plot_config.mc_only and has_mc and has_signal
+
+        # meaningful in the mc-only case where a signal is overlaid on top of the MC stack.
+        if show_sb or show_z:
+            bkg_sum = mc_hists[0].copy()
+            for h in mc_hists[1:]:
+                bkg_sum += h
+
+            bkg_values = np.asarray(bkg_sum.values(), dtype=float)
+            edges = np.asarray(bkg_sum.axes[0].edges, dtype=float)
+
+            main_label_size = ax.yaxis.label.get_size()
+            main_tick_size: float | str
+
+            if len(ax.xaxis.get_ticklabels()) > 0:
+                main_tick_size = ax.xaxis.get_ticklabels()[0].get_size()
+            else:
+                main_tick_size = plt.rcParams["xtick.labelsize"]
+
+            significance_lines: list[str] = []
+            for signal_name, signal_hist in signals_hists.items():
+                s_values = np.asarray(signal_hist.values(), dtype=float)
+                z, _ = self._compute_significance(s_values, bkg_values)
+
+                if scale_z is None:
+                    scale = 1.0
+                else:
+                    scale = scale_z
+
+                s_label = switch_on_label(signal_name).latex_name
+                significance_lines.append(rf"Z({s_label}) = {z / scale:.3f}")
+
+                mu_95 = np.inf if z <= 0.0 else scale * 1.645 / z
+
+                if np.isfinite(mu_95):
+                    significance_lines.append(rf"$\mu_{{95}}$({s_label}) $\approx$ {mu_95:.3f}")
+                else:
+                    significance_lines.append(rf"$\mu_{{95}}$({s_label}) $\approx \infty$")
+
+            def _plot_signal_ratios(panel_ax: plt.Axes, ylabel_text: str, use_asimov_bin: bool) -> None:
+                safe_b = np.where(bkg_values > 0, bkg_values, np.nan)
+                for signal_name, signal_hist in signals_hists.items():
+                    s_values = np.asarray(signal_hist.values(), dtype=float)
+
+                    if use_asimov_bin:
+                        _, ratio = self._compute_significance(s_values, bkg_values)
+                    else:
+                        ratio = s_values / safe_b
+
+                    ratio = np.where(bkg_values >= 1e-3, ratio, np.nan)
+                    ratio = np.nan_to_num(ratio, nan=0.0, posinf=0.0, neginf=0.0)
+
+                    panel_ax.stairs(
+                        ratio,
+                        edges,
+                        color=signal_colors[signal_name],
+                        linewidth=1.2,
+                    )
+                panel_ax.set_ylabel(ylabel_text, fontsize=main_label_size * 0.8)
+                panel_ax.tick_params(axis="both", labelsize=main_tick_size)
+                panel_ax.axhline(0.0, color="black", linestyle=":", linewidth=0.6, alpha=0.6)
+
+            # insert new panels directly below the main panel
+            # lower_axes is ordered top-to-bottom (matches _fix_main_panel_size contract)
+            if show_sb:
+                ax_sb = fig.add_axes((0, 0, 1, 1))
+                _plot_signal_ratios(ax_sb, "S / B", use_asimov_bin=False)
+                ax_sb.set_yscale("log")
+                lower_axes.insert(0, ax_sb)
+
+            if show_z:
+                ax_ssqrtb = fig.add_axes((0, 0, 1, 1))
+                _plot_signal_ratios(ax_ssqrtb, r"Asimov $Z_{\mathrm{bin}}$", use_asimov_bin=True)
+                if significance_lines:
+                    ax_ssqrtb.text(
+                        0.03,
+                        0.95,
+                        "\n".join(significance_lines),
+                        transform=ax_ssqrtb.transAxes,
+                        ha="left",
+                        va="top",
+                        fontsize=main_label_size * 0.5,
+                    )
+                # the bottom-most panel keeps the x-label.
+                lower_axes.insert(1 if show_sb else 0, ax_ssqrtb)
+
+            # only the bottom-most panel shows the x-label
+            # all panels above it (including the main panel) should have their x ticks/labels hidden
+            axes_top_to_bottom = [ax, *lower_axes]
+            for upper_ax in axes_top_to_bottom[:-1]:
+                upper_ax.set_xlabel("")
+                upper_ax.xaxis.set_ticklabels([])
+
+            axes_top_to_bottom[-1].set_xlabel(xlabel)
+
+        self._fix_main_panel_size(fig, ax, lower_axes)
 
         if plot_config.xscale == "log":
             if ax_comparison is not None:
@@ -222,7 +416,7 @@ class MergedHistsPlotter:
             fig.tight_layout()
             fig.savefig(save_path)
 
-        return fig, ax, ax_comparison
+        return fig, ax, ax_comparison, yields_str
 
     def multi_plot(
         self,
@@ -232,8 +426,12 @@ class MergedHistsPlotter:
         campaigns: list[str] | None = None,
         plot_signals: list[str] | None = None,
         variation: str = "nominal",
+        yields: bool = False,
+        plot_sb: bool = True,
+        plot_z: bool = True,
+        scale_z: float | None = None,
         save_path: str | None = None,
-    ) -> None:
+    ) -> str:
         """Plot multiple variables with their respective configurations.
 
         Parameters
@@ -251,6 +449,12 @@ class MergedHistsPlotter:
             List of signal names to plot.
         variation : str, default="nominal"
             Systematic variation to plot.
+        yields : bool, default=False
+            Whether to include yield information in the output string.
+        plot_sb : bool, default=True
+            Whether to include the S/B ratio panel.
+        plot_z : bool, default=True
+            Whether to include the Asimov Z significance panel.
         save_path : str | None, optional
             Path to save PDF file with all plots. If None, plots are not saved.
         """
@@ -277,14 +481,14 @@ class MergedHistsPlotter:
         progress.start()
         task = progress.add_task("Creating plots", total=len(variables))
 
-        logging.info(f"Saving plots to {save_path}...")
+        multi_yields_str = ""
 
         with PdfPages(save_path) as pdf:
             for variable in variables:
                 configs = plot_configs.get(variable, [default_plot_config])
 
                 for config in configs:
-                    fig, _, _ = self.plot(
+                    fig, _, _, yields_str = self.plot(
                         variable=variable,
                         datasets=datasets,
                         years=years,
@@ -292,11 +496,21 @@ class MergedHistsPlotter:
                         plot_signals=plot_signals,
                         plot_config=config,
                         variation=variation,
+                        yields=yields,
+                        plot_sb=plot_sb,
+                        plot_z=plot_z,
+                        scale_z=scale_z,
                     )
 
                     pdf.savefig(fig)
                     plt.close(fig)
 
+                    if yields_str is not None:
+                        multi_yields_str += f"config: {config}\n\n"
+                        multi_yields_str += yields_str + "\n\n"
+
                 progress.advance(task)
 
         progress.stop()
+
+        return multi_yields_str

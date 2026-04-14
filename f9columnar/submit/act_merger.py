@@ -57,8 +57,18 @@ class ProcessDirectory:
 
 
 class ActMerger:
-    def __init__(self, submit_dir: str, job_name: str, cleanup: bool = False, atlas_label: str | None = None) -> None:
-        job_submit_dir = os.path.join(submit_dir, job_name)
+    def __init__(
+        self,
+        job_name: str,
+        submit_dir: str | None = None,
+        job_submit_dir: str | None = None,
+        cleanup: bool = False,
+        atlas_label: str | None = None,
+    ) -> None:
+        if job_submit_dir is None:
+            if submit_dir is None:
+                raise ValueError("Either job_submit_dir or submit_dir must be provided.")
+            job_submit_dir = os.path.join(submit_dir, job_name)
 
         self.job_name = job_name
         self.cleanup = cleanup
@@ -92,11 +102,32 @@ class ActMerger:
             raise ValueError(f"Could not find job name in directory name {dir_name}!")
         return result
 
+    @staticmethod
+    def _extract_dataset_from_hist_name(hist_file: str) -> str | None:
+        basename = os.path.basename(hist_file)
+        match = re.search(r"_ds_(.+?)_id_", basename)
+        if match is None:
+            return None
+        return match.group(1)
+
     def _merge_hists(self, grouped_by_process: dict[str, ProcessDirectory]) -> None:
         merged_hists_by_process: dict[str, dict[str, dict[str, dict[str, hist.Hist]]]] = {}
 
+        # some workflows (e.g. HDF5 label-split) write many datasets into the same worker directory
+        # group by dataset token in filename so the merged output remains per-physics-sample
+        hists_by_effective_process: dict[str, list[str]] = {}
+
         for process_name, process_dir in grouped_by_process.items():
             hists_files = process_dir.get_hists()
+            if len(hists_files) == 0:
+                continue
+
+            for hist_file in hists_files:
+                dataset_name = self._extract_dataset_from_hist_name(hist_file)
+                effective_process = dataset_name if dataset_name is not None else process_name
+                hists_by_effective_process.setdefault(effective_process, []).append(hist_file)
+
+        for process_name, hists_files in hists_by_effective_process.items():
             if len(hists_files) == 0:
                 continue
 
@@ -210,7 +241,8 @@ class ActMerger:
 
                 progress.advance(task)
 
-        logging.info(f"Moved {moved_root_files} ROOT files to {self.root_files_dir}.")
+        if moved_root_files > 0:
+            logging.info(f"Moved {moved_root_files} ROOT files to {self.root_files_dir}.")
 
     def merge(self) -> None:
         dirs = []

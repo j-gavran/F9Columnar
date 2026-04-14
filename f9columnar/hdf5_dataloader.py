@@ -585,6 +585,7 @@ class Hdf5LoaderIterator:
                 arrays, reports = proc(arrays, reports)
             return arrays, reports
         elif type(self.processors) is ProcessorsGraph:
+            self.processors.set_worker_id(reports["worker_id"])
             return self.processors.fit(arrays_obj, reports)
         else:
             raise ValueError(f"Processors {self.processors} is not a valid type.")
@@ -713,6 +714,10 @@ class Hdf5IterableDataset(IterableDataset):
         self, stage_split_piles: dict[str, list[int]], stage: str
     ) -> tuple[list[int], int]:
         valid_idx = list(stage_split_piles[stage])
+
+        if len(valid_idx) == 0:
+            raise ValueError(f"No piles specified for stage '{stage}'!")
+
         return valid_idx, len(valid_idx)
 
     def _get_stage_split_piles_from_int(self, stage_split_piles: dict[str, int], stage: str) -> tuple[list[int], int]:
@@ -723,6 +728,9 @@ class Hdf5IterableDataset(IterableDataset):
             current_idx += stage_split_piles[k]
 
         valid_idx = _split_n_piles[stage]
+
+        if len(valid_idx) == 0:
+            raise ValueError(f"No piles specified for stage '{stage}'!")
 
         return valid_idx, sum([len(v) for v in _split_n_piles.values()])
 
@@ -848,6 +856,7 @@ class DefaultSetupFn:
 
     def __call__(self, stacked_datasets: StackedDatasets, ml_iterator: Hdf5Iterator) -> WeightedDatasetBatch | None:
         self._dataset_kwargs = ml_iterator.dataset_kwargs
+        self._selection = ml_iterator.selection
 
         self._is_unmapped: bool = False
         self._mask_unmapped: np.ndarray | None = None
@@ -887,7 +896,7 @@ class DefaultSetupFn:
             if y_aux is not None and self._is_resampled:
                 y_aux = y_aux[self._resampled_indices]
 
-            X = self._ensure_X(X, y, w)
+            X = self._ensure_X(ds_name, X, y, w)
             X, y, w, culens = self._apply_shuffle(X, y, w, culens)  # sets self._shuffle_idx
             if y_aux is not None and self._is_shuffled:
                 y_aux = y_aux[self._shuffle_idx]
@@ -1004,8 +1013,9 @@ class DefaultSetupFn:
 
         return culens, X
 
-    @staticmethod
     def _ensure_X(
+        self,
+        ds_name: str,
         X: np.ndarray | None,
         y: np.ndarray | None,
         w: np.ndarray | None,
@@ -1014,7 +1024,8 @@ class DefaultSetupFn:
             return X
 
         n_samples = y.shape[0] if y is not None else (w.shape[0] if w is not None else 0)
-        return np.empty((n_samples, 0), dtype=np.float32)
+        n_features = len(self._selection[ds_name].offset_used_columns)
+        return np.empty((n_samples, n_features), dtype=np.float32)
 
     def _apply_shuffle(
         self,
@@ -1171,6 +1182,10 @@ def get_hdf5_dataloader(
         collate_fn = default_collate_fn
 
     dataloader_kwargs.pop("batch_size", None)
+
+    if num_workers == 0:
+        dataloader_kwargs.pop("prefetch_factor", None)
+        dataloader_kwargs.pop("multiprocessing_context", None)
 
     hdf5_dataloader = DataLoader(
         hdf5_dataset,

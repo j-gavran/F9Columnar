@@ -28,7 +28,6 @@ class DatasetColumn:
     shape: tuple[int, ...]
     pad_value: float | None
     max_length: int | None
-    labels: dict[str, int] | None
 
     offset_used_columns: list[str] = field(init=False)
     offset_numer_columns_idx: np.ndarray = field(init=False)
@@ -95,6 +94,10 @@ class DatasetColumn:
 class ColumnSelection:
     """Container for selected columns from multiple datasets in HDF5 files."""
 
+    labels: dict[str, int] | None = None
+    used_labels: dict[str, int] | None = None
+    class_weights: dict[int, float] | None = None
+    mc_class_weights: dict[str, Any] | None = None
     _selection: dict[str, DatasetColumn] = field(default_factory=dict)
 
     def keys(self) -> list[str]:
@@ -127,7 +130,12 @@ class ColumnSelection:
         return {k: v.to_dict() for k, v in self._selection.items()}
 
     def to_json(self, output_file: str) -> None:
-        return dump_json(self.to_dict(), output_file)
+        dct = self.to_dict()
+        dct["labels"] = self.labels
+        dct["used_labels"] = self.used_labels
+        dct["class_weights"] = self.class_weights
+        dct["mc_class_weights"] = self.mc_class_weights
+        return dump_json(dct, output_file)
 
     def is_varlen(self) -> bool:
         return any(col.is_varlen for col in self._selection.values())

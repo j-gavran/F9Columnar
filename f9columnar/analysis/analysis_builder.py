@@ -46,8 +46,8 @@ from f9columnar.analysis.trigger.lepton_triggers import (
 from f9columnar.analysis.trigger.trigger_efficiency import TriggerEfficiency
 from f9columnar.analysis.truth_matching import LeptonTruthMatching
 from f9columnar.arrays import ArraysProcessor
-from f9columnar.dataset_builder import NtupleDatasetBuilder, RootPhysicsDataset
-from f9columnar.ml.hdf5_parallel_writer import Hdf5WriterProcessor as MLHdf5WriterProcessor
+from f9columnar.dataset_builder import Hdf5PhysicsDataset, NtupleDatasetBuilder, RootPhysicsDataset
+from f9columnar.hdf5_writer import Hdf5WriterProcessor
 from f9columnar.processors import (
     CheckpointPostprocessor,
     CheckpointProcessor,
@@ -97,7 +97,7 @@ ANALYSIS_PROCESSORS = {
     "CheckpointProcessor": CheckpointProcessor,
     "ArraysProcessor": ArraysProcessor,
     "RootWriterPostprocessor": RootWriterPostprocessor,
-    "MLHdf5WriterProcessor": MLHdf5WriterProcessor,
+    "Hdf5WriterProcessor": Hdf5WriterProcessor,
 }
 
 
@@ -779,6 +779,7 @@ class PreselectionPhysicsAnalysis:
         config_file: str,
         local_job_name: str = "preselection",
         save_subdir: str | None = None,
+        is_hdf5_preselection: bool = False,
     ) -> None:
         """High-level interface for running a columnar physics analysis on local pre-selected ntuples.
 
@@ -797,6 +798,9 @@ class PreselectionPhysicsAnalysis:
         save_subdir : str or None, optional
             Subdirectory under `results_path` where outputs are written.
             Defaults to `local_job_name` when `None`.
+        is_hdf5_preselection : bool, optional
+            If `True`, indicates that the input preselection files are in HDF5 format rather than ROOT.
+            This flag can be used to adjust processor behavior if needed.
 
         Attributes
         ----------
@@ -817,6 +821,7 @@ class PreselectionPhysicsAnalysis:
         self.config_name = os.path.basename(config_file).rsplit(".", 1)[0]
         self.local_job_name = local_job_name
         self.save_subdir = save_subdir if save_subdir is not None else local_job_name
+        self.is_hdf5_preselection = is_hdf5_preselection
 
         self.analysis_config: AnalysisConfig | None = None
         self.processors_graph: ProcessorsGraph | None = None
@@ -824,9 +829,28 @@ class PreselectionPhysicsAnalysis:
         self.event_loop: ColumnarEventLoop | None = None
 
         self._built: bool = False
+        self._save_path: str
+
+        self.hdf5_info_dct: dict[str, Any] = {}
+
+    def setup_hdf5_info(
+        self,
+        column_names: list[str],
+        stage_split_piles: dict[str, list[int] | int] | None = None,
+        stage: str | None = None,
+        varlen_to_padded: bool = False,
+        combine_varlen_objects: bool = False,
+    ) -> None:
+        self.hdf5_info_dct = {
+            "column_names": column_names,
+            "stage_split_piles": stage_split_piles,
+            "stage": stage,
+            "varlen_to_padded": varlen_to_padded,
+            "combine_varlen_objects": combine_varlen_objects,
+        }
 
     @staticmethod
-    def _make_group_files(file_list: list[str]) -> dict[ParsedJobDatasetInfo, list[str]]:
+    def _make_group_root_files(file_list: list[str]) -> dict[ParsedJobDatasetInfo, list[str]]:
         groups: dict[ParsedJobDatasetInfo, list[str]] = {}
 
         for f in file_list:
@@ -841,20 +865,39 @@ class PreselectionPhysicsAnalysis:
 
         return groups
 
+    @staticmethod
+    def _make_group_hdf5_files(file_list: list[str]) -> dict[ParsedJobDatasetInfo, list[str]]:
+        groups: dict[ParsedJobDatasetInfo, list[str]] = {}
+
+        info = ParsedJobDatasetInfo("hdf5_dataset", is_data=None, year=None, campaign=None)
+        groups[info] = file_list
+
+        return groups
+
     def _setup_local_inputs(self, ntuple_location: str, n_debug: int | None = None) -> tuple[list, list]:
-        """Discover and classify ROOT files from *ntuple_location* into MC / data datasets."""
+        """Discover and classify ROOT/HDF5 files from *ntuple_location* into MC / data datasets."""
 
         logging.info(f"Setting up local inputs from: {ntuple_location}")
 
-        root_files = glob.glob(os.path.join(ntuple_location, "*.root"))
+        if self.is_hdf5_preselection:
+            hdf5_files = glob.glob(os.path.join(ntuple_location, "**", "*.hdf5"), recursive=True)
 
-        if len(root_files) == 0:
-            raise RuntimeError(f"No ROOT files found in ntuple location: {ntuple_location}!")
+            if len(hdf5_files) == 0:
+                raise RuntimeError(f"No HDF5 files found in ntuple location: {ntuple_location}!")
 
-        grouped_files = self._make_group_files(root_files)
+            grouped_files = self._make_group_hdf5_files(hdf5_files)
+        else:
+            root_files = glob.glob(os.path.join(ntuple_location, "**", "*.root"), recursive=True)
 
-        mc_datasets: list[RootPhysicsDataset] = []
-        data_datasets: list[RootPhysicsDataset] = []
+            if len(root_files) == 0:
+                raise RuntimeError(f"No ROOT files found in ntuple location: {ntuple_location}!")
+
+            grouped_files = self._make_group_root_files(root_files)
+
+        mc_root_datasets: list[RootPhysicsDataset] = []
+        data_root_datasets: list[RootPhysicsDataset] = []
+
+        hdf5_datasets: list[Hdf5PhysicsDataset] = []
 
         if self.analysis_config is None:
             raise ValueError("Analysis config must be built before setting up local inputs!")
@@ -863,16 +906,20 @@ class PreselectionPhysicsAnalysis:
         valid_campaigns = set(self.analysis_config.samples.campaigns)
 
         for info, files in grouped_files.items():
-            if info.is_data:
+            is_data = info.is_data
+
+            if is_data is None:
+                year, campaign = None, None
+            elif is_data:
                 year, campaign = info.year, None
             else:
                 year, campaign = info.year, info.campaign
 
-            if info.is_data and year not in valid_years:
+            if year is not None and is_data and year not in valid_years:
                 logging.warning(f"Skipping data dataset '{info.dataset}' with year {year} not in config.")
                 continue
 
-            if not info.is_data and campaign not in valid_campaigns:
+            if campaign is not None and not is_data and campaign not in valid_campaigns:
                 logging.warning(f"Skipping MC dataset '{info.dataset}' with campaign '{campaign}' not in config.")
                 continue
 
@@ -881,12 +928,30 @@ class PreselectionPhysicsAnalysis:
             elif year in {22, 23, 24}:
                 run_name = 3
             else:
-                raise RuntimeError(f"Unrecognized year '{year}' extracted from dataset '{info.dataset}'.")
+                run_name = -1
+
+            if self.is_hdf5_preselection:
+                if len(self.hdf5_info_dct) == 0:
+                    raise RuntimeError("HDF5 info dictionary is empty! Set it using setup_hdf5_info().")
+
+                hdf5_dataset = Hdf5PhysicsDataset(
+                    name=info.name,
+                    hdf5_files=files,
+                    column_names=self.hdf5_info_dct["column_names"],
+                    stage_split_piles=self.hdf5_info_dct["stage_split_piles"],
+                    stage=self.hdf5_info_dct["stage"],
+                    dataset_kwargs={
+                        "varlen_to_padded": self.hdf5_info_dct["varlen_to_padded"],
+                        "combine_varlen_objects": self.hdf5_info_dct["combine_varlen_objects"],
+                    },
+                )
+                hdf5_datasets.append(hdf5_dataset)
+                continue
 
             dataset = RootPhysicsDataset(
                 name=info.name,
                 root_files=files,
-                is_data=info.is_data,
+                is_data=info.is_data,  # type: ignore[arg-type]
                 extra_desc_dct={
                     "year": year,
                     "campaign": campaign,
@@ -899,19 +964,25 @@ class PreselectionPhysicsAnalysis:
             )
 
             if info.is_data:
-                data_datasets.append(dataset)
+                data_root_datasets.append(dataset)
             else:
-                mc_datasets.append(dataset)
+                mc_root_datasets.append(dataset)
+
+        if self.is_hdf5_preselection:
+            return hdf5_datasets, []
 
         if n_debug is not None:
-            return mc_datasets[:n_debug], data_datasets[:n_debug]
+            return mc_root_datasets[:n_debug], data_root_datasets[:n_debug]
 
-        return mc_datasets, data_datasets
+        return mc_root_datasets, data_root_datasets
 
-    def build_analysis_config(self) -> AnalysisConfig:
+    def build_analysis_config(self, keep: list[str] | None = None) -> AnalysisConfig:
         logging.info(f"Building analysis config from '{self.config_file}'.")
 
-        self.analysis_config = AnalysisConfigBuilder(self.config_file).build()
+        self.analysis_config = AnalysisConfigBuilder(self.config_file).build(keep=keep)
+
+        self._save_path = os.path.join(self.analysis_config.common.results_path, self.save_subdir)
+
         return self.analysis_config
 
     def build_analysis_graph(
@@ -923,11 +994,34 @@ class PreselectionPhysicsAnalysis:
         if extra_processors is not None:
             analysis_builder.add_processors(*extra_processors)
 
-        self.processors_graph, self.postprocessors_graph = analysis_builder.build()
+        if self.processors_graph is not None:
+            logging.warning("Overwriting existing processors graph in analysis!")
+
+        self.processors_graph, postprocessors_graph = analysis_builder.build()
+
+        if postprocessors_graph is not None and self.postprocessors_graph is not None:
+            logging.warning("Overwriting existing postprocessors graph in analysis!")
+
+        self.postprocessors_graph = postprocessors_graph
 
         return self.processors_graph, self.postprocessors_graph
 
+    def add_analysis_graph(
+        self, processors_graph: ProcessorsGraph, postprocessors_graph: PostprocessorsGraph | None = None
+    ) -> None:
+        """Alternative to `build_analysis_graph()` that allows directly setting the processor graphs."""
+        if self.processors_graph is not None:
+            logging.warning("Overwriting existing processors graph in analysis!")
+
+        self.processors_graph = processors_graph
+
+        if postprocessors_graph is not None and self.postprocessors_graph is not None:
+            logging.warning("Overwriting existing postprocessors graph in analysis!")
+
+        self.postprocessors_graph = postprocessors_graph
+
     def build(self, extra_processors: list[Type[Processor]] | None = None) -> PreselectionPhysicsAnalysis:
+        """Unified build method that constructs the analysis config and processor graphs."""
         if self._built:
             raise RuntimeError("build() has already been called!")
 
@@ -937,23 +1031,27 @@ class PreselectionPhysicsAnalysis:
         self._built = True
         return self
 
-    def initialize(self, n_debug: int | None = None) -> PreselectionPhysicsAnalysis:
+    def initialize(
+        self, ntuple_location: str | None = None, draw_graph: bool = True, n_debug: int | None = None
+    ) -> PreselectionPhysicsAnalysis:
         if self.analysis_config is None:
             raise ValueError("Analysis config must be built before initialization!")
 
         if self.processors_graph is None:
             raise ValueError("Processors graph must be built before initialization!")
 
-        ntuple_location = self.analysis_config.submit.ntuple_location
         if ntuple_location is None:
-            ntuple_location = self.analysis_config.user_config.get("ntuple_location", None)
+            ntuple_location = self.analysis_config.submit.ntuple_location
+            if ntuple_location is None:
+                ntuple_location = self.analysis_config.user_config.get("ntuple_location", None)
 
-        if ntuple_location is None:
-            raise ValueError("Ntuple location not specified! Set it in submit config or user_config.")
+            if ntuple_location is None:
+                raise ValueError("Ntuple location not specified! Set it in submit config or user_config.")
 
         mc_datasets, data_datasets = self._setup_local_inputs(ntuple_location, n_debug=n_debug)
 
-        self.processors_graph.draw(f"{self.analysis_config.common.results_path}/{self.config_name}_graph.svg")
+        if draw_graph:
+            self.processors_graph.draw(f"{self.analysis_config.common.results_path}/{self.config_name}_graph.svg")
 
         analysis_collection = ProcessorsCollection(
             "preselectionAnalysisCollection",
@@ -971,7 +1069,7 @@ class PreselectionPhysicsAnalysis:
             ds.setup_dataloader(**dataloader_kwargs)
             ds.init_dataloader(self.processors_graph)
 
-        save_path = os.path.join(self.analysis_config.common.results_path, self.save_subdir)
+        logging.info(f"Initialized local event loop with save path: {self._save_path}")
 
         self.event_loop = ColumnarEventLoop(
             mc_datasets=mc_datasets if mc_datasets else None,
@@ -980,7 +1078,7 @@ class PreselectionPhysicsAnalysis:
             cut_flow=self.analysis_config.common.cut_flow,
             no_plot_cut_flow=True,
             local_job_name=self.local_job_name,
-            save_path=save_path,
+            save_path=self._save_path,
         )
         return self
 
@@ -988,5 +1086,16 @@ class PreselectionPhysicsAnalysis:
         if self.event_loop is None:
             raise ValueError("Analysis must be initialized before running!")
 
-        self.event_loop.run()
+        mc_only = (
+            (self.event_loop.data_datasets is None or len(self.event_loop.data_datasets) == 0)
+            and self.event_loop.mc_datasets is not None
+            and len(self.event_loop.mc_datasets) > 0
+        )
+        data_only = (
+            (self.event_loop.mc_datasets is None or len(self.event_loop.mc_datasets) == 0)
+            and self.event_loop.data_datasets is not None
+            and len(self.event_loop.data_datasets) > 0
+        )
+
+        self.event_loop.run(mc_only=mc_only, data_only=data_only)
         return self

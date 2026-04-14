@@ -1041,6 +1041,16 @@ class Processor(ABC):
             return True
 
 
+def _get_event_count(arrays: Any) -> int:
+    # WeightedDatasetBatch uses `dim` for event count while `len` returns number of datasets.
+    dim = getattr(arrays, "dim", None)
+    if isinstance(dim, int):
+        return dim
+
+    # regular case where len() returns number of events
+    return len(arrays)
+
+
 def count_events(func: Callable | None = None, *, disable: bool = False) -> Callable:
     """Decorator to automatically count events before and after processor run.
 
@@ -1072,7 +1082,7 @@ def count_events(func: Callable | None = None, *, disable: bool = False) -> Call
                 else:
                     input_arrays = kwargs["arrays"]
 
-                start_event_n = len(input_arrays)
+                start_event_n = _get_event_count(input_arrays)
                 groups = getattr(input_arrays, "groups", None)
 
                 if groups is not None:
@@ -1089,7 +1099,7 @@ def count_events(func: Callable | None = None, *, disable: bool = False) -> Call
             if result["arrays"] is None:
                 return result
 
-            obj.set_event_count(start_event_n, len(result["arrays"]), group="event")
+            obj.set_event_count(start_event_n, _get_event_count(result["arrays"]), group="event")
 
             if groups is not None and hasattr(result["arrays"], "count_group_particles"):
                 end_groups_n = result["arrays"].count_group_particles()
@@ -1149,7 +1159,8 @@ class CheckpointProcessor(Processor):
         if self._reports is not None:
             self._is_data = self._reports.get("is_data", False)
 
-        self.n_events = len(arrays)
+        # WeightedDatasetBatch uses `dim` for event count while `len` returns number of datasets.
+        self.n_events = arrays.dim if hasattr(arrays, "dim") and isinstance(arrays.dim, int) else len(arrays)
 
         if self.save_arrays:
             self.arrays = arrays

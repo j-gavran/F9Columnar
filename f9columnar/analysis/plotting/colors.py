@@ -227,5 +227,19 @@ def switch_on_color(name: str) -> Color:
             return Color(name, rgb_value=(189 / 255, 236 / 255, 111 / 255))
         case "MicroCvdGreen3":
             return Color(name, rgb_value=(151 / 255, 206 / 255, 47 / 255))
+        case "MicroCvdGreen4":
+            return Color(name, rgb_value=(109 / 255, 159 / 255, 6 / 255))
+        case "MicroCvdGreen5":
+            return Color(name, rgb_value=(78 / 255, 119 / 255, 5 / 255))
+        case "MicroCvdGray1":
+            return Color(name, rgb_value=(245 / 255, 245 / 255, 245 / 255))
+        case "MicroCvdGray2":
+            return Color(name, rgb_value=(214 / 255, 214 / 255, 214 / 255))
+        case "MicroCvdGray3":
+            return Color(name, rgb_value=(183 / 255, 183 / 255, 183 / 255))
+        case "MicroCvdGray4":
+            return Color(name, rgb_value=(139 / 255, 139 / 255, 139 / 255))
+        case "MicroCvdGray5":
+            return Color(name, rgb_value=(97 / 255, 97 / 255, 97 / 255))
         case _:
             raise ValueError(f"Unknown color: {name}")

@@ -121,7 +121,8 @@ class Hdf5PhysicsDataset(PhysicsDataset):
         name: str,
         hdf5_files: str | list[str],
         column_names: list[str],
-        step_size: int | None = None,
+        stage_split_piles: dict[str, list[int] | int] | None = None,
+        stage: str | None = None,
         setup_fn: Callable | None = None,
         collate_fn: Callable | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
@@ -136,9 +137,12 @@ class Hdf5PhysicsDataset(PhysicsDataset):
             Path(s) to HDF5 file(s).
         column_names : list of str
             Columns to load from each dataset in the HDF5 file(s).
-        step_size : int or None, optional
-            Number of entries to load into memory per step. Batches of size `batch_size`
-            are then yielded from each step. If None, all entries from a file are loaded at once.
+        stage_split_piles : dict or None, optional
+            Dictionary specifying how to split the dataset into piles for different processing stages.
+            Keys are stage names and values are lists of pile indices or single pile index.
+            If None, no splitting is done.
+        staege : str or None, optional
+            Current processing stage. Used to determine which piles to load if `stage_split_piles` is provided.
         setup_fn : callable or None, optional
             Pile-level transform that converts `StackedDatasets` into
             `WeightedDatasetBatch`. When *None*, the default setup function is used.
@@ -151,7 +155,10 @@ class Hdf5PhysicsDataset(PhysicsDataset):
         super().__init__(name, is_data=False)
         self.hdf5_files = hdf5_files
         self.column_names = column_names
-        self.step_size = step_size
+
+        self.stage_split_piles = stage_split_piles
+        self.stage = stage
+
         self.setup_fn = setup_fn
         self.collate_fn = collate_fn
 
@@ -167,6 +174,11 @@ class Hdf5PhysicsDataset(PhysicsDataset):
 
     def setup_dataloader(self, **kwargs: Any) -> Hdf5PhysicsDataset:
         self.dataloader_config = kwargs
+
+        # illegally passing processor kwargs through dataloader config, remove them
+        self.dataloader_config.pop("key", None)
+        self.dataloader_config.pop("filter_name", None)
+
         return self
 
     def init_dataloader(self, processors: ProcessorsGraph | None = None) -> Hdf5PhysicsDataset:
@@ -174,8 +186,10 @@ class Hdf5PhysicsDataset(PhysicsDataset):
             self.name,
             files=self.hdf5_files,
             column_names=self.column_names,
-            step_size=self.step_size,
+            step_size=self.dataloader_config.pop("step_size", None),
             num_workers=self.dataloader_config.pop("num_workers", 0),
+            stage_split_piles=self.stage_split_piles,
+            stage=self.stage,
             setup_fn=self.setup_fn,
             collate_fn=self.collate_fn,
             processors=processors,

@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import itertools
 import logging
+import os
+import queue as queue_module
+import threading
+import traceback
+from contextlib import nullcontext
+from typing import Any
 
-import numpy as np
 import torch
 import torch.multiprocessing as mp
 import torch.utils.data
@@ -12,45 +18,127 @@ _registries: dict[str, dict] = {}
 _SHUTDOWN = "___SHUTDOWN___"
 
 
+def _move_to_device(
+    value: torch.Tensor | list[torch.Tensor | None] | int | float | None, device: str, non_blocking: bool = True
+) -> torch.Tensor | list[torch.Tensor | None] | int | float | None:
+    if value is None:
+        return None
+
+    if isinstance(value, torch.Tensor):
+        return value.to(device, non_blocking=non_blocking)
+
+    if isinstance(value, list) and all(isinstance(v, torch.Tensor) or v is None for v in value):
+        return [v.to(device, non_blocking=non_blocking) if v is not None else None for v in value]
+
+    if isinstance(value, (int, float)):
+        return value
+
+    raise TypeError(f"Unsupported arg type for device transfer: {type(value)}")
+
+
+def _output_to_numpy(output: Any) -> Any:
+    """Recursively convert model output(s) to numpy. Handles tensor / tuple / list / dict."""
+    if isinstance(output, torch.Tensor):
+        return output.float().cpu().numpy()
+
+    if isinstance(output, tuple):
+        return tuple(_output_to_numpy(o) for o in output)
+
+    if isinstance(output, list):
+        return [_output_to_numpy(o) for o in output]
+
+    if isinstance(output, dict):
+        return {k: _output_to_numpy(v) for k, v in output.items()}
+
+    raise TypeError(f"Unsupported model output type: {type(output)}")
+
+
+def _output_to_cpu_tensors(output: Any) -> Any:
+    """Recursively detach tensors and move them to CPU for safe IPC serialization."""
+    if isinstance(output, torch.Tensor):
+        return output.detach().cpu()
+
+    if isinstance(output, tuple):
+        return tuple(_output_to_cpu_tensors(o) for o in output)
+
+    if isinstance(output, list):
+        return [_output_to_cpu_tensors(o) for o in output]
+
+    if isinstance(output, dict):
+        return {k: _output_to_cpu_tensors(v) for k, v in output.items()}
+
+    return output
+
+
 def _server_loop(
     request_queue: mp.Queue,
     response_queues: dict[int, mp.Queue],
     default_response_queue: mp.Queue,
     models: dict[str, torch.nn.Module],
     device: str,
+    to_numpy: bool,
 ) -> None:
     """Main loop running in the GPU server process."""
-    torch.cuda.set_device(device)
+    use_cuda = device.startswith("cuda")
+
+    if use_cuda:
+        torch.cuda.set_device(device)
+
+    if use_cuda and torch.cuda.is_bf16_supported():
+        autocast_dtype = torch.bfloat16
+    else:
+        autocast_dtype = torch.float16
 
     for key, model in models.items():
         models[key] = model.to(device).eval()
 
+    logging.info(f"Inference server starting on {device}.")
+
+    def _resolve_response_queue(worker_id: int | None) -> mp.Queue:
+        if worker_id is not None and worker_id in response_queues:
+            return response_queues[worker_id]
+        return default_response_queue
+
     with torch.inference_mode():
         while True:
-            item = request_queue.get()
+            try:
+                item = request_queue.get()
+            except (EOFError, OSError):
+                break
 
             if item == _SHUTDOWN:
                 break
 
-            worker_id: int | None
-            request_id: int
-            features: np.ndarray
-            model_key: str
-            worker_id, request_id, features, model_key = item
+            try:
+                worker_id, request_id, model_key, model_args, model_kwargs = item
+            except Exception:
+                logging.exception("Malformed inference request, skipping.")
+                continue
 
-            if model_key not in models:
-                raise KeyError(f"Model key '{model_key}' not found. Available: {list(models.keys())}")
+            response_q = _resolve_response_queue(worker_id)
 
-            tensor = torch.from_numpy(features).to(device)
-            output = models[model_key](tensor).cpu().numpy()
+            try:
+                if model_key not in models:
+                    raise KeyError(f"Model key '{model_key}' not found. Available: {list(models.keys())}")
 
-            response_q = response_queues.get(worker_id) if worker_id is not None else None
-            if response_q is None:
-                response_q = default_response_queue
+                args_on_device = tuple(_move_to_device(v, device) for v in model_args)
+                kwargs_on_device = {k: _move_to_device(v, device) for k, v in model_kwargs.items()}
 
-            response_q.put((request_id, output))
+                autocast_ctx = torch.autocast(device_type="cuda", dtype=autocast_dtype) if use_cuda else nullcontext()
+                with autocast_ctx:
+                    output = models[model_key](*args_on_device, **kwargs_on_device)
 
-    logging.info(f"Inference server on {device.split(':')[0]} shut down.")
+                result = _output_to_numpy(output) if to_numpy else _output_to_cpu_tensors(output)
+                response_q.put((request_id, "ok", result))
+            except Exception:
+                tb = traceback.format_exc()
+                logging.error(f"Inference failure for request {request_id}:\n{tb}")
+                try:
+                    response_q.put((request_id, "err", tb))
+                except Exception:
+                    logging.exception("Failed to send exception back to caller.")
+
+    logging.info(f"Inference server on {device} shut down.")
 
 
 class InferenceServer:
@@ -59,13 +147,15 @@ class InferenceServer:
         models: dict[str, torch.nn.Module],
         device: str = "cuda:0",
         num_workers: int = 0,
+        to_numpy: bool = False,
         server_id: str = "default",
     ) -> None:
         """GPU inference server for multiprocessing environments.
 
         Provides a dedicated GPU process that serves model inference requests from
-        forked DataLoader workers via multiprocessing queues. Workers never touch
-        CUDA directly — they send numpy arrays and receive numpy results.
+        DataLoader workers (fork or forkserver) via multiprocessing queues. Workers
+        never touch CUDA directly — they send torch tensors and receive numpy arrays
+        or CPU tensors.
 
         Usage
         -----
@@ -77,7 +167,8 @@ class InferenceServer:
             graph.global_attributes = {"inference_server": server}
 
         3. Inside a processor's `run` method:
-            result = self.inference_server.infer(features_np, model_key="my_model_name")
+            result = self.inference_server.infer(features, model_key="my_model_name")
+            result = self.inference_server.infer(X_events, Xs, model_key="my_model_name")
 
         4. Shut down after processing:
             server.shutdown()
@@ -85,34 +176,60 @@ class InferenceServer:
         Parameters
         ----------
         models : dict[str, torch.nn.Module]
-            Models to serve, keyed by name (e.g. `"my_model_name"`).
-            Moved to *device* automatically in the server process.
+            Models to serve, keyed by name. Moved to *device* automatically in the server process.
         device : str
-            CUDA device string, e.g. `"cuda:0"`.
+            Device string, e.g. `"cuda:0"` or `"cpu"`.
         num_workers : int
             Number of DataLoader workers that will send requests.
+            If set to -1, it is expanded to `os.cpu_count()` (minimum 1).
+        to_numpy : bool
+            If True, convert model outputs to numpy before returning to callers.
+            If False, return model outputs with all tensors detached and moved to
+            CPU (preserving nested tuple/list/dict structure).
         server_id : str
             Unique identifier for this server instance in the module-level registry.
 
         """
+        if num_workers == -1:
+            num_workers = os.cpu_count() or 1
+
+        if num_workers < -1:
+            raise ValueError(f"num_workers must be >= -1, got {num_workers}.")
+
         self._models = models
         self._device = device
         self._num_workers = num_workers
+        self._to_numpy = to_numpy
         self._server_id = server_id
+        self._owner_pid = os.getpid()
 
-        # store queues in the module-level registry so that:
-        #  1. Forked workers inherit them via fork (globals are copied).
-        #  2. Pickling this object never touches Queue objects.
-        _registries[server_id] = {
-            "request": mp.Queue(),
-            "responses": {i: mp.Queue() for i in range(num_workers)},
-            "default_response": mp.Queue(),
+        # Manager-backed queues are pickle-safe across fork/forkserver contexts
+        # *and* across re-pickling via intermediate queues (which raw mp.Queue is not)
+        self._manager = mp.Manager()
+
+        queues = {
+            "request": self._manager.Queue(),
+            "responses": {i: self._manager.Queue() for i in range(num_workers)},
+            "default_response": self._manager.Queue(),
         }
+
+        _registries[server_id] = queues
+        self._queues_ref = queues
+
+        # Per-process request-id generator (thread-safe within one process)
+        self._request_counter = itertools.count(1)
+        self._counter_lock = threading.Lock()
 
         self._process: mp.Process | None = None
 
     @property
     def _queues(self) -> dict:
+        if self._server_id not in _registries:
+            if getattr(self, "_queues_ref", None) is not None:
+                _registries[self._server_id] = self._queues_ref
+            else:
+                raise KeyError(f"Inference server registry '{self._server_id}' is not available in this process.")
+
         return _registries[self._server_id]
 
     def start(self) -> None:
@@ -126,14 +243,12 @@ class InferenceServer:
                 queues["default_response"],
                 self._models,
                 self._device,
+                self._to_numpy,
             ),
             daemon=True,
         )
         self._process.start()
-        logging.info(
-            f"Inference server '{self._server_id}' started "
-            f"(pid={self._process.pid}, device={self._device.split(':')[0]})."
-        )
+        logging.info(f"Inference server '{self._server_id}' started (pid={self._process.pid}, device={self._device}).")
 
     @staticmethod
     def _get_worker_id() -> int | None:
@@ -141,22 +256,48 @@ class InferenceServer:
         info = torch.utils.data.get_worker_info()
         return info.id if info is not None else None
 
-    def infer(self, features: np.ndarray, model_key: str, worker_id: int | None = None) -> np.ndarray:
-        """Send a numpy feature array to the GPU and block until the result is ready.
+    def _next_request_id(self) -> int:
+        with self._counter_lock:
+            return next(self._request_counter)
+
+    def infer(
+        self,
+        *model_args: torch.Tensor | list[torch.Tensor] | None,
+        model_key: str,
+        worker_id: int | None = None,
+        timeout: float | None = None,
+        **model_kwargs: torch.Tensor | list[torch.Tensor] | None,
+    ) -> Any:
+        """Send model inputs to the GPU server and block until the result is ready.
 
         Parameters
         ----------
-        features : np.ndarray
-            Input features for the model.
+        model_args : torch.Tensor, list[torch.Tensor], or None
+            Positional inputs forwarded to the model.
         model_key : str
-            Which model to run, e.g. `"my_model_name"`.
+            Which model to run.
         worker_id : int or None
             DataLoader worker id. Auto-detected from DataLoader context if None.
+        timeout : float or None
+            Per-call timeout in seconds. `None` waits indefinitely, but a periodic
+            server-liveness check is still performed.
+        model_kwargs : torch.Tensor, list[torch.Tensor], or None
+            Keyword inputs forwarded to the model.
 
         Returns
         -------
-        np.ndarray
-            Model output.
+        Any
+            Model output. If the server was initialized with `to_numpy=True`,
+            tuples/lists/dicts of tensors are recursively converted to numpy.
+            Otherwise, tensors are recursively detached and moved to CPU.
+
+        Raises
+        ------
+        RuntimeError
+            If the server process reported an exception, or died while the request
+            was in flight.
+        TimeoutError
+            If *timeout* elapsed before a response was received.
 
         """
         if worker_id is None:
@@ -164,42 +305,104 @@ class InferenceServer:
 
         queues = self._queues
 
-        queues["request"].put((worker_id, 0, features, model_key))
+        request_id = self._next_request_id()
+        queues["request"].put((worker_id, request_id, model_key, model_args, model_kwargs))
 
-        response_q = queues["responses"].get(worker_id) if worker_id is not None else None
-        if response_q is None:
+        if worker_id is not None and worker_id in queues["responses"]:
+            response_q = queues["responses"][worker_id]
+        else:
             response_q = queues["default_response"]
 
-        _, result = response_q.get()
-        return result
+        # Poll with a bounded wait so a dead server surfaces instead of hanging forever
+        poll_interval = 5.0 if timeout is None else min(5.0, max(0.1, timeout))
+        waited = 0.0
+        while True:
+            try:
+                got_id, status, payload = response_q.get(timeout=poll_interval)
+            except queue_module.Empty:
+                # Server-liveness check is only meaningful in the owner process, where
+                # we still hold the Process handle. In workers, self._process is None
+                # after unpickling — we fall back to the timeout alone
+                if self._process is not None and not self._process.is_alive():
+                    raise RuntimeError(f"Inference server process died while waiting for request {request_id}.")
+                if timeout is not None:
+                    waited += poll_interval
+                    if waited >= timeout:
+                        raise TimeoutError(f"Inference request {request_id} timed out after {timeout}s.")
+                continue
+
+            if got_id != request_id:
+                # Only possible when multiple concurrent callers share the
+                # default_response_queue (i.e. worker_id=None from more than one
+                # caller at the same time). Put it back for the intended recipient
+                response_q.put((got_id, status, payload))
+                continue
+
+            if status == "ok":
+                return payload
+
+            raise RuntimeError(f"Inference server raised an exception for request {request_id}:\n{payload}")
 
     def shutdown(self) -> None:
-        """Send shutdown signal and wait for the server process to exit."""
+        """Send shutdown signal and wait for the server process to exit.
+
+        No-op from any process other than the one that constructed the server
+        (prevents fork-children from tearing down parent-owned resources).
+        """
+        if os.getpid() != getattr(self, "_owner_pid", os.getpid()):
+            return
+
         if self._process is not None and self._process.is_alive():
-            self._queues["request"].put(_SHUTDOWN)
+            try:
+                self._queues["request"].put(_SHUTDOWN)
+            except Exception:
+                logging.exception("Failed to send shutdown signal to inference server.")
             self._process.join(timeout=10)
 
             if self._process.is_alive():
                 logging.warning("Inference server did not exit cleanly, terminating.")
                 self._process.terminate()
+                self._process.join(timeout=5)
 
             self._process = None
             logging.info(f"Inference server '{self._server_id}' shut down.")
 
+        if getattr(self, "_manager", None) is not None:
+            try:
+                self._manager.shutdown()
+            except Exception:
+                pass
+            self._manager = None  # type: ignore[assignment]
+
     def __getstate__(self) -> dict:
-        """Pickle-safe: only store the server_id, not queues or process."""
-        return {"_server_id": self._server_id}
+        """Pickle-safe state for fork/forkserver/spawn contexts via queue proxies."""
+        return {
+            "_server_id": self._server_id,
+            "_queues_ref": self._queues_ref,
+            "_owner_pid": self._owner_pid,
+            "_to_numpy": self._to_numpy,
+        }
 
     def __setstate__(self, state: dict) -> None:
-        """Restore from pickle — reconnects to inherited module-level queues."""
+        """Restore from pickle and rehydrate registry if needed."""
         self._server_id = state["_server_id"]
+        self._queues_ref = state.get("_queues_ref", None)
+        self._owner_pid = state.get("_owner_pid", None)
+        self._to_numpy = state.get("_to_numpy", True)
+
+        if self._queues_ref is not None and self._server_id not in _registries:
+            _registries[self._server_id] = self._queues_ref
+
+        # Children never own the server process, manager, or models.
         self._process = None
+        self._manager = None  # type: ignore[assignment]
         self._models = None  # type: ignore[assignment]
         self._device = None  # type: ignore[assignment]
         self._num_workers = 0
 
+        # Per-process request-id generator + lock.
+        self._request_counter = itertools.count(1)
+        self._counter_lock = threading.Lock()
+
     def __deepcopy__(self, memo: dict) -> InferenceServer:
         return self
-
-    def __del__(self) -> None:
-        self.shutdown()

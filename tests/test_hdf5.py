@@ -2,12 +2,13 @@ import glob
 import json
 import os
 
+import awkward as ak
 import h5py
 import numpy as np
 import pytest
 from f9columnar.dataset_builder import Hdf5PhysicsDataset, RootPhysicsDataset
 from f9columnar.hdf5_writer import Hdf5WriterProcessor
-from f9columnar.processors import CheckpointProcessor, ProcessorsGraph
+from f9columnar.processors import CheckpointProcessor, Processor, ProcessorsGraph
 from f9columnar.run import ColumnarEventLoop
 
 from tests.conftest import FileDataset, test_data_dir
@@ -316,10 +317,9 @@ def _count_batches_and_events(
         name="test_step_size",
         hdf5_files=hdf5_files,
         column_names=["el_pt"],
-        step_size=step_size,
         dataset_kwargs=ds_kwargs if ds_kwargs else None,
     )
-    hdf5_dataset.setup_dataloader(num_workers=0).init_dataloader()
+    hdf5_dataset.setup_dataloader(num_workers=0, step_size=step_size).init_dataloader()
 
     total_batches, total_events = 0, 0
     for batch in hdf5_dataset.dataloader:
@@ -395,10 +395,9 @@ def _iter_varlen_batches(
         name="test_varlen",
         hdf5_files=hdf5_files,
         column_names=["run_number", "el_pt"],
-        step_size=step_size,
         dataset_kwargs=ds_kwargs if ds_kwargs else None,
     )
-    hdf5_dataset.setup_dataloader(num_workers=0).init_dataloader()
+    hdf5_dataset.setup_dataloader(num_workers=0, step_size=step_size).init_dataloader()
 
     batches = []
     for batch in hdf5_dataset.dataloader:
@@ -499,6 +498,191 @@ def test_padded_no_culens(padded_hdf5_files: list[str]) -> None:
 
 
 # append tests
+
+
+# valid-column tests
+
+
+class _AddElType(Processor):
+    """Attach a synthetic `el_type` field cycling through 0, 1, 2 per electron slot."""
+
+    def __init__(self) -> None:
+        super().__init__(name="addElType")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        arrays["el_type"] = ak.values_astype(ak.local_index(arrays["el_pt"]) % 3, np.int32)
+        return {"arrays": arrays}
+
+
+def _get_valid_writer_pipeline(
+    output_path: str,
+    valid: bool | dict[str, tuple[str, list[int]]],
+    include_el_type: bool,
+    varlen: bool = False,
+) -> ProcessorsGraph:
+    jagged_cols = ["el_pt", "el_eta", "el_phi"]
+    if include_el_type:
+        jagged_cols = jagged_cols + ["el_type"]
+
+    kwargs: dict = dict(
+        output_files_path=output_path,
+        flat_column_names=["run_number", "generator_weight"],
+        jagged_column_names={"el": jagged_cols},
+        n_piles=1,
+        pile_assignment="deque",
+        full_metadata=True,
+        varlen=varlen,
+        default_chunk_shape=16384,
+        valid=valid,
+    )
+    if not varlen:
+        kwargs["max_lengths"] = {"el": 10}
+        kwargs["pad_values"] = -1.0
+
+    hdf5_writer = Hdf5WriterProcessor(**kwargs)
+
+    graph = ProcessorsGraph()
+    graph.add(
+        CheckpointProcessor("input"),
+        _AddElType(),
+        hdf5_writer,
+        CheckpointProcessor("output"),
+    )
+    graph.chain()
+    return graph
+
+
+def _run_valid_pipeline(
+    simple_ntuples: FileDataset,
+    output_dir: str,
+    valid: bool | dict[str, tuple[str, list[int]]],
+    include_el_type: bool,
+    varlen: bool = False,
+) -> list[str]:
+    for stale in glob.glob(os.path.join(output_dir, "*.hdf5")):
+        os.remove(stale)
+
+    graph = _get_valid_writer_pipeline(output_dir, valid=valid, include_el_type=include_el_type, varlen=varlen)
+
+    mc_datasets = [RootPhysicsDataset(name=simple_ntuples.name, root_files=simple_ntuples.files, is_data=False)]
+    mc_datasets[0].setup_dataloader(
+        step_size=16384,
+        key=simple_ntuples.key,
+        num_workers=0,
+    ).init_dataloader(graph)
+
+    ColumnarEventLoop(
+        mc_datasets=mc_datasets,
+        data_datasets=None,
+        postprocessors_graph=None,
+        fit_postprocessors=False,
+        cut_flow=False,
+    ).run(mc_only=True)
+
+    files = sorted(glob.glob(os.path.join(output_dir, "*.hdf5")))
+    assert len(files) > 0
+    return files
+
+
+def test_valid_bool_matches_padding(simple_ntuples: FileDataset) -> None:
+    """With `valid=True`, the valid column is True iff the slot is not padding."""
+    output_dir = os.path.join(test_data_dir, "hdf5_valid_bool_output")
+    os.makedirs(output_dir, exist_ok=True)
+    files = _run_valid_pipeline(simple_ntuples, output_dir, valid=True, include_el_type=False)
+
+    for fp in files:
+        with h5py.File(fp, "r") as f:
+            el_ds = f["el"]
+            assert "valid" in el_ds.dtype.names, "valid column missing in 'el' struct."
+            assert el_ds.dtype["valid"] == np.bool_, "valid column must be bool."
+
+            el_pt = el_ds["el_pt"][:]
+            el_valid = el_ds["valid"][:]
+
+            expected = el_pt != -1.0  # padding value
+            assert np.array_equal(el_valid, expected), "valid mask does not match non-padded slots."
+
+
+def test_valid_dict_keeps_only_requested_type_values(simple_ntuples: FileDataset) -> None:
+    """With `valid={"el": ("el_type", [1, 2])}`, valid is True only for non-pad slots with el_type in {1, 2}."""
+    output_dir = os.path.join(test_data_dir, "hdf5_valid_dict_output")
+    os.makedirs(output_dir, exist_ok=True)
+    files = _run_valid_pipeline(
+        simple_ntuples,
+        output_dir,
+        valid={"el": ("el_type", [1, 2])},
+        include_el_type=True,
+    )
+
+    for fp in files:
+        with h5py.File(fp, "r") as f:
+            el_ds = f["el"]
+            assert "valid" in el_ds.dtype.names
+            assert el_ds.dtype["valid"] == np.bool_
+
+            el_pt = el_ds["el_pt"][:]
+            el_type = el_ds["el_type"][:]
+            el_valid = el_ds["valid"][:]
+
+            not_padded = el_pt != -1.0
+            type_mask = (el_type == 1) | (el_type == 2)
+            expected = not_padded & type_mask
+
+            assert np.array_equal(el_valid, expected), "valid mask does not match non-padded & type in keep_values."
+
+            # padded slots must never be valid, regardless of the (uninitialised) type bytes there
+            assert not np.any(el_valid & ~not_padded), "padded slots must not be valid."
+
+
+def test_valid_varlen_bool_all_true(simple_ntuples: FileDataset) -> None:
+    """In varlen mode every packed slot is a real particle, so `valid=True` yields an all-True column."""
+    output_dir = os.path.join(test_data_dir, "hdf5_valid_varlen_bool_output")
+    os.makedirs(output_dir, exist_ok=True)
+    files = _run_valid_pipeline(simple_ntuples, output_dir, valid=True, include_el_type=False, varlen=True)
+
+    for fp in files:
+        with h5py.File(fp, "r") as f:
+            el_ds = f["el"]
+            assert el_ds.ndim == 1, "varlen 'el' dataset should be packed 1D."
+            assert "valid" in el_ds.dtype.names
+            assert el_ds.dtype["valid"] == np.bool_
+
+            assert np.all(el_ds["valid"][:]), "All packed slots must be valid when valid=True in varlen mode."
+
+
+def test_valid_varlen_dict_matches_type_mask(simple_ntuples: FileDataset) -> None:
+    """In varlen mode `valid=dict` is True only for packed slots with el_type in keep_values."""
+    output_dir = os.path.join(test_data_dir, "hdf5_valid_varlen_dict_output")
+    os.makedirs(output_dir, exist_ok=True)
+    files = _run_valid_pipeline(
+        simple_ntuples,
+        output_dir,
+        valid={"el": ("el_type", [1, 2])},
+        include_el_type=True,
+        varlen=True,
+    )
+
+    for fp in files:
+        with h5py.File(fp, "r") as f:
+            el_ds = f["el"]
+            el_type = el_ds["el_type"][:]
+            el_valid = el_ds["valid"][:]
+
+            expected = (el_type == 1) | (el_type == 2)
+            assert np.array_equal(el_valid, expected), "varlen valid does not match packed type_mask."
+
+
+def test_valid_reserved_column_name_raises() -> None:
+    """Passing a user-supplied 'valid' jagged column along with valid=True must crash."""
+    with pytest.raises(ValueError, match="reserved"):
+        Hdf5WriterProcessor(
+            output_files_path=os.path.join(test_data_dir, "hdf5_valid_reserved_output"),
+            flat_column_names=["run_number"],
+            jagged_column_names={"el": ["el_pt", "valid"]},
+            max_lengths={"el": 10},
+            pad_values=-1.0,
+            valid=True,
+        )
 
 
 def test_append_varlen_culens_valid(appended_hdf5_files: list[str]) -> None:

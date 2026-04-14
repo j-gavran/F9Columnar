@@ -473,6 +473,197 @@ class HistogramProcessor(Processor):
         self.hists_collection.reset()
 
 
+class LabelSplitHistogramProcessor(HistogramProcessor):
+    _DS_ID_PATTERN = re.compile(r"_ds_.*?_id_")
+
+    """Histogram processor that splits a single mixed batch into per-label
+    histograms at fill time and writes one pickle per label on save.
+
+    Use this when a dataloader yields batches that mix multiple sample labels
+    in a single pipeline pass (e.g. the HDF5 ML dataloader). The processor
+    owns one `HistsCollection` per label name, masks data and weights by the
+    integer label field of the incoming array at fill time, and on
+    `save()` substitutes the sample slot of the filename so that the output
+    files match the `proc_<name>_ds_<sample>_id_<worker>_hists.p` convention
+    produced by the per-sample ROOT path in `ColumnarEventLoop`. Downstream
+    `combine_saved_hists` / `resolve_combine_saved_hists` and
+    `MergedHistsBuilder` can therefore be used without modification.
+
+    The subclass intercepts `make_hist1d` / `make_histNd` to clone each
+    registered histogram into every per-label collection, and intercepts
+    `fill_hist1d` / `fill_histNd` to dispatch the fill into each per-label
+    collection using masks built once per call to `run()`. Subclasses only
+    need to implement `run()` in the same way as a regular
+    `HistogramProcessor`.
+
+    Parameters
+    ----------
+    labels : dict[str, int]
+        Mapping from sample name to integer label index (typically
+        `hdf5_metadata["labels"]`).
+    label_field : str, optional
+        Name of the field in the input awkward array that carries the
+        integer label per event. Default `"label"`.
+    data_labels : set[str] | None, optional
+        Names of labels that must be filled without event weights (unity
+        weights). Default `{"data"}`.
+    prefix : str, optional
+        Prefix for the processor name.
+
+    Note
+    ----
+    - The processor keeps `self.hists_collection` (inherited from
+    `HistogramProcessor`) as the "template" collection so that
+    `_attach_hist_branches` and the usual `get_hist*` accessors keep working.
+    - The authoritative per-label data lives in `self._label_collections`.
+
+    """
+
+    def __init__(
+        self,
+        labels: dict[str, int],
+        label_field: str = "label",
+        data_labels: set[str] | None = None,
+        prefix: str = "",
+    ) -> None:
+        super().__init__(prefix=prefix)
+
+        if not labels:
+            raise ValueError("LabelSplitHistogramProcessor requires a non-empty `labels` mapping.")
+
+        self.labels: dict[str, int] = dict(labels)
+        self.label_field = label_field
+        self.data_labels: set[str] = set(data_labels) if data_labels is not None else {"data"}
+
+        self._label_collections: dict[str, HistsCollection] = {name: HistsCollection() for name in self.labels}
+
+        # per-batch cache of boolean masks, populated in `_run` and cleared
+        # afterwards so that `fill_hist*` can dispatch without re-computing.
+        self._current_masks: dict[str, np.ndarray] | None = None
+
+    def _clone_template_into_labels(self, quantity: str) -> None:
+        base_hist = self.hists_collection.get_hist(quantity, variation="nominal")
+        for coll in self._label_collections.values():
+            coll.add_hist(quantity, copy.deepcopy(base_hist).reset(), variation="nominal")
+
+    def make_hist1d(self, quantity: str, *args: Any, **kwargs: Any) -> Hist1d | HistogramProcessor:
+        return_hist1d = kwargs.get("return_hist1d", False)
+        result = super().make_hist1d(quantity, *args, **kwargs)
+
+        if return_hist1d:
+            return result
+
+        self._clone_template_into_labels(quantity)
+        return self
+
+    def make_histNd(
+        self,
+        quantity: str,
+        hist1d_kwargs_dcts: dict,
+        storage_type: str = "weight",
+    ) -> HistogramProcessor:
+        super().make_histNd(quantity, hist1d_kwargs_dcts, storage_type=storage_type)
+        self._clone_template_into_labels(quantity)
+        return self
+
+    def _run(self, *args: Any, copy_inputs: bool = True, **kwargs: Any) -> Processor:
+        arrays = kwargs.get("arrays")
+        if arrays is None and args:
+            arrays = args[0]
+
+        self._current_masks = self._build_masks(arrays)
+        return super()._run(*args, copy_inputs=copy_inputs, **kwargs)
+
+    def _build_masks(self, arrays: Any) -> dict[str, np.ndarray] | None:
+        if arrays is None:
+            return None
+
+        label_col = arrays[self.label_field]
+
+        label_np = np.asarray(ak.to_numpy(label_col))
+        return {name: label_np == idx for name, idx in self.labels.items()}
+
+    @staticmethod
+    def _apply_mask(x: ak.Array | np.ndarray | None, mask: np.ndarray) -> ak.Array | np.ndarray | None:
+        if x is None:
+            return None
+        return x[mask]
+
+    def fill_hist1d(
+        self,
+        quantity: str,
+        data: ak.Array | np.ndarray,
+        weight: ak.Array | np.ndarray | None = None,
+        variation: str | None = "nominal",
+    ) -> HistogramProcessor:
+        if variation is None:
+            variation = "nominal"
+
+        if self._current_masks is None:
+            return super().fill_hist1d(quantity, data, weight=weight, variation=variation)
+
+        for name, mask in self._current_masks.items():
+            if not mask.any():
+                continue
+
+            sub_weight = None if (name in self.data_labels) else self._apply_mask(weight, mask)
+            self._label_collections[name].fill_1d(
+                quantity,
+                self._apply_mask(data, mask),
+                weight=sub_weight,
+                variation=variation,
+            )
+
+        return self
+
+    def fill_histNd(
+        self,
+        quantity: str,
+        data_lst: list[ak.Array | np.ndarray],
+        weight: ak.Array | np.ndarray | None = None,
+        variation: str | None = "nominal",
+    ) -> HistogramProcessor:
+        if variation is None:
+            variation = "nominal"
+
+        if self._current_masks is None:
+            return super().fill_histNd(quantity, data_lst, weight=weight, variation=variation)
+
+        for name, mask in self._current_masks.items():
+            if not mask.any():
+                continue
+
+            sub_weight = None if (name in self.data_labels) else self._apply_mask(weight, mask)
+            self._label_collections[name].fill_Nd(
+                quantity,
+                [self._apply_mask(d, mask) for d in data_lst],
+                weight=sub_weight,
+                variation=variation,
+            )
+
+        return self
+
+    def _per_label_save_name(self, save_name: str, label_name: str) -> str:
+        if not self._DS_ID_PATTERN.search(save_name):
+            # fallback: no `_ds_<name>_id_` slot to substitute (e.g. the
+            # processor was saved from outside `ColumnarEventLoop`)
+            return f"{save_name}_{label_name}"
+
+        return self._DS_ID_PATTERN.sub(f"_ds_{label_name}_id_", save_name, count=1)
+
+    def save(self, save_path: str, save_name: str) -> None:
+        for label_name, coll in self._label_collections.items():
+            per_label_name = self._per_label_save_name(save_name, label_name)
+            coll.save_hists(f"{save_path}/{per_label_name}_hists.p")
+
+    def finalize(self) -> None:
+        self.delta_time, self.delta_n = 0.0, {}
+        for coll in self._label_collections.values():
+            coll.reset()
+
+        self.hists_collection.reset()
+
+
 def _match_edge(e: float, edges: np.ndarray) -> int:
     if np.isinf(e):
         idx = np.flatnonzero(np.isinf(edges) & (np.sign(edges) == np.sign(e)))

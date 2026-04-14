@@ -622,6 +622,7 @@ def get_root_dataloader(
 
     if num_workers == 0:
         dataloader_kwargs.pop("prefetch_factor", None)
+        dataloader_kwargs.pop("multiprocessing_context", None)
 
     root_dataloader = DataLoader(
         root_iterable_dataset,

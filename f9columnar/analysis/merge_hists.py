@@ -65,9 +65,10 @@ class MergedHistsBuilder:
         hist_bins: int | None = None,
         hist_edges: list[float] | np.ndarray | None = None,
     ) -> hist.Hist:
-        # adjust plotting range
+        # adjust plotting range (upper slice bound is exclusive, nudge by eps and +1 to include)
         if hist_range is not None:
-            h = h[hist.loc(hist_range[0]) : hist.loc(hist_range[1])]  # type: ignore[assignment, misc]
+            eps = 1e-9 * (hist_range[1] - hist_range[0])
+            h = h[hist.loc(hist_range[0]) : hist.loc(hist_range[1] - eps) + 1]  # type: ignore[assignment, misc]
 
         # rebin to N bins (uniform)
         if hist_bins is not None:
@@ -147,29 +148,29 @@ class MergedHistsBuilder:
 
             plot_datasets = list(set(plot_datasets))
 
-        filtered_datasets = []
-        for ds in plot_datasets:
-            if ds.lower().startswith("data"):
-                if years is not None:
+        if years is not None:
+            filtered_datasets = []
+            for ds in plot_datasets:
+                if ds.lower().startswith("data"):
                     ds_year = int(ds.split("_")[1])
                     if ds_year in years:
                         filtered_datasets.append(ds)
-            else:
-                filtered_datasets.append(ds)
+                else:
+                    filtered_datasets.append(ds)
 
-        plot_datasets = filtered_datasets
+            plot_datasets = filtered_datasets
 
-        filtered_datasets = []
-        for ds in plot_datasets:
-            if ds.lower().startswith("data") or ds.lower().startswith("signal_"):
-                filtered_datasets.append(ds)
-            else:
-                if campaigns is not None:
+        if campaigns is not None:
+            filtered_datasets = []
+            for ds in plot_datasets:
+                if ds.lower().startswith("data") or ds.lower().startswith("signal_"):
+                    filtered_datasets.append(ds)
+                else:
                     ds_campaign = ds.split("_")[-1]
                     if ds_campaign in campaigns:
                         filtered_datasets.append(ds)
 
-        plot_datasets = filtered_datasets
+            plot_datasets = filtered_datasets
 
         if len(plot_datasets) == 0:
             raise ValueError("No valid datasets found to merge!")
@@ -200,29 +201,15 @@ class MergedHistsBuilder:
         grouped_signals_hists: dict[str, hist.Hist] = {}
 
         for ds_name, ds_hist in dataset_hists.items():
-            if ds_name.lower().startswith("signal_"):
-                is_signal = True
-            else:
-                is_signal = False
+            is_data = ds_name.lower().startswith("data")
+            ds_mc_name = ds_name.split("_MC")[0] if "_MC" in ds_name else ds_name
+            is_signal = plot_signals is not None and ds_mc_name in plot_signals
 
-            if plot_signals is None and is_signal:
-                continue
-
-            if ds_name.lower().startswith("data"):
-                is_data = True
-            else:
-                is_data = False
-
-            if plot_signals is not None and is_signal:
-                signal_name = ds_name.split("_MC")[0]
-
-                if signal_name not in plot_signals:
-                    continue
-
-                if signal_name not in grouped_signals_hists:
-                    grouped_signals_hists[signal_name] = copy.deepcopy(ds_hist)
+            if is_signal:
+                if ds_mc_name not in grouped_signals_hists:
+                    grouped_signals_hists[ds_mc_name] = copy.deepcopy(ds_hist)
                 else:
-                    grouped_signals_hists[signal_name] += ds_hist
+                    grouped_signals_hists[ds_mc_name] += ds_hist
 
             elif is_data:
                 if "data" not in grouped_data_hists:
@@ -231,8 +218,6 @@ class MergedHistsBuilder:
                     grouped_data_hists["data"] += ds_hist
 
             else:
-                ds_mc_name = ds_name.split("_MC")[0]
-
                 if ds_mc_name not in grouped_samples_hists:
                     grouped_samples_hists[ds_mc_name] = copy.deepcopy(ds_hist)
                 else:

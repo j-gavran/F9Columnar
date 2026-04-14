@@ -4,7 +4,10 @@ from pathlib import Path
 
 from f9columnar.analysis.utils import get_year_from_campaign
 
-_DATASET_PATTERN = re.compile(r"f9col_(?:(?P<dataset>.+?)_)?(?P<campaign>MC\d{2}[a-z]|Data_\d{2})_.+?_\d+_.*")
+_F9COL_DATASET_PATTERN = re.compile(r"f9col_(?:(?P<dataset>.+?)_)?(?P<campaign>MC\d{2}[a-z]|Data_\d{2})_.+?_\d+_.*")
+
+_TN_MERGED_DATASET_PATTERN = re.compile(r"(?P<dataset>[^.]+)\.(?P<variation>[^.]+)\.root")
+_TN_DATASET_PATTERN = re.compile(r"TN_.+?_(?P<variation>[A-Z][a-zA-Z0-9]+)_(?P<dataset>.+)_job_\d+")
 
 
 def extract_dsid_from_file(file_name: str) -> int | None:
@@ -62,17 +65,18 @@ def extract_process_name(name: str, job_name: str) -> str:
 @dataclass(frozen=True)
 class ParsedJobDatasetInfo:
     dataset: str
-    is_data: bool
-    year: int
+    is_data: bool | None
+    year: int | None
     campaign: str | None
+    is_alt: bool = False
 
     @property
     def name(self) -> str:
         return f"{self.dataset}_{self.campaign}" if self.campaign else self.dataset
 
 
-def extract_dataset_from_job(file_name: str) -> ParsedJobDatasetInfo | None:
-    match = _DATASET_PATTERN.search(Path(file_name).name)
+def _f9col_extract_dataset_from_job(file_name: str) -> ParsedJobDatasetInfo | None:
+    match = _F9COL_DATASET_PATTERN.search(Path(file_name).name)
 
     if match:
         dataset = match.group("dataset")
@@ -95,5 +99,47 @@ def extract_dataset_from_job(file_name: str) -> ParsedJobDatasetInfo | None:
             dataset = f"Data_{year}"
 
         return ParsedJobDatasetInfo(dataset=dataset, is_data=is_data, year=year, campaign=campaign_name)
+
+    return None
+
+
+def _tn_merged_extract_dataset_from_job(file_name: str) -> ParsedJobDatasetInfo | None:
+    alt_match = _TN_MERGED_DATASET_PATTERN.search(Path(file_name).name)
+
+    if alt_match:
+        dataset = alt_match.group("dataset")
+        is_data = "data." in Path(file_name).name.lower()
+        return ParsedJobDatasetInfo(dataset=dataset, is_data=is_data, year=None, campaign=None, is_alt=True)
+
+    return None
+
+
+def _tn_extract_dataset_from_job(file_name: str) -> ParsedJobDatasetInfo | None:
+    parent_dir = Path(file_name).parent.name
+    match = _TN_DATASET_PATTERN.search(parent_dir)
+
+    if match:
+        dataset = match.group("dataset")
+        is_data = f"_{dataset}_".lower() == "_data_" or dataset.lower() == "data"
+        return ParsedJobDatasetInfo(dataset=dataset, is_data=is_data, year=None, campaign=None)
+
+    return None
+
+
+def extract_dataset_from_job(file_name: str) -> ParsedJobDatasetInfo | None:
+    main_match = _f9col_extract_dataset_from_job(file_name)
+
+    if main_match is not None:
+        return main_match
+
+    tn_merged_match = _tn_merged_extract_dataset_from_job(file_name)
+
+    if tn_merged_match is not None:
+        return tn_merged_match
+
+    tn_match = _tn_extract_dataset_from_job(file_name)
+
+    if tn_match is not None:
+        return tn_match
 
     return None
