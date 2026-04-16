@@ -198,6 +198,7 @@ class Hdf5WriterProcessor(Processor):
         max_workers: int | None = None,
         append: bool = False,
         varlen: bool = False,
+        enforce_varlen_max_length: bool = False,
         valid: bool | dict[str, tuple[str, list[int]]] | None = None,
         extra_metadata: dict[str, Any] | None = None,
         **hdf5_kwargs,
@@ -248,6 +249,9 @@ class Hdf5WriterProcessor(Processor):
         varlen : bool, optional
             If True, jagged arrays will be saved as packed arrays with an additional dataset for the sequence lengths.
             If False (default), jagged arrays will be saved as padded arrays with a fixed maximum length.
+        enforce_varlen_max_length : bool, optional
+            If True, enforces that the maximum length of varlen arrays does not exceed the specified max_lengths.
+            If False (default), varlen arrays can have any length.
         valid : bool | dict[str, tuple[str, list[int]]] | None, optional
             Controls writing an extra boolean "valid" column inside each jagged object struct:
             - `None` (default): nothing is written.
@@ -307,6 +311,7 @@ class Hdf5WriterProcessor(Processor):
         self.full_metadata = full_metadata
         self.append = append
         self.varlen = varlen
+        self.enforce_varlen_max_length = enforce_varlen_max_length
         self.extra_metadata = extra_metadata
 
         self.valid = valid
@@ -703,7 +708,7 @@ class Hdf5WriterProcessor(Processor):
 
             column = arrays[field_name]
 
-            if max_length is not None:
+            if max_length is not None and self.enforce_varlen_max_length:
                 column = column[:, :max_length]
 
             if cu_seqlens is None:
