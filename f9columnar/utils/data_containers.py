@@ -365,10 +365,10 @@ class WeightedBatch:
     def _apply_varlen(
         self, indexer: np.ndarray | torch.Tensor | slice, culens: np.ndarray | torch.Tensor
     ) -> WeightedBatch:
-        # slice event-level fields (y, w, y_aux) normally
+        # slice event-level fields (y, w) normally
         kwargs: dict[str, Any] = {}
-        for name, val in self._iter_optional():
-            kwargs[name] = val[indexer] if val is not None else None
+        kwargs["y"] = self.y[indexer] if self.y is not None else None
+        kwargs["w"] = self.w[indexer] if self.w is not None else None
 
         # culens has N+1 entries for N events, extend the indexer to include the end boundary
         if isinstance(indexer, slice):
@@ -381,6 +381,9 @@ class WeightedBatch:
         packed_start, packed_stop = int(sub_culens[0]), int(sub_culens[-1])
         kwargs["X"] = self.X[packed_start:packed_stop]
         kwargs["culens"] = sub_culens - sub_culens[0]
+
+        # y_aux is particle-level (same as X) when culens is present
+        kwargs["y_aux"] = self.y_aux[packed_start:packed_stop] if self.y_aux is not None else None
 
         for name, val in self._iter_extra():
             kwargs[name] = val[indexer] if val is not None else None

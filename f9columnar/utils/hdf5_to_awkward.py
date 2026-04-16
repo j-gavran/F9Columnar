@@ -99,6 +99,10 @@ class WeightedDatasetBatchToAwkward(Processor):
 
         fields = {col: ak.unflatten(X[:, i], counts) for i, col in enumerate(cols)}
 
+        if wb.y_aux is not None:
+            y_aux = self._to_numpy(wb.y_aux).astype(np.bool_)
+            fields[f"_valid_{ds_name}"] = ak.unflatten(y_aux, counts)
+
         return ak.zip(fields)
 
     def _padded_to_ak(self, ds_name: str, wb: WeightedBatch) -> ak.Array | None:
@@ -117,6 +121,11 @@ class WeightedDatasetBatchToAwkward(Processor):
         flat = X[valid_mask]  # (sum(counts), F)
 
         fields = {col: ak.unflatten(flat[:, i], counts) for i, col in enumerate(cols)}
+
+        if wb.y_aux is not None:
+            y_aux = self._to_numpy(wb.y_aux).astype(np.bool_)
+            fields[f"_valid_{ds_name}"] = ak.unflatten(y_aux[valid_mask], counts)
+
         return ak.zip(fields)
 
     def run(self, arrays: Any) -> dict[str, Any]:

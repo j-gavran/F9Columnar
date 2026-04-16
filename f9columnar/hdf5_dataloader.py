@@ -882,9 +882,14 @@ class DefaultSetupFn:
                 self._cleanup()
                 return None
 
-            X, w, culens = self._apply_unmapped_mask(X, w, culens)
             if y_aux is not None and self._is_unmapped:
-                y_aux = y_aux[self._mask_unmapped]
+                if culens is not None:
+                    lengths = np.diff(culens).astype(np.int64)
+                    y_aux = y_aux[np.repeat(self._mask_unmapped, lengths)]  # type: ignore[call-overload]
+                else:
+                    y_aux = y_aux[self._mask_unmapped]
+
+            X, w, culens = self._apply_unmapped_mask(X, w, culens)
 
             had_labels = y is not None
             X, y, w = self._apply_imbalanced_sampler(X, y, w)  # sets self._resampled_indices
@@ -892,14 +897,22 @@ class DefaultSetupFn:
                 self._cleanup()
                 return None
 
-            culens, X = self._apply_resampled_indices(X, culens)
             if y_aux is not None and self._is_resampled:
-                y_aux = y_aux[self._resampled_indices]
+                if culens is not None:
+                    _, y_aux = make_packed_batch(self._resampled_indices, culens, y_aux)  # type: ignore[arg-type]
+                else:
+                    y_aux = y_aux[self._resampled_indices]
+
+            culens, X = self._apply_resampled_indices(X, culens)
 
             X = self._ensure_X(ds_name, X, y, w)
-            X, y, w, culens = self._apply_shuffle(X, y, w, culens)  # sets self._shuffle_idx
             if y_aux is not None and self._is_shuffled:
-                y_aux = y_aux[self._shuffle_idx]
+                if culens is not None:
+                    _, y_aux = make_packed_batch(self._shuffle_idx, culens, y_aux)  # type: ignore[arg-type]
+                else:
+                    y_aux = y_aux[self._shuffle_idx]
+
+            X, y, w, culens = self._apply_shuffle(X, y, w, culens)  # sets self._shuffle_idx
 
             batch[ds_name] = WeightedBatch(X, y, w, y_aux=y_aux, culens=culens)
 

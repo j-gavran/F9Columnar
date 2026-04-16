@@ -7,7 +7,7 @@ import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Type
+from typing import Any, Callable, Type
 
 import yaml
 
@@ -840,6 +840,7 @@ class PreselectionPhysicsAnalysis:
         stage: str | None = None,
         varlen_to_padded: bool = False,
         combine_varlen_objects: bool = False,
+        setup_fn: Callable | None = None,
     ) -> None:
         self.hdf5_info_dct = {
             "column_names": column_names,
@@ -847,6 +848,7 @@ class PreselectionPhysicsAnalysis:
             "stage": stage,
             "varlen_to_padded": varlen_to_padded,
             "combine_varlen_objects": combine_varlen_objects,
+            "setup_fn": setup_fn,
         }
 
     @staticmethod
@@ -940,6 +942,7 @@ class PreselectionPhysicsAnalysis:
                     column_names=self.hdf5_info_dct["column_names"],
                     stage_split_piles=self.hdf5_info_dct["stage_split_piles"],
                     stage=self.hdf5_info_dct["stage"],
+                    setup_fn=self.hdf5_info_dct.get("setup_fn", None),
                     dataset_kwargs={
                         "varlen_to_padded": self.hdf5_info_dct["varlen_to_padded"],
                         "combine_varlen_objects": self.hdf5_info_dct["combine_varlen_objects"],

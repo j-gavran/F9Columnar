@@ -587,6 +587,72 @@ class MLDiscriminants:
         return out
 
 
+class ValidProcessor(Processor):
+    """Compute or propagate per-object `_valid_{obj_name}` masks on an awkward array.
+
+    When data comes from HDF5 (via `WeightedDatasetBatchToAwkward`), the
+    `_valid_` fields are already present and this processor is a no-op.
+
+    When data comes from ROOT, the processor creates the masks from scratch:
+    all non-padding slots are marked valid, optionally AND-ed with a type-field
+    filter identical to the one used by `Hdf5WriterProcessor`.
+
+    Parameters
+    ----------
+    object_names : list[str]
+        Names of the jagged object datasets (e.g. `["jets", "electrons", "muons"]`).
+    valid_type_fields : dict[str, dict[str, Any]] | None
+        Per-object type-field filtering config.  Each key is an object name (or
+        prefix) mapping to `{"type_field": str, "values": list[int]}`.
+    """
+
+    def __init__(
+        self,
+        object_names: list[str],
+        valid_type_fields: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
+        super().__init__(name="ValidProcessor")
+        self.object_names = object_names
+        self.valid_type_fields = valid_type_fields or {}
+
+    def _type_spec(self, obj_name: str) -> tuple[str, list[int]] | None:
+        for key, spec in self.valid_type_fields.items():
+            if obj_name == key or obj_name.startswith(key):
+                return spec["type_field"], spec["values"]
+        return None
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        for obj_name in self.object_names:
+            valid_field = f"_valid_{obj_name}"
+
+            if obj_name not in ak.fields(arrays):
+                continue
+
+            # HDF5 path: _valid_ field already attached by WeightedDatasetBatchToAwkward
+            obj = arrays[obj_name]
+            if valid_field in ak.fields(obj):
+                continue
+
+            # ROOT path: build valid from scratch
+            ref_col = ak.fields(obj)[0]
+            valid_jagged = ak.values_astype(ak.ones_like(obj[ref_col]), np.bool_)
+
+            spec = self._type_spec(obj_name)
+            if spec is not None:
+                type_field, keep_values = spec
+                type_values = obj[type_field]
+
+                type_mask = type_values == keep_values[0]
+                for v in keep_values[1:]:
+                    type_mask = type_mask | (type_values == v)
+
+                valid_jagged = valid_jagged & type_mask
+
+            arrays[obj_name, valid_field] = valid_jagged
+
+        return {"arrays": arrays}
+
+
 class MLScoreProcessor(Processor):
     def __init__(
         self,
@@ -693,6 +759,7 @@ class MLScoreProcessor(Processor):
         self, arrays: ak.Array, object_names: list[str], use_varlen: bool
     ) -> tuple[list[torch.Tensor], dict[str, Any]]:
         Xs: list[torch.Tensor] = []
+        valid: list[torch.Tensor] = []
         all_culens: list[torch.Tensor] = []
 
         for ds_name in object_names:
@@ -705,6 +772,9 @@ class MLScoreProcessor(Processor):
             missing = [col for col in obj_columns if col not in source.fields]
             if len(missing) > 0:
                 raise RuntimeError(f"Missing required object columns for dataset '{ds_name}': {missing}")
+
+            valid_field = f"_valid_{ds_name}"
+            has_valid = valid_field in source.fields
 
             if use_varlen:
                 culens_np, packed_first = ak_pack(source[obj_columns[0]])
@@ -723,6 +793,12 @@ class MLScoreProcessor(Processor):
                 X = self._validate_feature_shape(ds_name, X)
                 Xs.append(X)
                 all_culens.append(torch.from_numpy(culens_np.astype(np.int32)))
+
+                if has_valid:
+                    _, packed_valid = ak_pack(source[valid_field])
+                    valid.append(torch.from_numpy(packed_valid.astype(np.bool_)))
+                else:
+                    valid.append(torch.ones(X.shape[0], dtype=torch.bool))
             else:
                 ds_col = self.selection[ds_name]
                 max_length = ds_col.max_length
@@ -742,12 +818,20 @@ class MLScoreProcessor(Processor):
                 X = self._validate_feature_shape(ds_name, X)
                 Xs.append(X)
 
+                if has_valid:
+                    v = source[valid_field]
+                    if max_length is not None:
+                        v = ak.fill_none(ak.pad_none(v, max_length, clip=True), False)
+                    valid.append(torch.from_numpy(ak.to_numpy(v).astype(np.bool_)))
+                else:
+                    valid.append(~torch.all(X == pad_value, dim=-1))
+
         if len(Xs) == 0:
             raise RuntimeError("Full model inference requires at least one object dataset.")
 
         Xs = self._prepare_tensor_list(Xs)
 
-        kwargs: dict[str, Any] = {}
+        kwargs: dict[str, Any] = {"valid": valid}
         if use_varlen:
             culens_perm, culens = torch_compute_varlen_reorder_perm(all_culens)
             kwargs["culens"] = culens

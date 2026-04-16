@@ -74,11 +74,15 @@ def _server_loop(
     request_queue: mp.Queue,
     response_queues: dict[int, mp.Queue],
     default_response_queue: mp.Queue,
-    models: dict[str, torch.nn.Module],
+    model_conn: Any,
     device: str,
     to_numpy: bool,
 ) -> None:
     """Main loop running in the GPU server process."""
+    # Receive models through the connection (avoids forkserver fd limit)
+    models: dict[str, torch.nn.Module] = model_conn.recv()
+    model_conn.close()
+
     use_cuda = device.startswith("cuda")
 
     if use_cuda:
@@ -149,6 +153,7 @@ class InferenceServer:
         num_workers: int = 0,
         to_numpy: bool = False,
         server_id: str = "default",
+        multiprocessing_context: str | None = None,
     ) -> None:
         """GPU inference server for multiprocessing environments.
 
@@ -188,8 +193,13 @@ class InferenceServer:
             CPU (preserving nested tuple/list/dict structure).
         server_id : str
             Unique identifier for this server instance in the module-level registry.
+        multiprocessing_context : str | None, optional
+            Multiprocessing start method (e.g. `"fork"`, `"forkserver"`, `"spawn"`).
+            If None, uses the default multiprocessing context.
 
         """
+        ctx: Any = mp.get_context(multiprocessing_context)
+
         if num_workers == -1:
             num_workers = os.cpu_count() or 1
 
@@ -205,7 +215,8 @@ class InferenceServer:
 
         # Manager-backed queues are pickle-safe across fork/forkserver contexts
         # *and* across re-pickling via intermediate queues (which raw mp.Queue is not)
-        self._manager = mp.Manager()
+        self._ctx = ctx
+        self._manager = ctx.Manager()
 
         queues = {
             "request": self._manager.Queue(),
@@ -220,7 +231,7 @@ class InferenceServer:
         self._request_counter = itertools.count(1)
         self._counter_lock = threading.Lock()
 
-        self._process: mp.Process | None = None
+        self._process: Any = None
 
     @property
     def _queues(self) -> dict:
@@ -235,19 +246,28 @@ class InferenceServer:
     def start(self) -> None:
         """Start the GPU server process."""
         queues = self._queues
-        self._process = mp.Process(
+        # Use a Pipe to send models after process start, avoiding the forkserver
+        # fd limit (MAXFDS_TO_SEND) that would be hit by large model state dicts
+        parent_conn, child_conn = self._ctx.Pipe()
+        self._process = self._ctx.Process(
             target=_server_loop,
             args=(
                 queues["request"],
                 queues["responses"],
                 queues["default_response"],
-                self._models,
+                child_conn,
                 self._device,
                 self._to_numpy,
             ),
             daemon=True,
         )
         self._process.start()
+
+        child_conn.close()
+
+        parent_conn.send(self._models)
+        parent_conn.close()
+
         logging.info(f"Inference server '{self._server_id}' started (pid={self._process.pid}, device={self._device}).")
 
     @staticmethod
