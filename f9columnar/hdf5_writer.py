@@ -420,6 +420,7 @@ class Hdf5WriterProcessor(Processor):
         metadata["pad_values"] = self.pad_values
         metadata["max_lengths"] = self.max_lengths if self.max_lengths else None
         metadata["varlen"] = self.varlen
+        metadata["enforce_varlen_max_length"] = self.enforce_varlen_max_length
 
         if self.extra_metadata is not None:
             metadata.update(self.extra_metadata)
