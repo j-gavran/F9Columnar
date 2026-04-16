@@ -300,223 +300,257 @@ That's it! After running the event loop, the histograms will be saved in the `re
 
 ### Converting ROOT to HDF5
 
-The library also includes a utility to convert ROOT files to HDF5 format.
+The library includes `Hdf5WriterProcessor` - a processor that converts ROOT ntuples into HDF5 files suitable for ML training. It supports both **flat** (event-level) and **jagged** (variable-length, e.g. per-jet) arrays, with two storage modes for jagged data.
 
-Event shuffling is supported to randomize the order of events in the output HDF5 file. This is particularly useful for machine learning applications where data order can impact training. This is done using a 2-pass shuffling algorithm that is memory efficient and works well with large datasets:
+#### Storage modes
+
+**Padded mode** (`varlen=False`): jagged arrays are stored as fixed-size 2D arrays `(n_events, max_length)`, with short sequences filled using a configurable `pad_value`.
+
+**Variable-length mode** (`varlen=True`): jagged arrays are flattened into 1D packed arrays, with boundaries tracked by a cumulative-lengths dataset (`culens`). For example, an object group `jets` with `culens = [0, 3, 5]` means event 0 owns jets at indices 0-2 and event 1 owns jets at indices 3-4. This avoids wasting space when sequence lengths vary significantly.
+
+#### Pile-based shuffling
+
+Output is split across multiple HDF5 "pile" files (`p0.hdf5`, `p1.hdf5`, ..., `p{n-1}.hdf5`). During writing, each chunk of events is assigned to a pile either randomly (`pile_assignment="random"`) or in round-robin order (`pile_assignment="deque"`). During reading, piles are loaded independently - the ML dataloader shuffles within each pile, giving efficient pseudo-random access without loading the full dataset into memory.
 
 ```
 -- writing step --
-create empty datasets called piles p[0], p[1], ..., p[n - 1]
-for step size of events x from a root file i do
-    for chunk size c of events x do
-        j ← random integer in [0, n - 1]
-        append c to p[j]
+for batch of events from ROOT file do
+    for chunk of size chunk_shape in batch do
+        j <- pile index (random or round-robin)
+        append chunk to pile p[j]
 
 -- reading step --
-for j in [n1, n2] where 0 ≤ n1 < n2 and n1 < n2 ≤ n do
-    read all events from p[j] into memory
-    shuffle p[j] in memory
-    for batch size of events x in p[j] do
-        yield x to DataLoader
+for pile p[j] in selected range do
+    load p[j], shuffle in memory
+    yield batches to DataLoader
 ```
 
-Below is an example of how to use the [writing utility](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/blob/main/f9columnar/ml/hdf5_writer.py?ref_type=heads#L134). In the example, the dataloader loop is abstracted away using the `ColumnarEventLoop` class.
+#### Valid masks
+
+The writer can produce a boolean `valid` column inside each jagged object struct. When `valid=True`, slots holding real data are marked `True` and padding slots are `False`. Passing a dict (e.g. `valid={"jets": ("jet_type", [2])}`) additionally filters by a type field - only slots where `jet_type == 2` are marked valid.
+
+#### Example usage
+
+`Hdf5WriterProcessor` is a regular `Processor` that runs inside the processor graph (alongside any custom transformation processors) rather than as a separate postprocessor:
 
 ```python
-from f9columnar.ml.hdf5_writer import Hdf5WriterPostprocessor
+from f9columnar.dataset_builder import RootPhysicsDataset
+from f9columnar.hdf5_writer import Hdf5WriterProcessor
+from f9columnar.processors import CheckpointProcessor, ProcessorsGraph
+from f9columnar.run import ColumnarEventLoop
 
-# we will make a linear chain of processors
+# build the processor graph -- the writer sits in the chain like any other processor
 analysis_graph = ProcessorsGraph()
 analysis_graph.add(
     CheckpointProcessor("input"),
-    *analysis_collection.as_list(), # add a collection of processors that do some calculations
-    CheckpointProcessor("output", save_arrays=True), # save arrays at the end of the chain for the hdf5 writer
+    *analysis_collection.as_list(),  # custom processors (weights, labels, scaling, ...)
+    Hdf5WriterProcessor(
+        output_files_path="output/hdf5/",
+        flat_column_names=["ptl1", "ptl2", "mll", "weights", "label_type"],
+        jagged_column_names={
+            "jets": ["jet_e", "jet_pt", "jet_eta", "jet_phi"],
+        },
+        default_chunk_shape=32,
+        max_lengths={"jets": 15},
+        pad_values={"jets": 999.0},
+        n_piles=256,
+        pile_assignment="random",
+        enforce_dtypes={"nbjets": "int64"},
+        varlen=True,                   # use variable-length storage
+        enforce_varlen_max_length=False,
+        valid={"jets": ("jet_type", [2])},  # per-slot valid mask filtered by jet_type
+        extra_metadata={"scale": {"jet_e": 1.0e-3}},
+    ),
+    CheckpointProcessor("output", save_arrays=True),
 )
 analysis_graph.chain()
-analysis_graph.draw("hdf_analysis_graph.pdf")
 
-# create the hdf5 writer postprocessor
-# a postprocessor is a special processor that runs after the main processor graph and is executed in the main process
-# ProcessorsGraph can be thought of as a map step and PostprocessorsGraph as a reduce step
-hdf5_writer = Hdf5WriterPostprocessor(
-    output_file,
-    flat_column_names=["tau_vis_mass"], # flat columns to save
-    jagged_column_names=None, # jagged columns to save, pads extra values with a pad value if needed
-    chunk_shape=512, # shape of chunks to write to hdf5 file
-    n_piles=1024, # number of piles to use for shuffling
-    pile_assignment="random", # how to assign events to piles, random or deque
-    merge_piles=False, # merge piles into a single hdf5 file at the end
-    enforce_dtypes=None, # enforce specific dtypes for columns
-    save_node="output", # name of the node in the processor graph to save arrays from
-)
-
-# create a linear chain of postprocessors
-postprocessors_graph = PostprocessorsGraph()
-postprocessors_graph.add(
-    CheckpointPostprocessor("input"),
-    hdf5_writer,
-)
-postprocessors_graph.chain()
-postprocessors_graph.draw("hdf_post_analysis_graph.pdf")
-
-# we can make a root dataset for MC and data files lists
-data_dataset = RootPhysicsDataset(f"Data", [str(f) for f in data_files], is_data=True)
-mc_dataset = RootPhysicsDataset(f"MC", [str(f) for f in mc_files], is_data=False)
-
-# get the branch filter from the analysis collection to not load unnecessary branches
-branch_filter = analysis_collection.branch_name_filter
-
-# setup the data dataloader
-data_dataset.setup_dataloader(**dataloader_config)
-data_dataset.init_dataloader(processors=analysis_graph)
-
-# setup the mc dataloader
+# create ROOT datasets
+mc_dataset = RootPhysicsDataset("MC", [str(f) for f in mc_files], is_data=False)
 mc_dataset.setup_dataloader(**dataloader_config)
 mc_dataset.init_dataloader(processors=analysis_graph)
 
-# run the DataLoader event loop over batches of events for both datasets
+# run the event loop
 event_loop = ColumnarEventLoop(
-    mc_datasets=[mc_dataset], # supports multiple datasets
-    data_datasets=[data_dataset], # supports multiple datasets
-    postprocessors_graph=postprocessors_graph,
-    fit_postprocessors=True,
+    mc_datasets=[mc_dataset],
+    data_datasets=None,
     cut_flow=False,
 )
-event_loop.run() # iterates over batches of events in both datasets
-
-postprocessors_graph["hdf5WriterPostprocessor"].close() # close the file handles
+event_loop.run(mc_only=True)
 ```
 
-Note that variables ending with `*_type` have a special meaning in the HDF5 writer. For example, a variable named `label_type` can be used to determine the type of the event (e.g., signal or background) and will be saved as a column in the HDF5 file. This is useful for classification tasks in machine learning. Another special variable is `weights`, which will be used to store event weights in the HDF5 file. These special variables help in organizing and utilizing the data effectively for training machine learning models.
+#### Output HDF5 structure
+
+Each pile file (`p0.hdf5`, ...) contains:
+
+```
+/events                  # flat event-level structured array (n_events,)
+    fields: ptl1, ptl2, mll, weights, label_type, ...
+
+/jets                    # varlen: packed 1D (total_jets,) | padded: 2D (n_events, max_length)
+    fields: jet_e, jet_pt, jet_eta, jet_phi, valid
+
+/jets_culens             # varlen only: (n_events+1,) cumulative offsets
+                         # jets[culens[i]:culens[i+1]] = jets for event i
+
+/metadata                # JSON string
+```
 
 ### Feature scaling
 
-The library also includes a utility to scale the entire HDF5 dataset using sklearn scalers. This is particularly useful for machine learning applications where feature scaling can improve model performance.
+`DatasetScaler` fits sklearn-based scalers over HDF5 datasets produced by the conversion step. It handles numerical and categorical features separately, iterating over the HDF5 dataloader in batches so that scaling works on datasets that don't fit in memory.
+
+#### Numerical scalers
+
+The following numerical scaler types are supported (passed as `numer_scaler_type`):
+
+| Type | sklearn class | Supports partial fit | NN scaler |
+|---|---|---|---|
+| `"minmax"` | `MinMaxScaler` | yes | `NNMinMaxScaler` |
+| `"maxabs"` | `MaxAbsScaler` | yes | - |
+| `"standard"` | `StandardScaler` | yes | `NNStandardScaler` |
+| `"robust"` | `RobustScaler` | no | - |
+| `"quantile"` | `QuantileTransformer` | no | - |
+| `"power"` | `PowerTransformer` | no | - |
+| `"logit"` | `MinMaxScaler` -> `LogitTransform` | yes | `NNLogitScaler` |
+| `"standard_logit"` | `MinMaxScaler` -> `LogitTransform` -> `StandardScaler` | yes | `NNStandardLogitScaler` |
+
+When a scaler does not support partial fit, all events (up to `n_max`) are accumulated before fitting. Scalers that support partial fit are updated incrementally per batch.
+
+#### Categorical scaler
+
+Setting `categ_scaler_type="categorical"` enables a custom `CategoricalFeatureScaler` (a `LabelEncoder` variant that supports partial fitting). It maps each unique category value to a consecutive integer per column, and can be updated incrementally as new batches arrive.
+
+Either scaler can be disabled by passing `None` for its type. At least one must be enabled.
+
+#### Example usage
 
 ```python
 from f9columnar.ml.dataset_scaling import DatasetScaler
 
 ds_scaler = DatasetScaler(
-    files, # list of hdf5 files
-    scaler_type, # minmax, maxabs, standard, robust, quantile, power, logit, standard_logit
-    features, # names of the features to scale
-    scaler_save_path=save_path,
-    n_max=None, # maximum number of events to use for fitting the scaler if the scaler does not have partial fit
-    extra_hash="", # extra string to add to the hash of the scaler
-    scaler_kwargs=scaler_kwargs, # kwargs for the scaler
-    dataloader_kwargs=dataloader_kwargs, # kwargs for the dataloader
+    files=hdf5_files,                  # list of HDF5 pile files
+    column_names=feature_columns,      # columns to scale
+    numer_scaler_type="standard",      # numerical scaler type (or None to disable)
+    categ_scaler_type="categorical",   # categorical scaler type (or None to disable)
+    scaler_save_path=save_path,        # directory to save fitted scalers
+    n_max=1_000_000,                   # max events for non-partial-fit scalers (None = all)
+    extra_hash="v2",                   # optional string appended to scaler filename
+    scaler_kwargs={},                  # extra kwargs passed to the sklearn scaler
+    dataset_kwargs={},                 # kwargs for the HDF5 dataset
+    dataloader_kwargs={},              # kwargs for the PyTorch DataLoader
 )
 ds_scaler.feature_scale()
 ```
 
-The result will be a pickle file with the fitted scaler object that can be used in the HDF5 ML DataLoader as:
+This produces pickle files with fitted scaler objects (one per dataset, per scaler type). To use them at training time with the HDF5 ML DataLoader:
 
 ```python
-feature_scaling_kwargs = {
-    "scaler_type": scaler_type,
-    "scaler_path": save_path, # where the scaler was saved
-    "scalers_extra_hash": "",
+dataset_kwargs = {
+    "scaler_type": "standard",
+    "scaler_path": save_path,
+    "scalers_extra_hash": "v2",
 }
-dataset_kwargs = dataset_kwargs | feature_scaling_kwargs
 ```
 
-Note that categorical features use a custom `LabelEncoder` that supports partial fitting and can be used in an online fashion.
+For jagged (3D) data, `DatasetScaler` automatically computes a padding mask from the configured `pad_value` so that padded slots are excluded from the scaler fit.
+
+#### NN scalers (torch nn.Module wrappers)
+
+The fitted sklearn scalers are saved as pickle files, but at inference time (and during training) you typically want pure PyTorch operations that live inside the model graph. `nn_scalers.py` provides `nn.Module` wrappers that extract the fitted statistics from sklearn scalers and register them as non-trainable buffers, so they move with the model across devices and are included in `state_dict` / ONNX exports.
+
+Each scaler provides both `forward()` (scale) and `inverse()` (unscale) methods.
+
+The composite `NNDatasetScaler` wraps all per-dataset scalers into a single module. It takes a `NumerCategDatasetScaler` (the fitted scaler utility) and a `ColumnSelection` (which columns are numerical vs categorical), and applies the correct scaler to the correct feature columns of each dataset (events, jets, electrons, ...):
+
+```python
+from f9columnar.ml.nn_scalers import NNDatasetScaler
+
+nn_scaler = NNDatasetScaler(scaler_util, selection)
+
+# forward: raw features -> scaled features
+X_events_scaled, Xs_scaled = nn_scaler(X_events, [X_jets, X_electrons])
+
+# inverse: scaled features -> raw features
+X_events_raw, Xs_raw = nn_scaler.inverse(X_events_scaled, Xs_scaled)
+```
+
+Padded rows are preserved - the scaler computes a padding mask before applying transforms and restores the pad value afterwards.
 
 ### HDF5 ML DataLoader
 
-We will use PyTorch Lightning to demonstrate how to use the [Hdf5IterableDataset](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/blob/main/f9columnar/hdf5_dataloader.py?ref_type=heads#L375) in a training loop.
+The library provides `LightningHdf5DataModule` - a PyTorch Lightning `DataModule` that wraps the HDF5 pile-based dataloader for training, validation, and test stages.
+
+#### Pile-based stage splitting
+
+The pile files produced by the conversion step are split across stages using `stage_split_piles`. Each stage gets a disjoint subset of piles. You can specify either explicit pile index lists or just the number of piles per stage (assigned in order):
 
 ```python
-from typing import Any, Callable
+# explicit pile indices
+stage_split_piles = {"train": [0, 1, 2, 3], "val": [4, 5], "test": [6, 7]}
 
-import lightning as L
-from torch.utils.data import DataLoader
+# or just counts -- piles are assigned in order
+stage_split_piles = {"train": 512, "val": 128, "test": 128}
+```
 
-from f9columnar.ml.hdf5_ml_dataloader import (
-    WeightedBatch,
-    WeightedBatchType,
-    default_setup_func,
-    get_ml_hdf5_dataloader,
-)
+Shuffling is automatically disabled for non-training stages.
 
-class LightningHdf5DataModule(L.LightningDataModule):
-    def __init__(
-        self,
-        name: str,
-        files: str | list[str],
-        column_names: list[str],
-        stage_split_piles: dict[str, list[int] | int],
-        shuffle: bool = False,
-        collate_fn: Callable[[list[WeightedBatch]], WeightedBatchType] | None = None,
-        dataset_kwargs: dict[str, Any] | None = None,
-        dataloader_kwargs: dict[str, Any] | None = None,
-    ) -> None:
-        super().__init__()
-        self.dl_name = name
-        self.files = files
-        self.column_names = column_names
-        self.stage_split_piles = stage_split_piles
-        self.shuffle = shuffle
-        self.collate_fn = collate_fn
-        self.dataset_kwargs = dataset_kwargs
-        self.dl_kwargs = dataloader_kwargs
+#### setup_fn and collate_fn
 
-    def _get_dataloader(self, stage: str) -> DataLoader:
-        # returns DataLoader object for the given stage, selection and number of events
-        dl, _, _ = get_ml_hdf5_dataloader(
-            f"{stage} - {self.dl_name}",
-            self.files,
-            self.column_names,
-            stage_split_piles=self.stage_split_piles,
-            stage=stage,
-            shuffle=self.shuffle,
-            collate_fn=self.collate_fn,
-            dataset_kwargs=self.dataset_kwargs,
-            dataloader_kwargs=self.dl_kwargs,
-        )
-        return dl
+Two customization hooks control how raw HDF5 data becomes model input:
 
-    def train_dataloader(self) -> DataLoader:
-        return self._get_dataloader("train")
+- **`setup_fn`**: a pile-level transform `(StackedDatasets, Hdf5Iterator) -> WeightedDatasetBatch | None` that runs inside each DataLoader worker. It converts the raw stacked datasets into a `WeightedDatasetBatch` (containing `X`, `y`, `w`, `y_aux` tensors). Defaults to `DefaultSetupFn()` if not provided.
+- **`collate_fn`**: a batch-level transform `(WeightedDatasetBatch, dict) -> Any` that extracts the final tensors from the batch. This runs in the main process.
 
-    def val_dataloader(self) -> DataLoader:
-        return self._get_dataloader("val")
+#### Per-stage batch sizes
 
-    def test_dataloader(self) -> DataLoader:
-        return self._get_dataloader("test")
+`dataloader_kwargs` supports per-stage batch size overrides using the `{stage}_batch_size` prefix. The default `batch_size` is used for any stage without an explicit override:
 
-def events_collate_fn(batch: tuple[WeightedDatasetBatch, dict[str, Any]]) -> WeightedBatchType:
-    ds, reports = batch[0]["events"], batch[1]
-    # these are the return values from the DataLoader
+```python
+dataloader_kwargs = {
+    "batch_size": 512,          # default for train
+    "val_batch_size": 2048,     # larger batch for validation
+    "test_batch_size": 2048,    # larger batch for test
+    "num_workers": -1,          # -1 = all available cores
+    "prefetch_factor": 2,
+}
+```
+
+#### Example usage
+
+```python
+from f9columnar.ml.lightning_data_module import LightningHdf5DataModule
+
+def events_collate_fn(batch):
+    ds_batch, reports = batch
+    ds = ds_batch["events"]
     return ds.X, ds.y, ds.w, ds.y_aux, reports
 
-# can additionally pass any kwargs to the dataset and it will be forwarded to the reports dictionary
 dataset_kwargs = {
-    "batch_size": 128, # number of events per batch
-    "imbalanced_sampler": None, # supports oversampling and undersampling
-    "drop_last": True, # drop last incomplete batch
-}
-
-# custom function to process the dataset inside the DataLoader workers
-# the function should be: Callable[[StackedDatasets, MLHdf5Iterator], WeightedDatasetBatch | None]
-dataset_kwargs["setup_func"] = default_setup_func
-
-dataloader_kwargs = {
-    "num_workers": -1, # use all available cores
-    "prefetch_factor": 2, # number of batches to prefetch by each worker
+    "shuffle": True,
+    "drop_last": True,
+    "imbalanced_sampler": None,
 }
 
 dm = LightningHdf5DataModule(
-    dm_name, # name of the datamodule
-    files, # list of hdf5 files
-    features, # names of the features to load (column names in the hdf5 file)
-    stage_split_piles={"train": 512, "test": 256, "val": 256}, # number of piles for each stage
-    shuffle=True, # shuffle events at each epoch
-    collate_fn=events_collate_fn, # collate function to handle batches
-    dataset_kwargs=dataset_kwargs, # kwargs for the dataset
-    dataloader_kwargs=dataloader_kwargs, # kwargs for the dataloader
+    name="ttHcc_2L",
+    files=hdf5_pile_files,
+    column_names=feature_columns,
+    stage_split_piles={"train": 512, "val": 128, "test": 128},
+    step_size=100_000,                  # entries loaded into memory per step (None = all at once)
+    shuffle=True,
+    setup_fn=None,                      # None uses DefaultSetupFn()
+    collate_fn=events_collate_fn,
+    dataset_kwargs=dataset_kwargs,
+    dataloader_kwargs=dataloader_kwargs,
 )
+
+# use with a Lightning Trainer
+trainer = L.Trainer(...)
+trainer.fit(model, datamodule=dm)
 ```
+
+The `selection` property (available after the first dataloader is created) exposes a `ColumnSelection` object with metadata about numerical/categorical column indices, pad values, and column names - useful for configuring downstream model layers.
 
 ## Citation
 
