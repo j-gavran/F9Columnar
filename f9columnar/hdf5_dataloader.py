@@ -21,7 +21,7 @@ from torch.utils.data import DataLoader, IterableDataset
 from f9columnar.ml.imbalanced_sampler import ImbalancedSampler
 from f9columnar.ml.scalers import NumerCategDatasetScaler
 from f9columnar.processors import ProcessorsGraph
-from f9columnar.utils.array_utils import column_stack_structured_array, make_packed_batch, unpack_tensor, unpack_tensors
+from f9columnar.utils.array_utils import column_stack_structured_array, make_packed_batch, unpack_tensor
 from f9columnar.utils.data_containers import (
     FullWeightedBatchType,
     StackedDataset,
@@ -396,12 +396,14 @@ class Hdf5Iterator:
                 pad_value = self.selection[ds_name].pad_value
                 max_length = self.selection[ds_name].max_length
 
+                _, X_padded = unpack_tensor(ds.culens, ds.X, max_length=max_length, pad_value=pad_value)
+
+                # y_aux is used downstream as a validity mask, so padded slots must be 0/False,
+                # regardless of the feature pad_value used for X
                 y_aux_padded: torch.Tensor | None
                 if ds.y_aux is not None and ds.y_aux.shape[0] == ds.X.shape[0]:
-                    _, padded = unpack_tensors(ds.culens, ds.X, ds.y_aux, max_length=max_length, pad_value=pad_value)
-                    X_padded, y_aux_padded = padded
+                    _, y_aux_padded = unpack_tensor(ds.culens, ds.y_aux, max_length=max_length, pad_value=0)
                 else:
-                    _, X_padded = unpack_tensor(ds.culens, ds.X, max_length=max_length, pad_value=pad_value)
                     y_aux_padded = ds.y_aux
 
                 iter_weighted_dataset_batch[ds_name] = WeightedBatch(
