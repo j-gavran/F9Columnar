@@ -200,7 +200,18 @@ def unpack_tensors(
         max_length = int(seq_lengths.max().item())
 
     batch_size = len(cu_seqlens) - 1
-    mask = torch.arange(max_length, device=cu_seqlens.device).unsqueeze(0) < seq_lengths.unsqueeze(1)
+    arange_max = torch.arange(max_length, device=cu_seqlens.device)
+    mask = arange_max.unsqueeze(0) < seq_lengths.unsqueeze(1)
+
+    # when any seq_length > max_length, truncate overflow entries from the packed tensors
+    if bool((seq_lengths > max_length).any()):
+        total_packed = int(cu_seqlens[-1].item())
+        within_event_idx = torch.arange(total_packed, device=cu_seqlens.device) - torch.repeat_interleave(
+            cu_seqlens[:-1], seq_lengths
+        )
+        keep_mask_packed = within_event_idx < max_length
+    else:
+        keep_mask_packed = None
 
     batched_tensors = []
     for tensor in tensors:
@@ -211,7 +222,7 @@ def unpack_tensors(
             device=tensor.device,
             dtype=tensor.dtype,
         )
-        batched_tensor[mask] = tensor
+        batched_tensor[mask] = tensor if keep_mask_packed is None else tensor[keep_mask_packed]
         batched_tensors.append(batched_tensor)
 
     return mask, tuple(batched_tensors)
