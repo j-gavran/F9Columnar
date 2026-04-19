@@ -1004,14 +1004,9 @@ class DefaultSetupFn:
         if len(np.unique(y)) < 2:
             return None, None, w
 
-        if X is not None:
-            X = np.concatenate([X, w[:, None]], axis=1)
-            X, y = self._imbalanced_sampler.fit(X, y)
-            X, w = X[:, :-1], X[:, -1]
-        else:
-            dummy = w[:, None]
-            dummy, y = self._imbalanced_sampler.fit(dummy, y)
-            w = dummy[:, 0]
+        dummy = w[:, None]
+        dummy, y = self._imbalanced_sampler.fit(dummy, y)
+        w = dummy[:, 0]
 
         self._resampled_indices = self._imbalanced_sampler.sampler.sample_indices_
         self._is_resampled = True
