@@ -301,7 +301,7 @@ class MergedHistsPlotter:
                 s_label = switch_on_label(signal_name).latex_name
                 significance_lines.append(rf"Z({s_label}) = {z / scale:.3f}")
 
-                mu_95 = np.inf if z <= 0.0 else scale * 1.645 / z
+                mu_95 = np.inf if z <= 0.0 else scale * 2.0 / z
 
                 if np.isfinite(mu_95):
                     significance_lines.append(rf"$\mu_{{95}}$({s_label}) $\approx$ {mu_95:.3f}")
