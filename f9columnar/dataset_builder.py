@@ -109,6 +109,7 @@ class RootPhysicsDataset(PhysicsDataset):
             processors=processors,
             filter_name=self.dataloader_config.pop("filter_name", None),
             root_files_desc_dct=self.file_desc_dct,
+            step_size_split=self.dataloader_config.pop("step_size_split", False),
             dataloader_kwargs=self.dataloader_config,
         )
 

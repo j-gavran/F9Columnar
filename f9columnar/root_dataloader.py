@@ -148,12 +148,14 @@ class UprootIteratorsDfMaker:
         num_workers: int,
         prepare_num_workers: int | None = None,
         file_entry_ranges: dict[str, tuple[int, int]] | None = None,
+        step_size_split: bool = False,
     ) -> None:
         self.name = name
         self.files, self.key = files, key
         self.num_workers = num_workers
         self.step_size = step_size
         self.file_entry_ranges = file_entry_ranges
+        self.step_size_split = step_size_split
 
         if prepare_num_workers is None:
             self.prepare_num_workers = min(len(files), num_workers)
@@ -215,7 +217,7 @@ class UprootIteratorsDfMaker:
             total_num_entries=total_num_entries,
         )
 
-    def _split(self) -> list[dict[str, list[int]]]:
+    def _prepare_root_files(self) -> RootFiles:
         logging.info("Preparing ROOT files (this may take a while).")
 
         jobs_idx_split = np.array_split(np.arange(len(self.files)), self.prepare_num_workers)
@@ -246,15 +248,20 @@ class UprootIteratorsDfMaker:
 
         self._log_info(root_files.total_file_size, root_files.total_num_entries)
 
-        total_num_entries = root_files.total_num_entries
-        self.total_num_entries = total_num_entries
+        self.total_num_entries = root_files.total_num_entries
         self.entry_ranges_dct = root_files.entry_ranges_dct
+        self.all_num_entries_dct = root_files.num_entries_dct
+
+        return root_files
+
+    def _split(self) -> pd.DataFrame:
+        root_files = self._prepare_root_files()
+        total_num_entries = root_files.total_num_entries
 
         # how many entries each worker will process
         splits = [total_num_entries // self.num_workers] * self.num_workers
         splits[-1] += total_num_entries % self.num_workers
 
-        self.all_num_entries_dct = root_files.num_entries_dct
         num_entries_dct = copy.deepcopy(root_files.num_entries_dct)
 
         # keep track of the start and stop entries for each root file
@@ -298,11 +305,6 @@ class UprootIteratorsDfMaker:
                     num_entries_dct[root_file] -= delta
                     break
 
-        return split_result
-
-    def make(self) -> pd.DataFrame:
-        split_result = self._split()
-
         worker_df: dict[str, list] = {"worker_id": [], "file": [], "start": [], "stop": [], "step_size": []}
 
         check_total = 0
@@ -336,6 +338,37 @@ class UprootIteratorsDfMaker:
             raise ValueError("Total number of entries does not match.")
 
         return pd.DataFrame(worker_df)
+
+    def _make_step_size_split(self) -> pd.DataFrame:
+        root_files = self._prepare_root_files()
+
+        worker_df: dict[str, list] = {"worker_id": [], "file": [], "start": [], "stop": [], "step_size": []}
+
+        chunk_idx, check_total = 0, 0
+        for root_file in root_files.num_entries_dct:
+            range_start, range_stop = self.entry_ranges_dct[root_file]
+            start = range_start
+            while start < range_stop:
+                stop = min(start + self.step_size, range_stop)
+                worker_df["worker_id"].append(chunk_idx % self.num_workers)
+                worker_df["file"].append(f"{root_file}:{self.key}")
+                worker_df["start"].append(start)
+                worker_df["stop"].append(stop)
+                worker_df["step_size"].append(stop - start)
+                check_total += stop - start
+                chunk_idx += 1
+                start = stop
+
+        if check_total != self.total_num_entries:
+            raise ValueError("Total number of entries does not match.")
+
+        return pd.DataFrame(worker_df)
+
+    def make(self) -> pd.DataFrame:
+        if self.step_size_split:
+            return self._make_step_size_split()
+
+        return self._split()
 
 
 class RootLoaderIterator:
@@ -494,6 +527,7 @@ def get_root_dataloader(
     root_files_desc_dct: dict[str, dict[str, Any]] | None = None,
     cached_worker_iterators_df: pd.DataFrame | None = None,
     file_entry_ranges: dict[str, tuple[int, int]] | None = None,
+    step_size_split: bool = False,
     dataloader_kwargs: dict[str, Any] | None = None,
 ) -> tuple[DataLoader, int, pd.DataFrame]:
     """Create a PyTorch DataLoader for reading ROOT files with parallel processing.
@@ -594,6 +628,7 @@ def get_root_dataloader(
             step_size,
             num_workers,
             file_entry_ranges=file_entry_ranges,
+            step_size_split=step_size_split,
         )
         worker_iterators_df = df_maker.make()
     else:
