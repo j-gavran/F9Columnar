@@ -241,6 +241,10 @@ def get_column_selection(hdf5_files: str | list[str], column_names: list[str]) -
                 extra_lst.append(column_name)
                 continue
 
+            if column_name == "valid":
+                extra_lst.append(column_name)
+                continue
+
             if column_name not in type_columns_dct:
                 raise ValueError(f"Column {column_name} not found in dataset {dataset_name}!")
 
