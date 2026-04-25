@@ -129,9 +129,6 @@ class RootFiles:
             self.total_file_size += root_file.file_size
             self.total_num_entries += num_entries
 
-        if self.total_num_entries == 0:
-            raise RuntimeError("No valid ROOT files with entries found!")
-
         return self
 
     def __getitem__(self, file_name: str) -> RootFile:
@@ -529,7 +526,7 @@ def get_root_dataloader(
     file_entry_ranges: dict[str, tuple[int, int]] | None = None,
     step_size_split: bool = False,
     dataloader_kwargs: dict[str, Any] | None = None,
-) -> tuple[DataLoader, int, pd.DataFrame]:
+) -> tuple[DataLoader, int, pd.DataFrame] | None:
     """Create a PyTorch DataLoader for reading ROOT files with parallel processing.
 
     This function sets up an efficient data loading pipeline for ROOT files using
@@ -634,6 +631,10 @@ def get_root_dataloader(
     else:
         df_maker = None
         worker_iterators_df = cached_worker_iterators_df
+
+    if len(worker_iterators_df) == 0:
+        logging.warning(f"No valid ROOT files with entries found for dataset {name}. Returning None.")
+        return None
 
     if df_maker is not None:
         total_num_entries = df_maker.total_num_entries

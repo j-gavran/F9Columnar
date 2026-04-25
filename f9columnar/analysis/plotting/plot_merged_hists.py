@@ -96,6 +96,8 @@ class MergedHistsPlotter:
         yields: bool = False,
         plot_sb: bool = False,
         plot_z: bool = False,
+        sb_yscale: str = "log",
+        z_yscale: str = "log",
         scale_z: float | None = None,
         save_path: str | None = None,
     ) -> tuple[plt.Figure, plt.Axes, plt.Axes | None, str | None]:
@@ -336,12 +338,15 @@ class MergedHistsPlotter:
             if show_sb:
                 ax_sb = fig.add_axes((0, 0, 1, 1))
                 _plot_signal_ratios(ax_sb, "S / B", use_asimov_bin=False)
-                ax_sb.set_yscale("log")
+                if sb_yscale == "log":
+                    ax_sb.set_yscale("log")
                 lower_axes.insert(0, ax_sb)
 
             if show_z:
                 ax_ssqrtb = fig.add_axes((0, 0, 1, 1))
                 _plot_signal_ratios(ax_ssqrtb, r"Asimov $Z_{\mathrm{bin}}$", use_asimov_bin=True)
+                if z_yscale == "log":
+                    ax_ssqrtb.set_yscale("log")
                 if significance_lines:
                     ax_ssqrtb.text(
                         0.03,
@@ -429,6 +434,8 @@ class MergedHistsPlotter:
         yields: bool = False,
         plot_sb: bool = True,
         plot_z: bool = True,
+        sb_yscale: str = "log",
+        z_yscale: str = "log",
         scale_z: float | None = None,
         save_path: str | None = None,
     ) -> str:
@@ -499,6 +506,8 @@ class MergedHistsPlotter:
                         yields=yields,
                         plot_sb=plot_sb,
                         plot_z=plot_z,
+                        sb_yscale=sb_yscale,
+                        z_yscale=z_yscale,
                         scale_z=scale_z,
                     )
 

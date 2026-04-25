@@ -210,6 +210,7 @@ def test_hdf5_read_el_pt(written_hdf5_files: list[str], simple_ntuples: FileData
         assert hdf5_dataset.num_entries == simple_ntuples.total_events
 
     total_batches = 0
+    assert hdf5_dataset.dataloader is not None
     for batch in hdf5_dataset.dataloader:
         total_batches += 1
         assert batch is not None, "Batch is None."
@@ -322,6 +323,7 @@ def _count_batches_and_events(
     hdf5_dataset.setup_dataloader(num_workers=0, step_size=step_size).init_dataloader()
 
     total_batches, total_events = 0, 0
+    assert hdf5_dataset.dataloader is not None
     for batch in hdf5_dataset.dataloader:
         weighted_dataset_batch, _ = batch
         el_batch = weighted_dataset_batch["el"]
@@ -400,6 +402,7 @@ def _iter_varlen_batches(
     hdf5_dataset.setup_dataloader(num_workers=0, step_size=step_size).init_dataloader()
 
     batches = []
+    assert hdf5_dataset.dataloader is not None
     for batch in hdf5_dataset.dataloader:
         weighted_dataset_batch, _ = batch
         batches.append((weighted_dataset_batch["events"], weighted_dataset_batch["el"]))
@@ -490,6 +493,7 @@ def test_padded_no_culens(padded_hdf5_files: list[str]) -> None:
     )
     ds.setup_dataloader(num_workers=0).init_dataloader()
 
+    assert ds.dataloader is not None
     for batch in ds.dataloader:
         weighted_dataset_batch, _ = batch
         el_batch = weighted_dataset_batch["el"]

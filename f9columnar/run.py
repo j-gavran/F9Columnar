@@ -193,6 +193,12 @@ class ColumnarEventLoop:
         iter_total = 0
 
         for dataset in datasets:
+            if dataset.dataloader is None:
+                logging.warning(f"Dataset {dataset.name} has no dataloader. Skipping...")
+                if progress is not None:
+                    progress.update(ds_bar, advance=1)
+                continue
+
             start_time = time.time()
             total = self._iterate_processors(dataset.dataloader, dataset.num_entries, is_data, dataset.name, progress)
 

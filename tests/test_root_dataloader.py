@@ -22,7 +22,7 @@ def test_get_root_dataloader(step_size: int, num_workers: int, simple_ntuples: F
     if num_workers == -1 and (cpu is not None and cpu <= 1):
         pytest.skip("Requires more than 1 CPU core.")
 
-    dl, total, _ = get_root_dataloader(
+    result = get_root_dataloader(
         simple_ntuples.name,
         files=simple_ntuples.files,
         key=simple_ntuples.key,
@@ -31,6 +31,8 @@ def test_get_root_dataloader(step_size: int, num_workers: int, simple_ntuples: F
         processors=None,
         filter_name=_filter_pt_branches,
     )
+    assert result is not None
+    dl, total, _ = result
 
     assert total == simple_ntuples.total_events
 

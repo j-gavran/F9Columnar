@@ -28,7 +28,7 @@ class PhysicsDataset(ABC):
 
         self.file_desc_dct: dict[str, Any] | None = None
         self.dataloader_config: dict[str, Any]
-        self.dataloader: DataLoader
+        self.dataloader: DataLoader | None
         self.num_entries: int
 
     @abstractmethod
@@ -100,7 +100,7 @@ class RootPhysicsDataset(PhysicsDataset):
         return self
 
     def init_dataloader(self, processors: ProcessorsGraph | None = None) -> RootPhysicsDataset:
-        self.dataloader, self.num_entries, _ = get_root_dataloader(
+        dl_return = get_root_dataloader(
             self.name,
             self.root_files,
             key=self.dataloader_config.pop("key"),
@@ -112,6 +112,12 @@ class RootPhysicsDataset(PhysicsDataset):
             step_size_split=self.dataloader_config.pop("step_size_split", False),
             dataloader_kwargs=self.dataloader_config,
         )
+
+        if dl_return is None:
+            self.dataloader = None
+            self.num_entries = 0
+        else:
+            self.dataloader, self.num_entries, _ = dl_return
 
         return self
 
@@ -302,7 +308,7 @@ class NtuplePhysicsDataset(PhysicsDataset):
         else:
             root_file_ranges = None
 
-        self.dataloader, self.num_entries, _ = get_root_dataloader(
+        dl_return = get_root_dataloader(
             self.name,
             root_files,
             key=self.dataloader_config.pop("key"),
@@ -314,6 +320,12 @@ class NtuplePhysicsDataset(PhysicsDataset):
             file_entry_ranges=root_file_ranges,
             dataloader_kwargs=self.dataloader_config,
         )
+
+        if dl_return is None:
+            self.dataloader = None
+            self.num_entries = 0
+        else:
+            self.dataloader, self.num_entries, _ = dl_return
 
         return self
 
@@ -362,7 +374,7 @@ class NtupleMergedPhysicsDataset:
         self.file_desc_dct: dict[str, Any] = {}
 
         self.dataloader_config: dict[str, Any]
-        self.dataloader: DataLoader
+        self.dataloader: DataLoader | None
         self.num_entries: int
 
     def merge(self) -> NtupleMergedPhysicsDataset:
@@ -389,7 +401,7 @@ class NtupleMergedPhysicsDataset:
         dataset_selection = pd.concat(self.dataset_selection)
         root_files = dataset_selection["root_file"].tolist()
 
-        self.dataloader, self.num_entries, _ = get_root_dataloader(
+        dl_return = get_root_dataloader(
             self.name,
             root_files,
             key=self.dataloader_config.pop("key"),
@@ -400,6 +412,12 @@ class NtupleMergedPhysicsDataset:
             root_files_desc_dct=self.file_desc_dct,
             dataloader_kwargs=self.dataloader_config,
         )
+
+        if dl_return is None:
+            self.dataloader = None
+            self.num_entries = 0
+        else:
+            self.dataloader, self.num_entries, _ = dl_return
 
         return self
 

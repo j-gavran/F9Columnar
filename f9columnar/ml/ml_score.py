@@ -18,7 +18,7 @@ class ModelMetadata:
     events_only: bool
     use_varlen: bool
     score_cut: tuple[float, float]
-    ml_mass: float | None
+    ml_mass: float | list[float] | None
 
 
 @dataclass(frozen=True)

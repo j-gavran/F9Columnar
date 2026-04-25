@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from f9columnar.analysis.plotting.colors import get_color, get_uniform_color
+from f9columnar.analysis.plotting.colors import get_color
 
 
 @dataclass(frozen=True)
@@ -23,138 +23,204 @@ def get_label(key: str) -> Label:
     return switch_on_label(key)
 
 
-def switch_on_label(key: str) -> Label:
-    if "typeIIseesaw" in key:
-        seesaw_colors = get_uniform_color("cubehelix", 16)
+_SEESAW_COLORS = {
+    500: "#FFCBA4",
+    600: "#FFB07F",
+    700: "#FF965B",
+    800: "#FF7B36",
+    900: "#FF6112",
+    1000: "#F04C00",
+    1100: "#E03A0C",
+    1200: "#D02818",
+    1300: "#BD1F1F",
+    1400: "#A91A1A",
+    1500: "#951515",
+    1600: "#821010",
+    1700: "#6E0B0B",
+    1800: "#5A0707",
+    1900: "#470404",
+    2000: "#330000",
+}
 
+
+def switch_on_label(key: str) -> Label:
     match key:
-        case "typeIIseesaw_500":
+        case "signal_typeIIseesaw_fast_500":
             return Label(
                 key,
                 "Type-II Seesaw 500 GeV",
                 r"$m_{H^{\pm\pm}}=500$ GeV",
                 is_signal=True,
-                color=seesaw_colors[0].hex,
+                color=_SEESAW_COLORS[500],
             )
-        case "typeIIseesaw_600":
+        case "signal_typeIIseesaw_fast_600":
             return Label(
                 key,
                 "Type-II Seesaw 600 GeV",
                 r"$m_{H^{\pm\pm}}=600$ GeV",
                 is_signal=True,
-                color=seesaw_colors[1].hex,
+                color=_SEESAW_COLORS[600],
             )
-        case "typeIIseesaw_700":
+        case "signal_typeIIseesaw_fast_700":
             return Label(
                 key,
                 "Type-II Seesaw 700 GeV",
                 r"$m_{H^{\pm\pm}}=700$ GeV",
                 is_signal=True,
-                color=seesaw_colors[2].hex,
+                color=_SEESAW_COLORS[700],
             )
-        case "typeIIseesaw_800":
+        case "signal_typeIIseesaw_fast_800":
             return Label(
                 key,
                 "Type-II Seesaw 800 GeV",
                 r"$m_{H^{\pm\pm}}=800$ GeV",
                 is_signal=True,
-                color=seesaw_colors[3].hex,
+                color=_SEESAW_COLORS[800],
             )
-        case "typeIIseesaw_900":
+        case "signal_typeIIseesaw_fast_900":
             return Label(
                 key,
                 "Type-II Seesaw 900 GeV",
                 r"$m_{H^{\pm\pm}}=900$ GeV",
                 is_signal=True,
-                color=seesaw_colors[4].hex,
+                color=_SEESAW_COLORS[900],
             )
-        case "typeIIseesaw_1000":
+        case "signal_typeIIseesaw_fast_1000":
             return Label(
                 key,
                 "Type-II Seesaw 1000 GeV",
                 r"$m_{H^{\pm\pm}}=1000$ GeV",
                 is_signal=True,
-                color=seesaw_colors[5].hex,
+                color=_SEESAW_COLORS[1000],
             )
-        case "typeIIseesaw_1100":
+        case "signal_typeIIseesaw_fast_1100":
             return Label(
                 key,
                 "Type-II Seesaw 1100 GeV",
                 r"$m_{H^{\pm\pm}}=1100$ GeV",
                 is_signal=True,
-                color=seesaw_colors[6].hex,
+                color=_SEESAW_COLORS[1100],
             )
-        case "typeIIseesaw_1200":
+        case "signal_typeIIseesaw_fast_1200":
             return Label(
                 key,
                 "Type-II Seesaw 1200 GeV",
                 r"$m_{H^{\pm\pm}}=1200$ GeV",
                 is_signal=True,
-                color=seesaw_colors[7].hex,
+                color=_SEESAW_COLORS[1200],
             )
-        case "typeIIseesaw_1300":
+        case "signal_typeIIseesaw_fast_1300":
             return Label(
                 key,
                 "Type-II Seesaw 1300 GeV",
                 r"$m_{H^{\pm\pm}}=1300$ GeV",
                 is_signal=True,
-                color=seesaw_colors[8].hex,
+                color=_SEESAW_COLORS[1300],
             )
-        case "typeIIseesaw_1400":
+        case "signal_typeIIseesaw_fast_1400":
             return Label(
                 key,
                 "Type-II Seesaw 1400 GeV",
                 r"$m_{H^{\pm\pm}}=1400$ GeV",
                 is_signal=True,
-                color=seesaw_colors[9].hex,
+                color=_SEESAW_COLORS[1400],
             )
-        case "typeIIseesaw_1500":
+        case "signal_typeIIseesaw_fast_1500":
             return Label(
                 key,
                 "Type-II Seesaw 1500 GeV",
                 r"$m_{H^{\pm\pm}}=1500$ GeV",
                 is_signal=True,
-                color=seesaw_colors[10].hex,
+                color=_SEESAW_COLORS[1500],
             )
-        case "typeIIseesaw_1600":
+        case "signal_typeIIseesaw_fast_1600":
             return Label(
                 key,
                 "Type-II Seesaw 1600 GeV",
                 r"$m_{H^{\pm\pm}}=1600$ GeV",
                 is_signal=True,
-                color=seesaw_colors[11].hex,
+                color=_SEESAW_COLORS[1600],
             )
-        case "typeIIseesaw_1700":
+        case "signal_typeIIseesaw_fast_1700":
             return Label(
                 key,
                 "Type-II Seesaw 1700 GeV",
                 r"$m_{H^{\pm\pm}}=1700$ GeV",
                 is_signal=True,
-                color=seesaw_colors[12].hex,
+                color=_SEESAW_COLORS[1700],
             )
-        case "typeIIseesaw_1800":
+        case "signal_typeIIseesaw_fast_1800":
             return Label(
                 key,
                 "Type-II Seesaw 1800 GeV",
                 r"$m_{H^{\pm\pm}}=1800$ GeV",
                 is_signal=True,
-                color=seesaw_colors[13].hex,
+                color=_SEESAW_COLORS[1800],
             )
-        case "typeIIseesaw_1900":
+        case "signal_typeIIseesaw_fast_1900":
             return Label(
                 key,
                 "Type-II Seesaw 1900 GeV",
                 r"$m_{H^{\pm\pm}}=1900$ GeV",
                 is_signal=True,
-                color=seesaw_colors[14].hex,
+                color=_SEESAW_COLORS[1900],
             )
-        case "typeIIseesaw_2000":
+        case "signal_typeIIseesaw_fast_2000":
             return Label(
                 key,
                 "Type-II Seesaw 2000 GeV",
                 r"$m_{H^{\pm\pm}}=2000$ GeV",
                 is_signal=True,
-                color=seesaw_colors[15].hex,
+                color=_SEESAW_COLORS[2000],
+            )
+        case "diboson_EW":
+            return Label(
+                key,
+                "VVjj (EW)",
+                r"$\mathrm{VVjj}\,\mathrm{(EW)}$",
+                color="#2C7FB8",
+            )
+        case "diboson_QCD_ZZ":
+            return Label(
+                key,
+                "ZZ->4l (QCD)",
+                r"$\mathrm{ZZ}\rightarrow 4\ell\,\mathrm{(QCD)}$",
+                color="#A1DAB4",
+            )
+        case "diboson_QCD_WZ":
+            return Label(
+                key,
+                "WZ->3lv (QCD)",
+                r"$\mathrm{WZ}\rightarrow 3\ell\nu\,\mathrm{(QCD)}$",
+                color="#7FCDBB",
+            )
+        case "diboson_QCD_WW":
+            return Label(
+                key,
+                "WW->2l2v (QCD, OS+SS)",
+                r"$\mathrm{WW}\rightarrow 2\ell2\nu\,\mathrm{(QCD,\,OS+SS)}$",
+                color="#41B6C4",
+            )
+        case "diboson_VVsemilep_2l":
+            return Label(
+                key,
+                "VV semilep. (2l)",
+                r"$\mathrm{VV}\,\mathrm{semilep.}\,(2\ell)$",
+                color="#C7E9B4",
+            )
+        case "ttbar_enhanced":
+            return Label(
+                key,
+                "ttbar",
+                r"$\mathrm{t\bar{t}}$",
+                color="#525252",
+            )
+        case "singletop_inclusive_DR_dyn":
+            return Label(
+                key,
+                "Single Top Inclusive",
+                "Single Top Inclusive",
+                color="#BCBDDC",
             )
         case "VH_inclusive":
             return Label(
@@ -350,14 +416,14 @@ def switch_on_label(key: str) -> Label:
                 key,
                 "Other Top",
                 "Other Top",
-                color=get_color("Red").hex,
+                color="#756BB1",
             )
         case "Zjets":
             return Label(
                 key,
                 "Drell-Yan",
                 "Drell-Yan",
-                color=get_color("Yellow").hex,
+                color="#FEC44F",
             )
         case "Wjets":
             return Label(
