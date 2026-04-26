@@ -262,7 +262,7 @@ class MergedHistsPlotter:
                     histtype="step",
                 )
 
-        legend_fontsize = float(ax.yaxis.label.get_size()) * 0.4
+        legend_fontsize = float(ax.yaxis.label.get_size()) * 0.39
         ax.legend(loc="upper right", ncol=2, fontsize=legend_fontsize)
 
         lower_axes: list[plt.Axes] = []

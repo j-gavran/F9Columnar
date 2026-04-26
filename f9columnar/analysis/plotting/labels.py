@@ -197,8 +197,8 @@ def switch_on_label(key: str) -> Label:
         case "diboson_QCD_WW":
             return Label(
                 key,
-                "WW->2l2v (QCD, OS+SS)",
-                r"$\mathrm{WW}\rightarrow 2\ell2\nu\,\mathrm{(QCD,\,OS+SS)}$",
+                "WW->2l2v (QCD)",
+                r"$\mathrm{WW}\rightarrow 2\ell2\nu\,\mathrm{(QCD)}$",
                 color="#41B6C4",
             )
         case "diboson_VVsemilep_2l":
