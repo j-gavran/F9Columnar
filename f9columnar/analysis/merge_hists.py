@@ -65,10 +65,29 @@ class MergedHistsBuilder:
         hist_bins: int | None = None,
         hist_edges: list[float] | np.ndarray | None = None,
     ) -> hist.Hist:
-        # adjust plotting range (upper slice bound is exclusive, nudge by eps and +1 to include)
+        # adjust plotting range
         if hist_range is not None:
-            eps = 1e-9 * (hist_range[1] - hist_range[0])
-            h = h[hist.loc(hist_range[0]) : hist.loc(hist_range[1] - eps) + 1]  # type: ignore[assignment, misc]
+            lo_req, hi_req = float(hist_range[0]), float(hist_range[1])
+            if hi_req <= lo_req:
+                raise ValueError(f"hist_range upper ({hi_req}) must be > lower ({lo_req}).")
+
+            old_edges = np.asarray(h.axes[0].edges, dtype=float)
+            atol = 1e-9 * (hi_req - lo_req)
+
+            lo_idx = int(np.searchsorted(old_edges, lo_req - atol, side="left"))
+            hi_idx = int(np.searchsorted(old_edges, hi_req + atol, side="right")) - 1
+
+            if lo_idx < 0 or hi_idx > len(old_edges) - 1 or hi_idx <= lo_idx:
+                raise ValueError(f"hist_range {hist_range} does not align with bin edges {old_edges.tolist()}.")
+            if not (
+                np.isclose(old_edges[lo_idx], lo_req, atol=atol) and np.isclose(old_edges[hi_idx], hi_req, atol=atol)
+            ):
+                raise ValueError(
+                    f"hist_range {hist_range} must coincide with existing bin edges: "
+                    f"closest edges are {old_edges[lo_idx]} and {old_edges[hi_idx]}."
+                )
+
+            h = h[lo_idx:hi_idx]  # type: ignore[assignment, misc]
 
         # rebin to N bins (uniform)
         if hist_bins is not None:

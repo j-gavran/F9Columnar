@@ -386,6 +386,10 @@ class MergedHistsPlotter:
             if ax_comparison is not None:
                 ax_comparison.set_xlim(*plot_config.xlim)
 
+        main_xlim = ax.get_xlim()
+        for la in lower_axes:
+            la.set_xlim(*main_xlim)
+
         if plot_config.auto_ylim:
             _, ymax = ax.get_ylim()
             if plot_config.yscale == "log":
