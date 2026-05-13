@@ -12,7 +12,7 @@ import numpy as np
 
 from f9columnar.processors import Processor
 from f9columnar.utils.ak_helpers import ak_pack
-from f9columnar.utils.helpers import INVALID_CATEG_TOKEN, force_cleanup
+from f9columnar.utils.helpers import sanitize_invalid
 
 SUPPORTED_COMPRESSIONS = {"gzip", "lzf", "szip", "lz4"}
 
@@ -21,18 +21,6 @@ def _resolve_compression(compression: str) -> str | hdf5plugin.LZ4:
     if compression == "lz4":
         return hdf5plugin.LZ4(nbytes=0)
     return compression
-
-
-def sanitize_invalid(array: np.ndarray, target_dtype: np.dtype | None) -> np.ndarray:
-    if np.issubdtype(array.dtype, np.floating):
-        invalid_mask = ~np.isfinite(array)
-        if invalid_mask.any():
-            if target_dtype is not None and np.issubdtype(target_dtype, np.integer):
-                array = np.where(invalid_mask, INVALID_CATEG_TOKEN, array)
-            else:
-                array = np.where(invalid_mask, np.nan, array)
-
-    return array
 
 
 class ArraysHdf5Writer:
@@ -191,6 +179,7 @@ class Hdf5WriterProcessor(Processor):
         custom_chunk_shape_dct: dict[str, int] | None = None,
         max_lengths: dict[str, int] | int | None = 10,
         pad_values: dict[str, float] | float | None = 0.0,
+        sort_by_variable: dict[str, str | None] | None = None,
         n_piles: int | None = None,
         pile_assignment: str = "random",
         enforce_dtypes: dict[str, str] | None = None,
@@ -201,7 +190,7 @@ class Hdf5WriterProcessor(Processor):
         enforce_varlen_max_length: bool = False,
         valid: bool | dict[str, tuple[str, list[int]]] | None = None,
         extra_metadata: dict[str, Any] | None = None,
-        **hdf5_kwargs,
+        **hdf5_kwargs: Any,
     ) -> None:
         """HDF5 writer for physics objects. It supports both flat and jagged arrays.
 
@@ -231,6 +220,11 @@ class Hdf5WriterProcessor(Processor):
             If a dictionary is provided, the keys must match the keys in jagged_column_names and the values are the
             pad values for each jagged array. If None, no padding will be applied and the resulting arrays will be
             numpy masked arrays.
+        sort_by_variable : dict[str, str | None] | None, optional
+            Per-object sort field used to order each jagged list in descending order before truncation/packing.
+            Keys must match keys in jagged_column_names, values are field names on the ak.Array to sort by (e.g.
+            "el_pt"). A value of None for a given object (or a missing key) leaves that object in its input order.
+            If sort_by_variable itself is None (default), no sorting is applied for any object.
         n_piles : int | None, optional
             Number of piles to split the data into. If None, the data will be saved in a single dataset.
         pile_assignment : str, optional
@@ -339,6 +333,7 @@ class Hdf5WriterProcessor(Processor):
 
         self.pad_values: dict[str, float] | None = None
         self.max_lengths: dict[str, int] = {}
+        self.sort_by_variable: dict[str, str | None] = {}
 
         self.writers: list[ArraysHdf5Writer] = []
 
@@ -353,6 +348,7 @@ class Hdf5WriterProcessor(Processor):
 
             self._set_max_lengths(jagged_column_names, max_lengths)
             self._set_pad_values(jagged_column_names, pad_values)
+            self._set_sort_by_variable(jagged_column_names, sort_by_variable)
 
             for physics_object_name, physics_object_column_names in jagged_column_names.items():
                 self.object_column_names_dct[physics_object_name] = physics_object_column_names
@@ -411,6 +407,27 @@ class Hdf5WriterProcessor(Processor):
         else:
             raise TypeError("pad_values must be a float, None or a dictionary with column names as keys.")
 
+    def _set_sort_by_variable(
+        self,
+        jagged_column_names: dict[str, list[str]],
+        sort_by_variable: dict[str, str | None] | None,
+    ) -> None:
+        if sort_by_variable is None:
+            self.sort_by_variable = {}
+            return None
+
+        if type(sort_by_variable) is not dict:
+            raise TypeError("sort_by_variable must be a dictionary with physics object names as keys, or None.")
+
+        unknown_keys = set(sort_by_variable) - set(jagged_column_names)
+        if unknown_keys:
+            raise ValueError(
+                f"sort_by_variable keys {sorted(unknown_keys)} do not match any jagged object in "
+                f"jagged_column_names ({list(jagged_column_names)})."
+            )
+
+        self.sort_by_variable = sort_by_variable
+
     def _make_metadata(self, events_metadata: dict[str, Any], jagged_metadata: dict[str, Any]) -> dict[str, Any]:
         metadata = events_metadata | jagged_metadata
 
@@ -419,6 +436,7 @@ class Hdf5WriterProcessor(Processor):
 
         metadata["pad_values"] = self.pad_values
         metadata["max_lengths"] = self.max_lengths if self.max_lengths else None
+        metadata["sort_by_variable"] = self.sort_by_variable if self.sort_by_variable else None
         metadata["varlen"] = self.varlen
         metadata["enforce_varlen_max_length"] = self.enforce_varlen_max_length
 
@@ -654,9 +672,6 @@ class Hdf5WriterProcessor(Processor):
 
             column = sanitize_invalid(column, target_dtype)
 
-            if target_dtype is not None:
-                column = column.astype(target_dtype)
-
             save_arrays.append(column)
 
         return save_arrays
@@ -664,12 +679,23 @@ class Hdf5WriterProcessor(Processor):
     def _get_jagged_arrays(self, arrays: ak.Array, column_names: list[str]) -> list[np.ndarray]:
         save_arrays = []
 
+        sort_field = self.sort_by_variable.get(self._current_dataset_name, None)
+        sort_indices = None
+        if sort_field is not None:
+            if sort_field not in arrays.fields:
+                raise RuntimeError(f"Sort field {sort_field} not found in arrays!")
+            sort_indices = ak.argsort(arrays[sort_field], axis=-1, ascending=False, stable=True)
+
         for column_name in column_names:
             field_name = self._column_field_name(self._current_dataset_name, column_name)
             if field_name not in arrays.fields:
                 raise RuntimeError(f"Column {field_name} not found in arrays!")
 
             column_matrix = arrays[field_name]
+
+            if sort_indices is not None:
+                column_matrix = column_matrix[sort_indices]
+
             elements_type = str(ak.type(column_matrix)).split("*")[-1].strip()
             column_matrix = ak.pad_none(column_matrix, self.max_lengths[self._current_dataset_name], clip=True)
 
@@ -687,9 +713,6 @@ class Hdf5WriterProcessor(Processor):
 
             column_matrix = sanitize_invalid(column_matrix, target_dtype)
 
-            if target_dtype is not None:
-                column_matrix = column_matrix.astype(target_dtype)
-
             save_arrays.append(column_matrix)
 
         return save_arrays
@@ -702,12 +725,22 @@ class Hdf5WriterProcessor(Processor):
 
         max_length = self.max_lengths.get(self._current_dataset_name, None)
 
+        sort_field = self.sort_by_variable.get(self._current_dataset_name, None)
+        sort_indices = None
+        if sort_field is not None:
+            if sort_field not in arrays.fields:
+                raise RuntimeError(f"Sort field {sort_field} not found in arrays!")
+            sort_indices = ak.argsort(arrays[sort_field], axis=-1, ascending=False, stable=True)
+
         for column_name in column_names:
             field_name = self._column_field_name(self._current_dataset_name, column_name)
             if field_name not in arrays.fields:
                 raise RuntimeError(f"Column {field_name} not found in arrays!")
 
             column = arrays[field_name]
+
+            if sort_indices is not None:
+                column = column[sort_indices]
 
             if max_length is not None and self.enforce_varlen_max_length:
                 column = column[:, :max_length]
@@ -723,9 +756,6 @@ class Hdf5WriterProcessor(Processor):
                 target_dtype = np.dtype(self.enforce_dtypes[column_name])
 
             packed = sanitize_invalid(packed, target_dtype)
-
-            if target_dtype is not None:
-                packed = packed.astype(target_dtype)
 
             packed_arrays.append(packed)
 
@@ -890,9 +920,9 @@ class Hdf5WriterProcessor(Processor):
                 writer.add_data(chunk_arrays_dct, self._current_dataset_name, idx=(start_idx, stop_idx), resize=resize)
 
     def _column_field_name(self, obj_name: str, column_name: str) -> str:
-        """Map a struct column name to its ak field name on ``arrays``.
+        """Map a struct column name to its ak field name on `arrays`.
 
-        The "valid" column is stored per-object under a hidden field (``_valid_{obj_name}``) to avoid
+        The "valid" column is stored per-object under a hidden field (`_valid_{obj_name}`) to avoid
         collisions when multiple jagged objects each need their own "valid" mask.
         """
         if column_name == "valid":
@@ -971,8 +1001,6 @@ class Hdf5WriterProcessor(Processor):
 
         for writer in self.writers:
             writer._flush_write_handle()
-
-        force_cleanup()
 
         return {"arrays": arrays}
 

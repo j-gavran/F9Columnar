@@ -1,22 +1,5 @@
 import numpy as np
 import torch
-from numpy.lib import recfunctions
-
-
-def column_stack_structured_array(structured_array: np.ndarray, fields: list[str] | None = None) -> np.ndarray:
-    if fields is None:
-        fields = list(structured_array.dtype.names)  # type: ignore[arg-type]
-
-    selected_columns = structured_array[fields]
-
-    return recfunctions.structured_to_unstructured(selected_columns, dtype=np.float32)
-
-
-def padding_mask(X: np.ndarray, pad_value: float | None) -> np.ndarray | None:
-    if pad_value is None:
-        return None
-
-    return ~(X == pad_value).all(axis=1)
 
 
 def pack_arrays(mask: np.ndarray, *arrays: np.ndarray) -> tuple[np.ndarray, tuple[np.ndarray, ...]]:
@@ -327,3 +310,88 @@ def shuffle_packed_array(
     n_events = len(cu_seqlens) - 1
     perm = rng.permutation(n_events)
     return make_packed_batch(perm, cu_seqlens, packed)
+
+
+def compute_varlen_reorder_perm(culens: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """Precompute the permutation that reorders varlen rows from object-grouped to batch-grouped order.
+
+    Reorders from: [all_obj0_rows | all_obj1_rows | ...]  (grouped by object)
+    to:            [batch0_obj0 batch0_obj1 ... | batch1_obj0 batch1_obj1 ... | ...]  (grouped by batch element)
+
+    Parameters
+    ----------
+    culens : list[np.ndarray]
+        List of cumulative length arrays, one per tensor object. Each has shape (B+1,).
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        - Permutation indices of shape (total_tokens,) mapping source to destination positions.
+        - Combined cumulative lengths of shape (B+1,).
+
+    """
+    B = culens[0].shape[0] - 1
+
+    sizes = np.array([c[-1] for c in culens])
+    total = sizes.sum()
+    src_offsets = np.cumsum(sizes) - sizes
+
+    lengths = np.stack([c[1:] - c[:-1] for c in culens])  # (T, B)
+    prefix = np.cumsum(lengths, axis=0) - lengths  # (T, B)
+    culen_starts = np.stack([c[:-1] for c in culens])  # (T, B)
+
+    new_culens = sum(culens)
+
+    perm = np.empty(total, dtype=np.int64)
+    for t in range(len(culens)):
+        n = sizes[t]
+        row_idx = np.arange(n)
+        bid = np.repeat(np.arange(B), lengths[t])
+
+        src = src_offsets[t] + row_idx
+        dst = new_culens[bid] + prefix[t][bid] + row_idx - culen_starts[t][bid]  # type: ignore[index]
+
+        perm[dst] = src
+
+    return perm, new_culens.astype(np.int32)  # type: ignore[union-attr]
+
+
+def torch_compute_varlen_reorder_perm(culens: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Torch version of `compute_varlen_reorder_perm`.
+
+    Parameters
+    ----------
+    culens : list[torch.Tensor]
+        List of cumulative length tensors, one per tensor object. Each has shape (B+1,).
+
+    Returns
+    -------
+    tuple[torch.Tensor, torch.Tensor]
+        - Permutation indices of shape (total_tokens,).
+        - Combined cumulative lengths of shape (B+1,), dtype int32.
+
+    """
+    B = culens[0].shape[0] - 1
+
+    sizes = torch.tensor([c[-1] for c in culens])
+    total = int(sizes.sum().item())
+    src_offsets = torch.cumsum(sizes, dim=0) - sizes
+
+    lengths = torch.stack([c[1:] - c[:-1] for c in culens])  # (T, B)
+    prefix = torch.cumsum(lengths, dim=0) - lengths  # (T, B)
+    culen_starts = torch.stack([c[:-1] for c in culens])  # (T, B)
+
+    new_culens = sum(culens)
+
+    perm = torch.empty(total, dtype=torch.int64)
+    for t in range(len(culens)):
+        n = sizes[t].item()
+        row_idx = torch.arange(n)
+        bid = torch.repeat_interleave(torch.arange(B), lengths[t])
+
+        src = src_offsets[t] + row_idx
+        dst = new_culens[bid] + prefix[t][bid] + row_idx - culen_starts[t][bid]  # type: ignore[index]
+
+        perm[dst] = src
+
+    return perm, new_culens.to(torch.int32)  # type: ignore[union-attr]

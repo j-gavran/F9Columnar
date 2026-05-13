@@ -468,6 +468,14 @@ class HistogramProcessor(Processor):
         file_path = f"{save_path}/{save_name}_hists.p"
         self.hists_collection.save_hists(file_path)
 
+    def save_payload(self, save_name: str) -> dict[str, Any]:
+        return {
+            f"proc_{self.name}_{save_name}_hists.p": {
+                "hists": self.hists_collection._hists_collection,
+                "metadata": self.hists_collection._hists_metadata,
+            }
+        }
+
     def finalize(self) -> None:
         self.delta_time, self.delta_n = 0.0, {}
         self.hists_collection.reset()
@@ -655,6 +663,16 @@ class LabelSplitHistogramProcessor(HistogramProcessor):
         for label_name, coll in self._label_collections.items():
             per_label_name = self._per_label_save_name(save_name, label_name)
             coll.save_hists(f"{save_path}/{per_label_name}_hists.p")
+
+    def save_payload(self, save_name: str) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for label_name, coll in self._label_collections.items():
+            per_label_name = self._per_label_save_name(save_name, label_name)
+            out[f"proc_{self.name}_{per_label_name}_hists.p"] = {
+                "hists": coll._hists_collection,
+                "metadata": coll._hists_metadata,
+            }
+        return out
 
     def finalize(self) -> None:
         self.delta_time, self.delta_n = 0.0, {}

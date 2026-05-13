@@ -7,6 +7,7 @@ import logging
 import os
 import pickle
 import tarfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -295,6 +296,48 @@ def create_tar_file(
         tar.add(str(source_path), arcname=source_path.name, filter=filter_func)
 
 
+def sanitize_invalid(array: np.ndarray, target_dtype: np.dtype | None) -> np.ndarray:
+    """Sanitize invalid values in the input array and cast to `target_dtype`.
+
+    How it works:
+      - For floating arrays, builds invalid_mask = ~np.isfinite(array), true at
+        NaN / +Inf / -Inf slots.
+      - If any invalid:
+        - If target_dtype is integer: replaces invalid slots with INVALID_CATEG_TOKEN
+          (casting NaN/Inf directly to int is undefined).
+        - Otherwise (target is float or None): replaces invalid slots with np.nan,
+          normalizing +Inf/-Inf to NaN so downstream consumers only have to handle one invalid marker.
+      - Integer/bool inputs are not scanned for invalids.
+      - Finally, if `target_dtype` is provided, casts the array to it.
+
+    Parameters
+    ----------
+    array : np.ndarray
+        Input array for sanitization.
+    target_dtype : np.dtype | None
+        Dtype the column will be cast to after sanitization. Used to determine the
+        replacement value for invalid entries in integer columns. If None, no cast
+        is performed.
+
+    Returns
+    -------
+    np.ndarray
+        Sanitized (and, if `target_dtype` is set, cast) array.
+    """
+    if np.issubdtype(array.dtype, np.floating):
+        invalid_mask = ~np.isfinite(array)
+        if invalid_mask.any():
+            if target_dtype is not None and np.issubdtype(target_dtype, np.integer):
+                array = np.where(invalid_mask, INVALID_CATEG_TOKEN, array)
+            else:
+                array = np.where(invalid_mask, np.nan, array)
+
+    if target_dtype is not None:
+        array = array.astype(target_dtype, copy=False)
+
+    return array
+
+
 def force_cleanup() -> None:
     """Aggressive memory cleanup.
 
@@ -309,3 +352,58 @@ def force_cleanup() -> None:
         pass
 
     return None
+
+
+def _periodic_cleanup_loop() -> None:
+    while True:
+        time.sleep(30.0)
+        force_cleanup()
+
+
+def _seed_numpy_for_worker(worker_id: int) -> None:
+    """Seed NumPy's legacy global RNG from the per-worker seed PyTorch derived.
+
+    PyTorch's DataLoader seeds `random` and `torch.manual_seed` per worker
+    but does NOT seed NumPy. Without this, every worker forks with identical
+    NumPy state and emits identical `np.random.*` sequences.
+    """
+    try:
+        import torch.utils.data as torch_data
+    except ImportError:
+        return None
+
+    info = torch_data.get_worker_info()
+    if info is None:
+        return None
+
+    np.random.seed(info.seed % (2**32))
+    return None
+
+
+def dataloader_worker_init_fn(worker_id: int) -> None:
+    """`DataLoader.worker_init_fn` that seeds NumPy per worker and starts the
+    periodic `force_cleanup` thread.
+
+    Behaviour:
+
+      1. If `PL_SEED_WORKERS=1` (i.e. the user called Lightning's
+         `seed_everything(..., workers=True)`), defer seeding to Lightning's
+         `pl_worker_init_function` so seeds are deterministic across ranks.
+      2. Otherwise, seed NumPy from the per-worker base seed PyTorch already
+         derived (`torch.utils.data.get_worker_info().seed`).
+      3. Always start the periodic cleanup thread.
+    """
+    seeded = False
+    if os.environ.get("PL_SEED_WORKERS", "0") == "1":
+        try:
+            from lightning.fabric.utilities.seed import pl_worker_init_function
+
+            pl_worker_init_function(worker_id)
+            seeded = True
+        except ImportError:
+            pass
+
+    if not seeded:
+        _seed_numpy_for_worker(worker_id)
+
+    threading.Thread(target=_periodic_cleanup_loop, daemon=True, name="f9columnar-cleanup").start()

@@ -7,7 +7,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cached_property, reduce, wraps
-from typing import Any, Callable, Self
+from typing import Any, Callable
 
 import awkward as ak
 import networkx as nx
@@ -398,9 +398,11 @@ class ProcessorsGraph:
 
         self._has_pruning_cache = True
 
-    def fit(self, *args: Any, **kwargs: Any) -> Self:
+    def fit(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         if self.prune_results and not self._has_pruning_cache:
             self._build_pruning_cache()
+
+        reports = args[1] if len(args) > 1 and isinstance(args[1], dict) else {}
 
         previous_nodes: set[str] = set()
 
@@ -443,11 +445,40 @@ class ProcessorsGraph:
             for key in global_processor_keys:
                 setattr(processor, key, None)
 
+        leaf_nodes = self.last_node
+        if isinstance(leaf_nodes, str):
+            leaf_nodes = [leaf_nodes]
+
+        leaf_results: dict[str, Any] = {name: self.processors[name]._results for name in leaf_nodes}
+
         if self.prune_results and self.prune_last_node:
             for node in self._last_nodes_cache:
                 self.processors[node]._results = None
 
-        return self
+        save_name = f"ds_{reports.get('name', 'unknown')}_id_{self.worker_id}"
+        save_payloads: dict[str, Any] = {}
+        for proc in self.processors.values():
+            payload = proc.save_payload(save_name)
+            if payload:
+                save_payloads.update(payload)
+
+        leaf_results["metadata"] = {
+            "worker_id": self.worker_id,
+            "reports": reports,
+            "n_events": {
+                name: getattr(proc, "n_events")
+                for name, proc in self.processors.items()
+                if getattr(proc, "n_events", None) is not None
+            },
+            "delta_time": {name: proc.delta_time for name, proc in self.processors.items()},
+            "delta_n": {name: proc.delta_n for name, proc in self.processors.items() if proc.has_event_count},
+            "save_payloads": save_payloads,
+        }
+
+        for proc in self.processors.values():
+            proc.previous_processors = {}
+
+        return leaf_results
 
     def style_graph(self, fillcolor: str, identifier: str | None = None) -> ProcessorsGraph:
         for node in self.graph.nodes:
@@ -949,6 +980,24 @@ class Processor(ABC):
         """Save results of the processor, executed after fitting the ProcessorsGraph."""
         pass
 
+    def save_payload(self, save_name: str) -> dict[str, Any]:
+        """Return a mapping of relative file names to picklable payloads to be written out
+        after the ProcessorsGraph has finished fitting (replaces the in-process `save` hook
+        for the leaf-results data flow).
+
+        Parameters
+        ----------
+        save_name : str
+            Caller-provided base name (e.g. `"ds_<dataset>_id_<worker>"`) that subclasses
+            can splice into output file names.
+
+        Returns
+        -------
+        dict[str, Any]
+            Mapping `{relative_filename: payload}`. Default returns an empty dict (no save).
+        """
+        return {}
+
     @property
     def branches(self) -> list[str]:
         return self.branch_collection.branches
@@ -1186,8 +1235,8 @@ class PostprocessorsGraph(ProcessorsGraph):
         """
         super().__init__()
 
-    def fit(self, input_processors: dict[str, Processor], *args: Any, **kwargs: Any) -> Self:
-        return super().fit(input_processors, *args, **kwargs)
+    def fit(self, leaf_results: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return super().fit(leaf_results, *args, **kwargs)
 
 
 class Postprocessor(Processor):
@@ -1212,21 +1261,21 @@ class Postprocessor(Processor):
 
 
 class CheckpointPostprocessor(Postprocessor):
-    def __init__(self, name: str, save_input_processors: bool = False) -> None:
+    def __init__(self, name: str, save_leaf_results: bool = False) -> None:
         """Checkpoint postprocessor."""
         super().__init__(name)
-        self.save_input_processors = save_input_processors
+        self.save_leaf_results = save_leaf_results
 
-        self.input_processors: list[dict[str, Processor]] = []
+        self.leaf_results: list[dict[str, Any]] = []
         self._is_data: bool = False
 
-    def run(self, processors: dict[str, Processor], is_data: bool = False) -> dict[str, dict[str, Processor]]:
-        if self.save_input_processors:
-            self.input_processors.append(processors)
+    def run(self, leaf_results: dict[str, Any], is_data: bool = False) -> dict[str, dict[str, Any]]:
+        if self.save_leaf_results:
+            self.leaf_results.append(leaf_results)
 
         self._is_data = is_data
 
-        return {"processors": processors}
+        return {"leaf_results": leaf_results}
 
     @property
     def is_data(self) -> bool:

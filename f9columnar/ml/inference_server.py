@@ -18,19 +18,23 @@ _registries: dict[str, dict] = {}
 _SHUTDOWN = "___SHUTDOWN___"
 
 
-def _move_to_device(
-    value: torch.Tensor | list[torch.Tensor | None] | int | float | None, device: str, non_blocking: bool = True
-) -> torch.Tensor | list[torch.Tensor | None] | int | float | None:
+def _move_to_device(value: Any, device: str, non_blocking: bool = True) -> Any:
     if value is None:
         return None
 
     if isinstance(value, torch.Tensor):
         return value.to(device, non_blocking=non_blocking)
 
-    if isinstance(value, list) and all(isinstance(v, torch.Tensor) or v is None for v in value):
-        return [v.to(device, non_blocking=non_blocking) if v is not None else None for v in value]
+    if isinstance(value, dict):
+        return {k: _move_to_device(v, device, non_blocking=non_blocking) for k, v in value.items()}
 
-    if isinstance(value, (int, float)):
+    if isinstance(value, list):
+        return [_move_to_device(v, device, non_blocking=non_blocking) for v in value]
+
+    if isinstance(value, tuple):
+        return tuple(_move_to_device(v, device, non_blocking=non_blocking) for v in value)
+
+    if isinstance(value, (int, float, bool, str)):
         return value
 
     raise TypeError(f"Unsupported arg type for device transfer: {type(value)}")
@@ -77,6 +81,7 @@ def _server_loop(
     model_conn: Any,
     device: str,
     to_numpy: bool,
+    autocast_dtype: torch.dtype | None,
 ) -> None:
     """Main loop running in the GPU server process."""
     # Receive models through the connection (avoids forkserver fd limit)
@@ -88,15 +93,15 @@ def _server_loop(
     if use_cuda:
         torch.cuda.set_device(device)
 
-    if use_cuda and torch.cuda.is_bf16_supported():
-        autocast_dtype = torch.bfloat16
-    else:
-        autocast_dtype = torch.float16
+    use_autocast = use_cuda and autocast_dtype is not None
 
     for key, model in models.items():
         models[key] = model.to(device).eval()
 
-    logging.info(f"Inference server starting on {device}.")
+    if use_autocast:
+        logging.info(f"Inference server starting on {device} (autocast={autocast_dtype}).")
+    else:
+        logging.info(f"Inference server starting on {device} (autocast disabled).")
 
     def _resolve_response_queue(worker_id: int | None) -> mp.Queue:
         if worker_id is not None and worker_id in response_queues:
@@ -128,7 +133,9 @@ def _server_loop(
                 args_on_device = tuple(_move_to_device(v, device) for v in model_args)
                 kwargs_on_device = {k: _move_to_device(v, device) for k, v in model_kwargs.items()}
 
-                autocast_ctx = torch.autocast(device_type="cuda", dtype=autocast_dtype) if use_cuda else nullcontext()
+                autocast_ctx = (
+                    torch.autocast(device_type="cuda", dtype=autocast_dtype) if use_autocast else nullcontext()
+                )
                 with autocast_ctx:
                     output = models[model_key](*args_on_device, **kwargs_on_device)
 
@@ -154,6 +161,7 @@ class InferenceServer:
         to_numpy: bool = False,
         server_id: str = "default",
         multiprocessing_context: str | None = None,
+        autocast_dtype: torch.dtype | None = None,
     ) -> None:
         """GPU inference server for multiprocessing environments.
 
@@ -196,7 +204,11 @@ class InferenceServer:
         multiprocessing_context : str | None, optional
             Multiprocessing start method (e.g. `"fork"`, `"forkserver"`, `"spawn"`).
             If None, uses the default multiprocessing context.
-
+        autocast_dtype : torch.dtype or None, optional
+            If set (e.g. `torch.bfloat16`), wrap each forward in
+            `torch.autocast(device_type="cuda", dtype=autocast_dtype)`. Default
+            `None` runs inference at the checkpoint's native dtype, opt in for
+            throughput.
         """
         ctx: Any = mp.get_context(multiprocessing_context)
 
@@ -210,6 +222,7 @@ class InferenceServer:
         self._device = device
         self._num_workers = num_workers
         self._to_numpy = to_numpy
+        self._autocast_dtype = autocast_dtype
         self._server_id = server_id
         self._owner_pid = os.getpid()
 
@@ -258,6 +271,7 @@ class InferenceServer:
                 child_conn,
                 self._device,
                 self._to_numpy,
+                self._autocast_dtype,
             ),
             daemon=True,
         )
@@ -282,18 +296,21 @@ class InferenceServer:
 
     def infer(
         self,
-        *model_args: torch.Tensor | list[torch.Tensor] | None,
+        *model_args: Any,
         model_key: str,
         worker_id: int | None = None,
         timeout: float | None = None,
-        **model_kwargs: torch.Tensor | list[torch.Tensor] | None,
+        **model_kwargs: Any,
     ) -> Any:
         """Send model inputs to the GPU server and block until the result is ready.
 
         Parameters
         ----------
-        model_args : torch.Tensor, list[torch.Tensor], or None
-            Positional inputs forwarded to the model.
+        model_args : Any
+            Positional inputs forwarded to the model. The server pickles and
+            forwards whatever is provided — tensors, lists/tuples/dicts of
+            tensors, or layout metadata dicts (e.g. the per-modality batch dict
+            consumed by stream-based models).
         model_key : str
             Which model to run.
         worker_id : int or None
@@ -301,7 +318,7 @@ class InferenceServer:
         timeout : float or None
             Per-call timeout in seconds. `None` waits indefinitely, but a periodic
             server-liveness check is still performed.
-        model_kwargs : torch.Tensor, list[torch.Tensor], or None
+        model_kwargs : Any
             Keyword inputs forwarded to the model.
 
         Returns

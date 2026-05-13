@@ -2,14 +2,14 @@ import numpy as np
 import pytest
 import torch
 from f9columnar.utils.array_utils import (
-    column_stack_structured_array,
+    compute_varlen_reorder_perm,
     make_packed_batch,
     pack_array,
     pack_arrays,
     pack_tensor,
     pack_tensors,
-    padding_mask,
     shuffle_packed_array,
+    torch_compute_varlen_reorder_perm,
     unpack_array,
     unpack_arrays,
     unpack_tensor,
@@ -41,50 +41,6 @@ def packed_data() -> tuple[np.ndarray, np.ndarray]:
     cu_seqlens = np.array([0, 3, 3, 5], dtype=np.int32)
     packed = np.array([[1, 2], [3, 4], [5, 6], [7, 8], [9, 10]], dtype=np.float32)
     return cu_seqlens, packed
-
-
-# column_stack_structured_array
-
-
-def test_column_stack_structured_array_all_fields() -> None:
-    dt = np.dtype([("a", np.float32), ("b", np.float32), ("c", np.float32)])
-    arr = np.array([(1, 2, 3), (4, 5, 6)], dtype=dt)
-
-    result = column_stack_structured_array(arr)
-    expected = np.array([[1, 2, 3], [4, 5, 6]], dtype=np.float32)
-    np.testing.assert_array_equal(result, expected)
-
-
-def test_column_stack_structured_array_subset() -> None:
-    dt = np.dtype([("a", np.float32), ("b", np.float32), ("c", np.float32)])
-    arr = np.array([(1, 2, 3), (4, 5, 6)], dtype=dt)
-
-    result = column_stack_structured_array(arr, fields=["a", "c"])
-    expected = np.array([[1, 3], [4, 6]], dtype=np.float32)
-    np.testing.assert_array_equal(result, expected)
-
-
-# padding_mask
-
-
-def test_padding_mask_returns_none_when_no_pad_value() -> None:
-    X = np.ones((3, 4, 2))
-    assert padding_mask(X, pad_value=None) is None
-
-
-def test_padding_mask_detects_padded_rows() -> None:
-    # padding_mask: ~(X == pad).all(axis=1), on (B, N) input returns (B,)
-    X = np.array(
-        [
-            [1.0, 2.0, 3.0],
-            [-1.0, -1.0, -1.0],
-            [0.0, -1.0, -1.0],
-        ],
-        dtype=np.float32,
-    )
-    result = padding_mask(X, pad_value=-1.0)
-    expected = np.array([True, False, True], dtype=np.bool_)
-    np.testing.assert_array_equal(result, expected)
 
 
 # pack_arrays / pack_array
@@ -350,3 +306,143 @@ def test_shuffle_packed_array_preserves_lengths() -> None:
     shuffled_lengths = sorted(np.diff(scu))
 
     np.testing.assert_array_equal(shuffled_lengths, original_lengths)
+
+
+# torch_compute_varlen_reorder_perm / compute_varlen_reorder_perm
+
+
+def _build_object_grouped(culens: list[np.ndarray]) -> np.ndarray:
+    """Build an object-grouped sentinel: each token labeled (object_idx, batch_idx, intra_idx)."""
+    rows: list[tuple[int, int, int]] = []
+    for t, cu in enumerate(culens):
+        for b in range(len(cu) - 1):
+            for j in range(int(cu[b + 1] - cu[b])):
+                rows.append((t, b, j))
+    return np.array(rows, dtype=np.int32)
+
+
+def _expected_batch_grouped(culens: list[np.ndarray]) -> np.ndarray:
+    """Build the expected batch-grouped order: for each batch, all objects in object-list order."""
+    rows: list[tuple[int, int, int]] = []
+    B = len(culens[0]) - 1
+    for b in range(B):
+        for t, cu in enumerate(culens):
+            for j in range(int(cu[b + 1] - cu[b])):
+                rows.append((t, b, j))
+    return np.array(rows, dtype=np.int32)
+
+
+def test_torch_compute_varlen_reorder_perm_basic() -> None:
+    # Two objects, three batch elements:
+    #   jets: lengths [3, 0, 2]  → cu [0, 3, 3, 5]
+    #   leps: lengths [2, 1, 1]  → cu [0, 2, 3, 4]
+    jets_cu = torch.tensor([0, 3, 3, 5], dtype=torch.int32)
+    leps_cu = torch.tensor([0, 2, 3, 4], dtype=torch.int32)
+
+    perm, new_cu = torch_compute_varlen_reorder_perm([jets_cu, leps_cu])
+
+    assert new_cu.dtype == torch.int32
+    np.testing.assert_array_equal(new_cu.numpy(), [0, 5, 6, 9])
+
+    # Permutation is a valid permutation of [0, total)
+    total = 9
+    assert perm.shape == (total,)
+    assert perm.dtype == torch.int64
+    np.testing.assert_array_equal(np.sort(perm.numpy()), np.arange(total))
+
+    # Apply the perm: source[perm] should equal the expected batch-grouped order.
+    src = _build_object_grouped([jets_cu.numpy(), leps_cu.numpy()])
+    expected = _expected_batch_grouped([jets_cu.numpy(), leps_cu.numpy()])
+    np.testing.assert_array_equal(src[perm.numpy()], expected)
+
+
+def test_torch_compute_varlen_reorder_perm_three_objects() -> None:
+    a = torch.tensor([0, 2, 4, 4, 5], dtype=torch.int32)  # lengths [2, 2, 0, 1]
+    b = torch.tensor([0, 0, 3, 3, 5], dtype=torch.int32)  # lengths [0, 3, 0, 2]
+    c = torch.tensor([0, 1, 2, 3, 4], dtype=torch.int32)  # lengths [1, 1, 1, 1]
+
+    perm, new_cu = torch_compute_varlen_reorder_perm([a, b, c])
+
+    np.testing.assert_array_equal(new_cu.numpy(), [0, 3, 9, 10, 14])
+
+    total = int(new_cu[-1].item())
+    np.testing.assert_array_equal(np.sort(perm.numpy()), np.arange(total))
+
+    src = _build_object_grouped([a.numpy(), b.numpy(), c.numpy()])
+    expected = _expected_batch_grouped([a.numpy(), b.numpy(), c.numpy()])
+    np.testing.assert_array_equal(src[perm.numpy()], expected)
+
+
+def test_torch_compute_varlen_reorder_perm_single_object_is_identity() -> None:
+    cu = torch.tensor([0, 2, 3, 7], dtype=torch.int32)
+    perm, new_cu = torch_compute_varlen_reorder_perm([cu])
+
+    np.testing.assert_array_equal(new_cu.numpy(), cu.numpy())
+    np.testing.assert_array_equal(perm.numpy(), np.arange(int(cu[-1].item())))
+
+
+def test_torch_compute_varlen_reorder_perm_all_empty_events() -> None:
+    a = torch.tensor([0, 0, 0], dtype=torch.int32)
+    b = torch.tensor([0, 0, 0], dtype=torch.int32)
+    perm, new_cu = torch_compute_varlen_reorder_perm([a, b])
+
+    np.testing.assert_array_equal(new_cu.numpy(), [0, 0, 0])
+    assert perm.shape == (0,)
+
+
+def test_torch_compute_varlen_reorder_perm_one_object_empty() -> None:
+    full = torch.tensor([0, 2, 5], dtype=torch.int32)
+    empty = torch.tensor([0, 0, 0], dtype=torch.int32)
+    perm, new_cu = torch_compute_varlen_reorder_perm([full, empty])
+
+    np.testing.assert_array_equal(new_cu.numpy(), [0, 2, 5])
+    src = _build_object_grouped([full.numpy(), empty.numpy()])
+    expected = _expected_batch_grouped([full.numpy(), empty.numpy()])
+    np.testing.assert_array_equal(src[perm.numpy()], expected)
+
+
+def test_torch_compute_varlen_reorder_perm_matches_numpy_reference() -> None:
+    rng = np.random.default_rng(0)
+    B = 6
+    np_culens: list[np.ndarray] = []
+    torch_culens: list[torch.Tensor] = []
+    for _ in range(4):
+        lengths = rng.integers(0, 5, size=B)
+        cu = np.concatenate([[0], np.cumsum(lengths)]).astype(np.int32)
+        np_culens.append(cu)
+        torch_culens.append(torch.from_numpy(cu.copy()))
+
+    np_perm, np_new_cu = compute_varlen_reorder_perm(np_culens)
+    t_perm, t_new_cu = torch_compute_varlen_reorder_perm(torch_culens)
+
+    np.testing.assert_array_equal(t_perm.numpy(), np_perm)
+    np.testing.assert_array_equal(t_new_cu.numpy(), np_new_cu)
+
+
+def test_torch_compute_varlen_reorder_perm_applies_to_packed_data() -> None:
+    """Concrete check: gathering packed object arrays via perm yields the per-event interleaving."""
+    # jets: event0 [10, 20, 30], event1 [], event2 [40, 50]
+    # leps: event0 [80, 60],     event1 [70], event2 [90]
+    jets_cu = torch.tensor([0, 3, 3, 5], dtype=torch.int32)
+    leps_cu = torch.tensor([0, 2, 3, 4], dtype=torch.int32)
+    jets_pt = torch.tensor([10.0, 20.0, 30.0, 40.0, 50.0])
+    leps_pt = torch.tensor([80.0, 60.0, 70.0, 90.0])
+
+    perm, _ = torch_compute_varlen_reorder_perm([jets_cu, leps_cu])
+    combined = torch.cat([jets_pt, leps_pt])
+    reordered = combined[perm]
+
+    expected = torch.tensor(
+        [10.0, 20.0, 30.0, 80.0, 60.0, 70.0, 40.0, 50.0, 90.0],
+        dtype=reordered.dtype,
+    )
+    torch.testing.assert_close(reordered, expected)
+
+
+def test_torch_compute_varlen_reorder_perm_no_batch_elements() -> None:
+    a = torch.tensor([0], dtype=torch.int32)
+    b = torch.tensor([0], dtype=torch.int32)
+    perm, new_cu = torch_compute_varlen_reorder_perm([a, b])
+
+    np.testing.assert_array_equal(new_cu.numpy(), [0])
+    assert perm.shape == (0,)

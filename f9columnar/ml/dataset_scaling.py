@@ -5,268 +5,290 @@ import os
 from typing import Any
 
 import numpy as np
+import torch
 from torch.utils.data import DataLoader
 
-from f9columnar.hdf5_dataloader import get_hdf5_dataloader
 from f9columnar.ml.scalers import CategoricalFeatureScaler, FeatureScaler, NumericalFeatureScaler
-from f9columnar.utils.array_utils import padding_mask
-from f9columnar.utils.data_containers import ColumnSelection, WeightedDatasetBatch
+from f9columnar.ml.sources import SourcesConfig, StaticCombinedSourcesBuilder
 from f9columnar.utils.loggers import get_batch_progress
 
 
+def _classify_fields(cols: dict[str, torch.Tensor]) -> tuple[list[str], list[str]]:
+    """Split field names into (numerical, categorical) using tensor dtype as the classifier."""
+    numer_fields: list[str] = []
+    categ_fields: list[str] = []
+
+    for name, tensor in cols.items():
+        if not torch.is_tensor(tensor):
+            continue  # type: ignore[unreachable]
+
+        if tensor.is_floating_point():
+            numer_fields.append(name)
+        elif not tensor.is_complex() and tensor.dtype != torch.bool:
+            categ_fields.append(name)
+
+    return sorted(numer_fields), sorted(categ_fields)
+
+
+def _flatten_modality_fields(
+    cols: dict[str, torch.Tensor],
+    layout: dict[str, Any],
+    fields: list[str],
+) -> np.ndarray:
+    """Stack `fields` from `cols` into a single `(N, F)` numpy array.
+
+    Handles three layouts:
+      - flat (1D event scalars): straight stack along axis=-1.
+      - varlen (1D packed objects, `cu_seqlens` in layout): straight
+        stack — already packed, no padding to drop.
+      - padded (2D objects `[B, N]`, `valid` mask in layout): drop
+        pad slots via the `valid` mask, then stack to `[N_valid, F]`.
+    """
+    if not fields:
+        return np.empty((0, 0), dtype=np.float32)
+
+    arrays = [cols[f].numpy() for f in fields]
+
+    if arrays[0].ndim == 1:
+        shapes = [a.shape for a in arrays]
+        if len(set(shapes)) != 1:
+            shape_dct = {f: s for f, s in zip(fields, shapes)}
+            raise RuntimeError(
+                f"_flatten_modality_fields: 1D fields have mismatched shapes: {shape_dct}. "
+                "Are you mixing fields with different jagged structures (e.g. el_* and mu_* "
+                "in the same modality) or putting modalities_metadata fields in `modalities`?"
+            )
+        return np.stack(arrays, axis=-1)
+
+    valid = layout.get("valid")
+    if valid is not None:
+        valid_np = valid.numpy().astype(bool)
+        return np.stack([a[valid_np] for a in arrays], axis=-1)
+
+    return np.stack([a.reshape(-1) for a in arrays], axis=-1)
+
+
 class DatasetScaler:
+    """Single-loader scaler-fitting driver.
+
+    Iterates an awkward-collate `DataLoader` and fits one
+    `NumericalFeatureScaler` + one `CategoricalFeatureScaler` per modality,
+    classifying fields by tensor dtype.
+    """
+
     def __init__(
         self,
-        files: str | list[str],
-        column_names: list[str],
+        dataloader: DataLoader,
+        modalities: dict[str, list[str]],
         numer_scaler_type: str | None,
         categ_scaler_type: str | None = "categorical",
         scaler_save_path: str | None = None,
         n_max: int | float | None = None,
-        extra_hash: str | None = None,
+        extra_hash: str = "",
+        postfix_prefix: str = "",
         scaler_kwargs: dict[str, Any] | None = None,
-        dataset_kwargs: dict[str, Any] | None = None,
-        dataloader_kwargs: dict[str, Any] | None = None,
+        modalities_metadata: dict[str, list[str] | None] | None = None,
     ) -> None:
-        """Utility class to perform feature scaling on datasets.
-
-        Parameters
-        ----------
-        files : str | list[str]
-            List of files or a single file path to load the dataset from.
-        column_names : list[str]
-            List of column names to use for feature scaling.
-        numer_scaler_type : str | None
-            Type of the feature scaler to use, e.g. "standard", "minmax", etc.
-        categ_scaler_type : str | None, optional
-            Type of the categorical feature scaler to use, by default "categorical".
-        scaler_save_path : str | None, optional
-            Path to save the feature scaler. If None, it will be set to a default path in the analysis results directory,
-            by default None.
-        n_max : int | float | None, optional
-            Maximum number of events to use for feature scaling. If None, all events will be used, by default None.
-        extra_hash : str | None, optional
-            Extra hash to append to the scaler filename, by default None.
-        scaler_kwargs : dict[str, Any] | None, optional
-            Additional keyword arguments to pass to the sklearn feature scaler, by default None.
-        dataset_kwargs : dict[str, Any] | None, optional
-            Additional keyword arguments to pass to the iterator, by default None.
-        dataloader_kwargs : dict[str, Any] | None, optional
-            Additional keyword arguments to pass to the dataloader, by default None.
-
-        Note
-        ----
-        If `numer_scaler_type` is None, numerical feature scaling will be disabled.
-        If `categ_scaler_type` is None, categorical feature scaling will be disabled.
-
-        """
         if numer_scaler_type is None and categ_scaler_type is None:
             raise ValueError("Numerical and categorical scaler types cannot both be None!")
 
-        if numer_scaler_type is None:
-            logging.info("Numerical feature scaling is disabled.")
-            self.disable_numer_scaling = True
-        else:
-            self.disable_numer_scaling = False
-
-        if categ_scaler_type is None:
-            logging.info("Categorical feature scaling is disabled.")
-            self.disable_categ_scaling = True
-        else:
-            self.disable_categ_scaling = False
+        self.dataloader = dataloader
+        self.modalities = {k: list(v) for k, v in modalities.items()}
+        self.modalities_metadata = {k: set(v or []) for k, v in (modalities_metadata or {}).items()}
+        self.numer_scaler_type = numer_scaler_type
+        self.categ_scaler_type = categ_scaler_type
+        self.disable_numer_scaling = numer_scaler_type is None
+        self.disable_categ_scaling = categ_scaler_type is None
+        self.n_max = n_max
+        self.extra_hash = extra_hash
+        self.postfix_prefix = postfix_prefix
+        self.scaler_kwargs = dict(scaler_kwargs) if scaler_kwargs else {}
 
         if scaler_save_path is None:
             scaler_save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "scalers")
-            os.makedirs(scaler_save_path, exist_ok=True)
 
-        if extra_hash is None:
-            self.extra_hash = ""
-        else:
-            self.extra_hash = extra_hash
+        os.makedirs(scaler_save_path, exist_ok=True)
+        self.scaler_save_path = scaler_save_path
 
-        logging.info(f"Saving scalers to {scaler_save_path}.")
+        self.numer_fields: dict[str, list[str]] = {}
+        self.categ_fields: dict[str, list[str]] = {}
+        self.scalers: dict[str, dict[str, FeatureScaler | None]] = {}
 
-        if dataset_kwargs is None:
-            dataset_kwargs = {}
+        logging.info(f"DatasetScaler: saving scalers to {self.scaler_save_path}.")
 
-        if dataloader_kwargs is None:
-            dataloader_kwargs = {}
+    def _classify_modality(self, modality: str, cols: dict[str, torch.Tensor]) -> tuple[list[str], list[str]]:
+        if modality in self.numer_fields:
+            return self.numer_fields[modality], self.categ_fields[modality]
 
-        self.hdf5_dataloader, self.selection, self.num_entries = self._get_dataloader(
-            files,
-            column_names,
-            dataset_kwargs,
-            dataloader_kwargs,
-        )
+        metadata_fields = self.modalities_metadata.get(modality, set())
+        declared = self.modalities.get(modality, list(cols.keys()))
+        present = [f for f in declared if f in cols and f not in metadata_fields]
+        numer_all, categ_all = _classify_fields({f: cols[f] for f in present})
 
-        self.dataset_scalers = self._get_scalers(
-            numer_scaler_type, categ_scaler_type, scaler_save_path, n_max, scaler_kwargs
-        )
-        logging.info(f"Scaling datasets: {list(self.dataset_scalers.keys())}")
+        self.numer_fields[modality] = numer_all
+        self.categ_fields[modality] = categ_all
 
-    def _get_dataloader(
+        return numer_all, categ_all
+
+    def _ensure_modality_state(self, modality: str, cols: dict[str, torch.Tensor]) -> None:
+        if modality in self.scalers:
+            return None
+
+        numer_all, categ_all = self._classify_modality(modality, cols)
+
+        numer_scaler: FeatureScaler | None = None
+        categ_scaler: FeatureScaler | None = None
+
+        if numer_all and not self.disable_numer_scaling:
+            numer_scaler = NumericalFeatureScaler(
+                self.numer_scaler_type,
+                n_max=self.n_max,
+                save_path=self.scaler_save_path,
+                **self.scaler_kwargs,
+            )
+
+        if categ_all and not self.disable_categ_scaling:
+            categ_scaler = CategoricalFeatureScaler(
+                self.categ_scaler_type,
+                self.scaler_save_path,
+            )
+
+        self.scalers[modality] = {"numer": numer_scaler, "categ": categ_scaler}
+
+    def _fit_modality(
         self,
-        files: str | list[str],
-        column_names: list[str],
-        dataset_kwargs: dict[str, Any],
-        dataloader_kwargs: dict[str, Any],
-    ) -> tuple[DataLoader, ColumnSelection, int]:
-        logging.info("[green]Initializing dataloaders...[/green]")
-        dl, selection, num_entries = get_hdf5_dataloader(
-            "featureScaling",
-            files,
-            column_names,
-            stage_split_piles=None,
-            stage=None,
-            dataset_kwargs=dataset_kwargs,
-            dataloader_kwargs=dataloader_kwargs,
-        )
-        return dl, selection, num_entries
+        modality: str,
+        cols: dict[str, torch.Tensor],
+        layout: dict[str, Any],
+    ) -> bool:
+        """Fit scalers for one modality on this batch. Returns True when n_max is reached."""
+        self._ensure_modality_state(modality, cols)
 
-    def _get_scalers(
-        self,
-        numer_scaler_type: str | None,
-        categ_scaler_type: str | None,
-        scaler_save_path: str,
-        n_max: int | float | None = None,
-        scaler_kwargs: dict[str, Any] | None = None,
-    ) -> dict[str, dict[str, FeatureScaler | None]]:
-        if scaler_kwargs is None:
-            scaler_kwargs = {}
+        scalers = self.scalers[modality]
+        break_fit = False
 
-        dataset_scalers: dict[str, dict[str, FeatureScaler | None]] = {}
+        numer = scalers["numer"]
+        if numer is not None:
+            X = _flatten_modality_fields(cols, layout, self.numer_fields[modality])
+            if X.shape[0] > 0:
+                if numer.fit(X) is None:
+                    break_fit = True
 
-        for dataset_name, column_selection in self.selection.items():
-            if len(column_selection.numer_columns) != 0 and not self.disable_numer_scaling:
-                numer_feature_scaler = NumericalFeatureScaler(
-                    numer_scaler_type,
-                    n_max=n_max,
-                    save_path=scaler_save_path,
-                    **scaler_kwargs,
-                )
-            else:
-                numer_feature_scaler = None
+        categ = scalers["categ"]
+        if categ is not None:
+            X = _flatten_modality_fields(cols, layout, self.categ_fields[modality])
+            if X.shape[0] > 0:
+                if categ.fit(X) is None:
+                    break_fit = True
 
-            if len(column_selection.categ_columns) != 0 and not self.disable_categ_scaling:
-                categ_feature_scaler = CategoricalFeatureScaler(categ_scaler_type, scaler_save_path)
-            else:
-                categ_feature_scaler = None
+        return break_fit
 
-            dataset_scalers[dataset_name] = {
-                "numer": numer_feature_scaler,
-                "categ": categ_feature_scaler,
-            }
-
-        return dataset_scalers
-
-    def _get_padding_mask(self, X: np.ndarray, dataset_name: str) -> np.ndarray | None:
-        return padding_mask(X, self.selection[dataset_name].pad_value)
-
-    def _scale_numer(self, X: np.ndarray, dataset_name: str, padding_mask: np.ndarray | None) -> bool:
-        if self.disable_numer_scaling:
-            return False
-
-        if padding_mask is not None:
-            X = X[padding_mask]
-
-        numer_feature_scaler = self.dataset_scalers[dataset_name]["numer"]
-
-        if numer_feature_scaler is None:
-            raise RuntimeError("Numerical feature scaler is None, but numerical columns are present!")
-
-        numer_idx = self.selection[dataset_name].offset_numer_columns_idx
-        X_numer = X[:, numer_idx]
-
-        numer_fit_result = numer_feature_scaler.fit(X_numer)
-
-        if numer_fit_result is None:
-            return True
-        else:
-            return False
-
-    def _scale_categ(self, X: np.ndarray, dataset_name: str, padding_mask: np.ndarray | None) -> bool:
-        if self.disable_categ_scaling:
-            return False
-
-        if padding_mask is not None:
-            X = X[padding_mask]
-
-        categ_feature_scaler = self.dataset_scalers[dataset_name]["categ"]
-
-        if categ_feature_scaler is None:
-            raise RuntimeError("Categorical feature scaler is None, but categorical columns are present!")
-
-        categ_idx = self.selection[dataset_name].offset_categ_columns_idx
-        X_categ = X[:, categ_idx]
-
-        categ_fit_result = categ_feature_scaler.fit(X_categ)
-
-        if categ_fit_result is None:
-            return True
-        else:
-            return False
-
-    def _scale_dataset_idx(self, X: np.ndarray, dataset_name: str) -> bool:
-        if X.ndim == 3:
-            padding_mask = self._get_padding_mask(X, dataset_name)
-        else:
-            padding_mask = None
-
-        numer_fit_result, categ_fit_result = False, False
-
-        if self.selection[dataset_name].has_numer_columns:
-            numer_fit_result = self._scale_numer(X, dataset_name, padding_mask)
-
-        if self.selection[dataset_name].has_categ_columns:
-            categ_fit_result = self._scale_categ(X, dataset_name, padding_mask)
-
-        return numer_fit_result or categ_fit_result
-
-    def _scale(self, ds_batch: WeightedDatasetBatch) -> bool:
-        for dataset_name in self.dataset_scalers.keys():
-            X = ds_batch[dataset_name].X.numpy()
-
-            if X.ndim == 3:
-                X = X.reshape(-1, X.shape[-1])
-
-            break_fit = self._scale_dataset_idx(X, dataset_name)
-            if break_fit:
-                return True
-
-        return False
+    def _modality_postfix(self, modality: str) -> str:
+        return f"{self.postfix_prefix}_{modality}" if self.postfix_prefix else modality
 
     def feature_scale(self) -> None:
         progress = get_batch_progress()
         progress.start()
-        bar = progress.add_task("Processing batches", total=None)
+        bar = progress.add_task(
+            f"Fitting scalers ({self.postfix_prefix})" if self.postfix_prefix else "Fitting scalers",
+            total=None,
+        )
 
-        for batch in self.hdf5_dataloader:
-            ds_batch, _ = batch
+        for batch in self.dataloader:
+            if not isinstance(batch, tuple) or len(batch) != 2:
+                raise RuntimeError(
+                    "DatasetScaler expects (ModalitiesDict, reports) yields from AwkwardCollate. "
+                    f"Got {type(batch)} instead."
+                )
 
-            break_fit = self._scale(ds_batch)
+            mods_dict, _ = batch
+            break_fit = False
 
-            if break_fit:
-                logging.info("Breaking feature scaling loop!")
-                break
+            for modality in self.modalities.keys():
+                if modality not in mods_dict:
+                    continue
+
+                cols, layout, _ = mods_dict[modality]
+                if self._fit_modality(modality, cols, layout):
+                    break_fit = True
 
             progress.update(bar, advance=1)
 
+            if break_fit:
+                logging.info("Reached n_max, stopping scaler fit early.")
+                break
+
         progress.stop()
 
-        for dataset_name, scalers in self.dataset_scalers.items():
-            numer_feature_scaler, categ_feature_scaler = scalers["numer"], scalers["categ"]
+        self._save_all()
 
-            if numer_feature_scaler is not None:
-                if not numer_feature_scaler.is_fitted:
-                    numer_feature_scaler.force_fit()
+    def _save_all(self) -> None:
+        for modality, scalers in self.scalers.items():
+            postfix = self._modality_postfix(modality)
+            numer = scalers["numer"]
+            categ = scalers["categ"]
 
-                numer_columns = self.selection[dataset_name].numer_columns
-                logging.info(f"Saving numerical scaler: {dataset_name} - {numer_columns}.")
-                numer_feature_scaler.save(numer_columns, postfix=f"{dataset_name}", extra_hash=self.extra_hash)
+            if numer is not None:
+                if not numer.is_fitted:
+                    numer.force_fit()
+                numer_columns = self.numer_fields[modality]
+                logging.info(f"Saving numerical scaler [{postfix}]: {numer_columns}.")
+                numer.save(numer_columns, postfix=postfix, extra_hash=self.extra_hash)
 
-            if categ_feature_scaler is not None:
-                categ_columns = self.selection[dataset_name].categ_columns
-                logging.info(f"Saving categorical scaler: {dataset_name} - {categ_columns}.")
-                categ_feature_scaler.save(categ_columns, postfix=f"{dataset_name}", extra_hash=self.extra_hash)
+            if categ is not None:
+                categ_columns = self.categ_fields[modality]
+                logging.info(f"Saving categorical scaler [{postfix}]: {categ_columns}.")
+                categ.save(categ_columns, postfix=postfix, extra_hash=self.extra_hash)
 
-        logging.info("[green]Done with feature scaling!")
+        logging.info("[green]Done with feature scaling![/green]")
+
+
+class MultiSourceDatasetScaler(StaticCombinedSourcesBuilder):
+    """Fit per-source scalers from a `SourcesConfig`."""
+
+    def __init__(
+        self,
+        config: SourcesConfig | dict[str, Any] | str,
+        extra_hash: str = "",
+        extra_processors: list[type] | None = None,
+    ) -> None:
+        super().__init__(
+            config=config,
+            extra_hash=extra_hash,
+            extra_processors=extra_processors,
+            disable_augmentations=True,
+        )
+
+        for src in self.sources_config.sources:
+            if src.feature_scaling is None:
+                raise ValueError(
+                    f"Source {src.name!r}: missing `feature_scaling` block - required for MultiSourceDatasetScaler."
+                )
+
+    def feature_scale(self) -> None:
+        for source in self.sources_config.sources:
+            logging.info(f"[green]MultiSourceDatasetScaler: fitting source {source.name!r}.[/green]")
+
+            if source.collate_config is None:
+                raise ValueError(f"Source {source.name!r}: missing `collate` block!")
+
+            if source.feature_scaling is None:
+                raise ValueError(f"Source {source.name!r}: missing `feature_scaling` block!")
+
+            dl = self.build_source_dataloader(source)
+
+            scaler = DatasetScaler(
+                dataloader=dl,
+                modalities=source.collate_config.modalities,
+                numer_scaler_type=source.feature_scaling.numer_scaler_type,
+                categ_scaler_type=source.feature_scaling.categ_scaler_type,
+                scaler_save_path=source.feature_scaling.save_path,
+                n_max=source.feature_scaling.n_max,
+                extra_hash=self.extra_hash,
+                postfix_prefix=source.name,
+                scaler_kwargs=source.feature_scaling.scaler_params,
+                modalities_metadata=source.collate_config.modalities_metadata,
+            )
+            scaler.feature_scale()
+
+        logging.info("[green]MultiSourceDatasetScaler: done.[/green]")

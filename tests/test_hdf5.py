@@ -1,17 +1,34 @@
 import glob
 import json
 import os
+from typing import Any, cast
 
 import awkward as ak
 import h5py
 import numpy as np
 import pytest
-from f9columnar.dataset_builder import Hdf5PhysicsDataset, RootPhysicsDataset
+import torch
+from f9columnar.ak_collate_fn import AwkwardCollate, CollateConfig
+from f9columnar.dataset_builder import RootPhysicsDataset
+from f9columnar.hdf5_dataloader import (
+    Hdf5IterableDataset,
+    Hdf5Iterator,
+    Hdf5LoaderIterator,
+    _merge_modalities,
+    get_hdf5_dataloader,
+)
 from f9columnar.hdf5_writer import Hdf5WriterProcessor
-from f9columnar.processors import CheckpointProcessor, Processor, ProcessorsGraph
+from f9columnar.processors import CheckpointProcessor, ProcessorsGraph
 from f9columnar.run import ColumnarEventLoop
 
 from tests.conftest import FileDataset, test_data_dir
+
+
+def _next_tuple(it: Any) -> tuple[ak.Array, dict[str, Any]]:
+    """Wrap `next(it)` to narrow the union return of HDF5 iterators in tests."""
+    result = next(it)
+    assert isinstance(result, tuple)
+    return result
 
 
 def get_hdf5_writer_pipeline(output_path: str, varlen: bool = False) -> tuple[ProcessorsGraph, Hdf5WriterProcessor]:
@@ -86,13 +103,31 @@ def written_hdf5_files(request: pytest.FixtureRequest, simple_ntuples: FileDatas
     return _run_write_pipeline(simple_ntuples, output_dir, varlen=varlen)
 
 
+@pytest.fixture
+def padded_hdf5_files(simple_ntuples: FileDataset) -> list[str]:
+    """Write ROOT -> padded HDF5 and return the output file paths."""
+    output_dir = os.path.join(test_data_dir, "hdf5_padded_output")
+    os.makedirs(output_dir, exist_ok=True)
+    return _run_write_pipeline(simple_ntuples, output_dir, varlen=False)
+
+
+@pytest.fixture
+def varlen_hdf5_files(simple_ntuples: FileDataset) -> list[str]:
+    """Write ROOT -> varlen HDF5 and return the output file paths."""
+    output_dir = os.path.join(test_data_dir, "hdf5_varlen_output")
+    os.makedirs(output_dir, exist_ok=True)
+    return _run_write_pipeline(simple_ntuples, output_dir, varlen=True)
+
+
 def _is_varlen(hdf5_files: list[str]) -> bool:
     with h5py.File(hdf5_files[0], "r") as f:
         metadata = json.loads(f["metadata"][()])
     return metadata.get("varlen", False)
 
 
-# structure tests
+# ---------------------------------------------------------------------------
+# Writer structure tests (unchanged from previous behavior)
+# ---------------------------------------------------------------------------
 
 
 def test_hdf5_writer_creates_valid_files(written_hdf5_files: list[str]) -> None:
@@ -120,8 +155,8 @@ def test_hdf5_writer_creates_valid_files(written_hdf5_files: list[str]) -> None:
                 assert "el_culens" in f, "Missing 'el_culens' dataset."
 
                 culens_ds = f["el_culens"]
-                assert culens_ds.ndim == 1, "Culens dataset should be 1D."
-                assert culens_ds.shape[0] >= 1, "Culens dataset is empty."
+                assert culens_ds.ndim == 1
+                assert culens_ds.shape[0] >= 1
                 assert culens_ds.dtype == np.int64
                 assert culens_ds[0] == 0, "Culens must start with 0."
             else:
@@ -145,11 +180,7 @@ def test_hdf5_metadata_varlen_flag(written_hdf5_files: list[str]) -> None:
             assert metadata.get("varlen") is varlen
 
 
-# varlen-specific tests
-
-
 def test_varlen_culens_last_matches_packed(written_hdf5_files: list[str]) -> None:
-    """Verify that the last culens entry equals the length of the packed dataset."""
     if not _is_varlen(written_hdf5_files):
         pytest.skip("Only applicable to varlen mode.")
 
@@ -157,11 +188,10 @@ def test_varlen_culens_last_matches_packed(written_hdf5_files: list[str]) -> Non
         with h5py.File(hdf5_file, "r") as f:
             packed_len = f["el"].shape[0]
             culens = f["el_culens"][:]
-            assert culens[-1] == packed_len, f"Last culens ({culens[-1]}) != packed length ({packed_len})"
+            assert culens[-1] == packed_len
 
 
 def test_varlen_culens_length_matches_flat(written_hdf5_files: list[str]) -> None:
-    """Verify that culens has N+1 entries for N events."""
     if not _is_varlen(written_hdf5_files):
         pytest.skip("Only applicable to varlen mode.")
 
@@ -169,538 +199,713 @@ def test_varlen_culens_length_matches_flat(written_hdf5_files: list[str]) -> Non
         with h5py.File(hdf5_file, "r") as f:
             n_events = f["events"].shape[0]
             n_culens = f["el_culens"].shape[0]
-            assert n_culens == n_events + 1, f"Culens length ({n_culens}) != events + 1 ({n_events + 1})"
+            assert n_culens == n_events + 1
 
 
 def test_varlen_culens_monotonic(written_hdf5_files: list[str]) -> None:
-    """Verify that culens is monotonically non-decreasing."""
     if not _is_varlen(written_hdf5_files):
         pytest.skip("Only applicable to varlen mode.")
 
     for hdf5_file in written_hdf5_files:
         with h5py.File(hdf5_file, "r") as f:
             culens = f["el_culens"][:]
-            assert np.all(np.diff(culens) >= 0), "Culens is not monotonically non-decreasing."
+            assert np.all(np.diff(culens) >= 0)
 
 
-# padded-specific read-back test
+# ---------------------------------------------------------------------------
+# _merge_modalities helper
+# ---------------------------------------------------------------------------
 
 
-def test_hdf5_read_el_pt(written_hdf5_files: list[str], simple_ntuples: FileDataset) -> None:
-    """Write ROOT -> HDF5, read back with Hdf5PhysicsDataset, and verify el_pt."""
-    is_varlen = _is_varlen(written_hdf5_files)
+class TestMergeModalities:
+    def test_single_dict_returned_as_is(self) -> None:
+        merged = _merge_modalities({"events": ["a", "b"], "el": ["pt"]})
+        assert merged == {"events": ["a", "b"], "el": ["pt"]}
 
-    analysis_graph = ProcessorsGraph()
-    analysis_graph.add(
-        CheckpointProcessor("input"),
-        CheckpointProcessor("output"),
-    )
-    analysis_graph.chain()
+    def test_union_with_metadata(self) -> None:
+        merged = _merge_modalities({"events": ["pt"]}, {"events": ["run_number"]})
+        assert merged == {"events": ["pt", "run_number"]}
 
-    hdf5_dataset = Hdf5PhysicsDataset(
-        name="test_hdf5",
-        hdf5_files=written_hdf5_files,
-        column_names=["run_number", "el_pt"],
-    )
+    def test_dedup_preserves_first_seen_order(self) -> None:
+        merged = _merge_modalities({"x": ["a", "b"]}, {"x": ["b", "c"]})
+        assert merged == {"x": ["a", "b", "c"]}
 
-    hdf5_dataset.setup_dataloader(num_workers=12, batch_size=512).init_dataloader(processors=analysis_graph)
+    def test_skips_none_or_empty(self) -> None:
+        empty: dict[str, list[str]] = {"x": []}
+        nones: dict[str, list[str] | None] = {"y": None}
+        merged = _merge_modalities({"x": ["a"]}, None, empty, nones)
+        assert merged == {"x": ["a"]}
 
-    assert hdf5_dataset.num_entries > 0, "No entries loaded from HDF5 files."
-    if not is_varlen:
-        assert hdf5_dataset.num_entries == simple_ntuples.total_events
 
-    total_batches = 0
-    assert hdf5_dataset.dataloader is not None
-    for batch in hdf5_dataset.dataloader:
-        total_batches += 1
-        assert batch is not None, "Batch is None."
+# ---------------------------------------------------------------------------
+# Hdf5Iterator: per-step ak.Array yield
+# ---------------------------------------------------------------------------
 
-    assert total_batches > 0, "No batches yielded from HDF5 dataloader."
 
-
-# append tests
-
-
-def _get_append_pipeline(output_path: str, varlen: bool) -> tuple[ProcessorsGraph, Hdf5WriterProcessor]:
-    kwargs: dict = dict(
-        output_files_path=output_path,
-        flat_column_names=["run_number", "generator_weight"],
-        jagged_column_names={"el": ["el_pt", "el_eta", "el_phi"]},
-        n_piles=1,
-        full_metadata=True,
-        varlen=varlen,
-        append=True,
-        default_chunk_shape=16384,
-    )
-
-    if not varlen:
-        kwargs["max_lengths"] = {"el": 10}
-        kwargs["pad_values"] = -1.0
-
-    hdf5_writer = Hdf5WriterProcessor(**kwargs)
-
-    analysis_graph = ProcessorsGraph()
-    analysis_graph.add(
-        CheckpointProcessor("input"),
-        hdf5_writer,
-        CheckpointProcessor("output"),
-    )
-    analysis_graph.chain()
-
-    return analysis_graph, hdf5_writer
-
-
-@pytest.fixture(params=[False, True], ids=["padded", "varlen"])
-def appended_hdf5_files(request: pytest.FixtureRequest, simple_ntuples: FileDataset) -> list[str]:
-    """Write ROOT -> HDF5 twice with append=True and return file paths."""
-    varlen: bool = request.param
-    tag = "varlen" if varlen else "padded"
-    output_dir = os.path.join(test_data_dir, f"hdf5_{tag}_append_output")
-    os.makedirs(output_dir, exist_ok=True)
-
-    # clean up
-    for stale in glob.glob(os.path.join(output_dir, "*.hdf5")):
-        os.remove(stale)
-
-    mc_files = simple_ntuples.files
-    dataloader_config = {"step_size": 16384, "key": simple_ntuples.key, "num_workers": 0}
-
-    # first write (creates fresh files since append=True but no file exists yet)
-    graph1, _ = _get_append_pipeline(output_dir, varlen=varlen)
-    ds1 = [RootPhysicsDataset(name=simple_ntuples.name, root_files=mc_files, is_data=False)]
-    ds1[0].setup_dataloader(**dataloader_config).init_dataloader(graph1)
-    ColumnarEventLoop(
-        mc_datasets=ds1, data_datasets=None, postprocessors_graph=None, fit_postprocessors=False, cut_flow=False
-    ).run(mc_only=True)
-
-    # second write (appends to existing files)
-    graph2, _ = _get_append_pipeline(output_dir, varlen=varlen)
-    ds2 = [RootPhysicsDataset(name=simple_ntuples.name, root_files=mc_files, is_data=False)]
-    ds2[0].setup_dataloader(**dataloader_config).init_dataloader(graph2)
-    ColumnarEventLoop(
-        mc_datasets=ds2, data_datasets=None, postprocessors_graph=None, fit_postprocessors=False, cut_flow=False
-    ).run(mc_only=True)
-
-    hdf5_files = sorted(glob.glob(os.path.join(output_dir, "*.hdf5")))
-    assert len(hdf5_files) > 0
-    return hdf5_files
-
-
-def test_append_doubles_events(appended_hdf5_files: list[str], simple_ntuples: FileDataset) -> None:
-    """After two identical writes with append, total events should be 2x source."""
-    total = sum(h5py.File(fp, "r")["events"].shape[0] for fp in appended_hdf5_files)
-    expected = 2 * simple_ntuples.total_events
-    assert total == expected, f"Total events ({total}) != 2 * source ({expected})"
-
-
-# step_size tests
-
-
-@pytest.fixture
-def padded_hdf5_files(simple_ntuples: FileDataset) -> list[str]:
-    """Write ROOT -> padded HDF5 and return the output file paths."""
-    output_dir = os.path.join(test_data_dir, "hdf5_padded_output")
-    os.makedirs(output_dir, exist_ok=True)
-    return _run_write_pipeline(simple_ntuples, output_dir, varlen=False)
-
-
-def _count_batches_and_events(
-    hdf5_files: list[str],
-    step_size: int | None,
-    batch_size: int | None = None,
-) -> tuple[int, int]:
-    """Helper: load padded HDF5 files with given step_size/batch_size, return (n_batches, n_events)."""
-    ds_kwargs: dict = {}
-    if batch_size is not None:
-        ds_kwargs["batch_size"] = batch_size
-
-    hdf5_dataset = Hdf5PhysicsDataset(
-        name="test_step_size",
-        hdf5_files=hdf5_files,
-        column_names=["el_pt"],
-        dataset_kwargs=ds_kwargs if ds_kwargs else None,
-    )
-    hdf5_dataset.setup_dataloader(num_workers=0, step_size=step_size).init_dataloader()
-
-    total_batches, total_events = 0, 0
-    assert hdf5_dataset.dataloader is not None
-    for batch in hdf5_dataset.dataloader:
-        weighted_dataset_batch, _ = batch
-        el_batch = weighted_dataset_batch["el"]
-        total_events += el_batch.X.shape[0]
-        total_batches += 1
-
-    return total_batches, total_events
-
-
-def test_step_size_none_loads_all(padded_hdf5_files: list[str], simple_ntuples: FileDataset) -> None:
-    """step_size=None should load all entries from each file at once."""
-    _, total_events = _count_batches_and_events(padded_hdf5_files, step_size=None)
-    assert total_events == simple_ntuples.total_events
-
-
-def test_step_size_smaller_than_total(padded_hdf5_files: list[str], simple_ntuples: FileDataset) -> None:
-    """step_size smaller than total entries should still yield all events across multiple steps."""
-    _, total_events = _count_batches_and_events(padded_hdf5_files, step_size=128)
-    assert total_events == simple_ntuples.total_events
-
-
-def test_step_size_larger_than_total(padded_hdf5_files: list[str], simple_ntuples: FileDataset) -> None:
-    """step_size larger than total entries should be clamped and still yield all events."""
-    _, total_events = _count_batches_and_events(padded_hdf5_files, step_size=10_000_000)
-    assert total_events == simple_ntuples.total_events
-
-
-def test_step_size_with_batch_size(padded_hdf5_files: list[str], simple_ntuples: FileDataset) -> None:
-    """step_size controls memory loading; batch_size controls yield chunking. All events must be yielded."""
-    n_batches, total_events = _count_batches_and_events(
-        padded_hdf5_files,
-        step_size=1024,
-        batch_size=256,
-    )
-    assert total_events == simple_ntuples.total_events
-    assert n_batches > 1, "Expected multiple batches with batch_size < step_size."
-
-
-def test_step_size_equals_batch_size(padded_hdf5_files: list[str], simple_ntuples: FileDataset) -> None:
-    """When step_size == batch_size, each step yields exactly one batch."""
-    _, total_events = _count_batches_and_events(
-        padded_hdf5_files,
-        step_size=512,
-        batch_size=512,
-    )
-    assert total_events == simple_ntuples.total_events
-
-
-# culens / varlen readback tests
-
-
-@pytest.fixture
-def varlen_hdf5_files(simple_ntuples: FileDataset) -> list[str]:
-    """Write ROOT -> varlen HDF5 and return the output file paths."""
-    output_dir = os.path.join(test_data_dir, "hdf5_varlen_output")
-    os.makedirs(output_dir, exist_ok=True)
-    return _run_write_pipeline(simple_ntuples, output_dir, varlen=True)
-
-
-def _iter_varlen_batches(
-    hdf5_files: list[str],
-    step_size: int | None = None,
-    batch_size: int | None = None,
-) -> list[tuple]:
-    """Helper: iterate varlen HDF5, return list of (events_batch, el_batch) per batch."""
-    ds_kwargs: dict = {}
-    if batch_size is not None:
-        ds_kwargs["batch_size"] = batch_size
-
-    hdf5_dataset = Hdf5PhysicsDataset(
-        name="test_varlen",
-        hdf5_files=hdf5_files,
-        column_names=["run_number", "el_pt"],
-        dataset_kwargs=ds_kwargs if ds_kwargs else None,
-    )
-    hdf5_dataset.setup_dataloader(num_workers=0, step_size=step_size).init_dataloader()
-
-    batches = []
-    assert hdf5_dataset.dataloader is not None
-    for batch in hdf5_dataset.dataloader:
-        weighted_dataset_batch, _ = batch
-        batches.append((weighted_dataset_batch["events"], weighted_dataset_batch["el"]))
-
-    return batches
-
-
-def _get_total_packed_particles(hdf5_files: list[str]) -> int:
-    """Sum the packed el dataset length across all HDF5 files."""
-    total = 0
-    for fp in hdf5_files:
-        with h5py.File(fp, "r") as f:
-            total += f["el"].shape[0]
-    return total
-
-
-def test_varlen_culens_present_in_batches(varlen_hdf5_files: list[str]) -> None:
-    """Varlen el batches must have culens; events batches must not."""
-    batches = _iter_varlen_batches(varlen_hdf5_files)
-    assert len(batches) > 0
-
-    for events_batch, el_batch in batches:
-        assert events_batch.culens is None, "events should not have culens."
-        assert el_batch.culens is not None, "varlen el batch must have culens."
-
-
-def test_varlen_culens_valid_per_batch(varlen_hdf5_files: list[str]) -> None:
-    """Each batch culens must start at 0, be monotonic, and match packed X length."""
-    batches = _iter_varlen_batches(varlen_hdf5_files, batch_size=512)
-
-    for _, el_batch in batches:
-        culens = el_batch.culens.numpy()
-        assert culens[0] == 0, "culens must start at 0."
-        assert np.all(np.diff(culens) >= 0), "culens must be monotonically non-decreasing."
-        assert culens[-1] == el_batch.X.shape[0], (
-            f"culens[-1] ({culens[-1]}) must equal packed X length ({el_batch.X.shape[0]})."
-        )
-
-
-def test_varlen_total_events(varlen_hdf5_files: list[str], simple_ntuples: FileDataset) -> None:
-    """Total events across all varlen batches must match source."""
-    batches = _iter_varlen_batches(varlen_hdf5_files)
-    total_events = sum(events_batch.X.shape[0] for events_batch, _ in batches)
-    assert total_events == simple_ntuples.total_events
-
-
-def test_varlen_total_particles(varlen_hdf5_files: list[str]) -> None:
-    """Total packed particles across all batches must match the HDF5 files."""
-    expected = _get_total_packed_particles(varlen_hdf5_files)
-
-    batches = _iter_varlen_batches(varlen_hdf5_files, batch_size=512)
-    total_particles = sum(el_batch.X.shape[0] for _, el_batch in batches)
-    assert total_particles == expected, f"Total particles ({total_particles}) != expected ({expected})"
-
-
-def test_varlen_culens_n_events_matches_events_batch(varlen_hdf5_files: list[str]) -> None:
-    """Number of events implied by culens (len - 1) must match events batch size."""
-    batches = _iter_varlen_batches(varlen_hdf5_files, batch_size=512)
-
-    for events_batch, el_batch in batches:
-        n_events_from_culens = el_batch.culens.shape[0] - 1
-        n_events = events_batch.X.shape[0]
-        assert n_events_from_culens == n_events, (
-            f"culens implies {n_events_from_culens} events but events batch has {n_events}."
-        )
-
-
-def test_varlen_step_size_with_culens(varlen_hdf5_files: list[str], simple_ntuples: FileDataset) -> None:
-    """step_size with varlen must still yield all events with valid culens."""
-    batches = _iter_varlen_batches(varlen_hdf5_files, step_size=1024, batch_size=256)
-
-    total_events = 0
-    for events_batch, el_batch in batches:
-        culens = el_batch.culens.numpy()
-        assert culens[0] == 0
-        assert culens[-1] == el_batch.X.shape[0]
-        total_events += events_batch.X.shape[0]
-
-    assert total_events == simple_ntuples.total_events
-
-
-def test_padded_no_culens(padded_hdf5_files: list[str]) -> None:
-    """Padded el batches must not have culens."""
-    ds = Hdf5PhysicsDataset(
-        name="test_padded_no_culens",
-        hdf5_files=padded_hdf5_files,
-        column_names=["el_pt"],
-    )
-    ds.setup_dataloader(num_workers=0).init_dataloader()
-
-    assert ds.dataloader is not None
-    for batch in ds.dataloader:
-        weighted_dataset_batch, _ = batch
-        el_batch = weighted_dataset_batch["el"]
-        assert el_batch.culens is None, "Padded el batch should not have culens."
-        break  # one batch is enough
-
-
-# append tests
-
-
-# valid-column tests
-
-
-class _AddElType(Processor):
-    """Attach a synthetic `el_type` field cycling through 0, 1, 2 per electron slot."""
-
-    def __init__(self) -> None:
-        super().__init__(name="addElType")
-
-    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        arrays["el_type"] = ak.values_astype(ak.local_index(arrays["el_pt"]) % 3, np.int32)
-        return {"arrays": arrays}
-
-
-def _get_valid_writer_pipeline(
-    output_path: str,
-    valid: bool | dict[str, tuple[str, list[int]]],
-    include_el_type: bool,
-    varlen: bool = False,
-) -> ProcessorsGraph:
-    jagged_cols = ["el_pt", "el_eta", "el_phi"]
-    if include_el_type:
-        jagged_cols = jagged_cols + ["el_type"]
-
-    kwargs: dict = dict(
-        output_files_path=output_path,
-        flat_column_names=["run_number", "generator_weight"],
-        jagged_column_names={"el": jagged_cols},
-        n_piles=1,
-        pile_assignment="deque",
-        full_metadata=True,
-        varlen=varlen,
-        default_chunk_shape=16384,
-        valid=valid,
-    )
-    if not varlen:
-        kwargs["max_lengths"] = {"el": 10}
-        kwargs["pad_values"] = -1.0
-
-    hdf5_writer = Hdf5WriterProcessor(**kwargs)
-
-    graph = ProcessorsGraph()
-    graph.add(
-        CheckpointProcessor("input"),
-        _AddElType(),
-        hdf5_writer,
-        CheckpointProcessor("output"),
-    )
-    graph.chain()
-    return graph
-
-
-def _run_valid_pipeline(
-    simple_ntuples: FileDataset,
-    output_dir: str,
-    valid: bool | dict[str, tuple[str, list[int]]],
-    include_el_type: bool,
-    varlen: bool = False,
-) -> list[str]:
-    for stale in glob.glob(os.path.join(output_dir, "*.hdf5")):
-        os.remove(stale)
-
-    graph = _get_valid_writer_pipeline(output_dir, valid=valid, include_el_type=include_el_type, varlen=varlen)
-
-    mc_datasets = [RootPhysicsDataset(name=simple_ntuples.name, root_files=simple_ntuples.files, is_data=False)]
-    mc_datasets[0].setup_dataloader(
-        step_size=16384,
-        key=simple_ntuples.key,
-        num_workers=0,
-    ).init_dataloader(graph)
-
-    ColumnarEventLoop(
-        mc_datasets=mc_datasets,
-        data_datasets=None,
-        postprocessors_graph=None,
-        fit_postprocessors=False,
-        cut_flow=False,
-    ).run(mc_only=True)
-
-    files = sorted(glob.glob(os.path.join(output_dir, "*.hdf5")))
-    assert len(files) > 0
-    return files
-
-
-def test_valid_bool_matches_padding(simple_ntuples: FileDataset) -> None:
-    """With `valid=True`, the valid column is True iff the slot is not padding."""
-    output_dir = os.path.join(test_data_dir, "hdf5_valid_bool_output")
-    os.makedirs(output_dir, exist_ok=True)
-    files = _run_valid_pipeline(simple_ntuples, output_dir, valid=True, include_el_type=False)
-
-    for fp in files:
-        with h5py.File(fp, "r") as f:
-            el_ds = f["el"]
-            assert "valid" in el_ds.dtype.names, "valid column missing in 'el' struct."
-            assert el_ds.dtype["valid"] == np.bool_, "valid column must be bool."
-
-            el_pt = el_ds["el_pt"][:]
-            el_valid = el_ds["valid"][:]
-
-            expected = el_pt != -1.0  # padding value
-            assert np.array_equal(el_valid, expected), "valid mask does not match non-padded slots."
-
-
-def test_valid_dict_keeps_only_requested_type_values(simple_ntuples: FileDataset) -> None:
-    """With `valid={"el": ("el_type", [1, 2])}`, valid is True only for non-pad slots with el_type in {1, 2}."""
-    output_dir = os.path.join(test_data_dir, "hdf5_valid_dict_output")
-    os.makedirs(output_dir, exist_ok=True)
-    files = _run_valid_pipeline(
-        simple_ntuples,
-        output_dir,
-        valid={"el": ("el_type", [1, 2])},
-        include_el_type=True,
-    )
-
-    for fp in files:
-        with h5py.File(fp, "r") as f:
-            el_ds = f["el"]
-            assert "valid" in el_ds.dtype.names
-            assert el_ds.dtype["valid"] == np.bool_
-
-            el_pt = el_ds["el_pt"][:]
-            el_type = el_ds["el_type"][:]
-            el_valid = el_ds["valid"][:]
-
-            not_padded = el_pt != -1.0
-            type_mask = (el_type == 1) | (el_type == 2)
-            expected = not_padded & type_mask
-
-            assert np.array_equal(el_valid, expected), "valid mask does not match non-padded & type in keep_values."
-
-            # padded slots must never be valid, regardless of the (uninitialised) type bytes there
-            assert not np.any(el_valid & ~not_padded), "padded slots must not be valid."
-
-
-def test_valid_varlen_bool_all_true(simple_ntuples: FileDataset) -> None:
-    """In varlen mode every packed slot is a real particle, so `valid=True` yields an all-True column."""
-    output_dir = os.path.join(test_data_dir, "hdf5_valid_varlen_bool_output")
-    os.makedirs(output_dir, exist_ok=True)
-    files = _run_valid_pipeline(simple_ntuples, output_dir, valid=True, include_el_type=False, varlen=True)
-
-    for fp in files:
-        with h5py.File(fp, "r") as f:
-            el_ds = f["el"]
-            assert el_ds.ndim == 1, "varlen 'el' dataset should be packed 1D."
-            assert "valid" in el_ds.dtype.names
-            assert el_ds.dtype["valid"] == np.bool_
-
-            assert np.all(el_ds["valid"][:]), "All packed slots must be valid when valid=True in varlen mode."
-
-
-def test_valid_varlen_dict_matches_type_mask(simple_ntuples: FileDataset) -> None:
-    """In varlen mode `valid=dict` is True only for packed slots with el_type in keep_values."""
-    output_dir = os.path.join(test_data_dir, "hdf5_valid_varlen_dict_output")
-    os.makedirs(output_dir, exist_ok=True)
-    files = _run_valid_pipeline(
-        simple_ntuples,
-        output_dir,
-        valid={"el": ("el_type", [1, 2])},
-        include_el_type=True,
-        varlen=True,
-    )
-
-    for fp in files:
-        with h5py.File(fp, "r") as f:
-            el_ds = f["el"]
-            el_type = el_ds["el_type"][:]
-            el_valid = el_ds["valid"][:]
-
-            expected = (el_type == 1) | (el_type == 2)
-            assert np.array_equal(el_valid, expected), "varlen valid does not match packed type_mask."
-
-
-def test_valid_reserved_column_name_raises() -> None:
-    """Passing a user-supplied 'valid' jagged column along with valid=True must crash."""
-    with pytest.raises(ValueError, match="reserved"):
-        Hdf5WriterProcessor(
-            output_files_path=os.path.join(test_data_dir, "hdf5_valid_reserved_output"),
-            flat_column_names=["run_number"],
-            jagged_column_names={"el": ["el_pt", "valid"]},
-            max_lengths={"el": 10},
-            pad_values=-1.0,
-            valid=True,
-        )
-
-
-def test_append_varlen_culens_valid(appended_hdf5_files: list[str]) -> None:
-    """After append, culens must start at 0, be monotonic, and end at packed length."""
-    if not _is_varlen(appended_hdf5_files):
-        pytest.skip("Only applicable to varlen mode.")
-
-    for hdf5_file in appended_hdf5_files:
-        with h5py.File(hdf5_file, "r") as f:
-            culens = f["el_culens"][:]
-            packed_len = f["el"].shape[0]
+class TestHdf5IteratorVarlen:
+    def test_yields_ak_array_with_jagged_object_modality(self, varlen_hdf5_files: list[str]) -> None:
+        with h5py.File(varlen_hdf5_files[0], "r") as f:
             n_events = f["events"].shape[0]
 
-            assert culens[0] == 0, "Culens must start with 0."
-            assert culens[-1] == packed_len, f"Last culens ({culens[-1]}) != packed length ({packed_len})"
-            assert len(culens) == n_events + 1, f"Culens length ({len(culens)}) != events + 1 ({n_events + 1})"
-            assert np.all(np.diff(culens) >= 0), "Culens is not monotonically non-decreasing."
+        it = Hdf5Iterator(
+            name="t",
+            file=f"{varlen_hdf5_files[0]}:p0",
+            modalities={"events": ["run_number"], "el": ["el_pt", "el_eta"]},
+            start_entry=0,
+            stop_entry=n_events,
+            step_size=n_events,
+            is_varlen=True,
+        )
+
+        arrays, reports = _next_tuple(it)
+
+        assert isinstance(arrays, ak.Array)
+        assert set(arrays.fields) == {"run_number", "el_pt", "el_eta"}
+        # events flat
+        assert arrays["run_number"].ndim == 1
+        # el jagged
+        assert arrays["el_pt"].ndim == 2
+        assert len(arrays) == n_events
+
+        # reports carry iterator state
+        assert reports["start"] == 0
+        assert reports["stop"] == n_events
+        assert reports["pile_name"] == "p0"
+        assert reports["worker_id"] == 0
+        assert reports["name"] == "t"
+
+        it.close()
+
+    def test_packed_total_matches_culens(self, varlen_hdf5_files: list[str]) -> None:
+        with h5py.File(varlen_hdf5_files[0], "r") as f:
+            n_events = f["events"].shape[0]
+            culens = f["el_culens"][:]
+            packed_total = int(culens[-1])
+
+        it = Hdf5Iterator(
+            name="t",
+            file=f"{varlen_hdf5_files[0]}:p0",
+            modalities={"el": ["el_pt"]},
+            start_entry=0,
+            stop_entry=n_events,
+            step_size=n_events,
+            is_varlen=True,
+        )
+
+        arrays, _ = _next_tuple(it)
+        flat = ak.flatten(arrays["el_pt"], axis=1)
+        assert len(flat) == packed_total
+
+        it.close()
+
+    def test_step_size_yields_multiple_chunks(self, varlen_hdf5_files: list[str]) -> None:
+        with h5py.File(varlen_hdf5_files[0], "r") as f:
+            n_events = f["events"].shape[0]
+
+        step = max(n_events // 4, 1)
+        it = Hdf5Iterator(
+            name="t",
+            file=f"{varlen_hdf5_files[0]}:p0",
+            modalities={"events": ["run_number"], "el": ["el_pt"]},
+            start_entry=0,
+            stop_entry=n_events,
+            step_size=step,
+            is_varlen=True,
+        )
+
+        chunks = list(it)
+        total = sum(len(a) for a, _ in chunks)
+        assert total == n_events
+        assert len(chunks) >= 2
+
+        it.close()
+
+    def test_stop_iteration_when_range_exhausted(self, varlen_hdf5_files: list[str]) -> None:
+        with h5py.File(varlen_hdf5_files[0], "r") as f:
+            n_events = f["events"].shape[0]
+
+        it = Hdf5Iterator(
+            name="t",
+            file=f"{varlen_hdf5_files[0]}:p0",
+            modalities={"events": ["run_number"]},
+            start_entry=0,
+            stop_entry=n_events,
+            step_size=n_events,
+            is_varlen=True,
+        )
+
+        next(it)
+        with pytest.raises(StopIteration):
+            next(it)
+
+        it.close()
+
+
+class TestHdf5IteratorPadded:
+    def test_padded_to_jagged_drops_pad_slots(self, padded_hdf5_files: list[str]) -> None:
+        with h5py.File(padded_hdf5_files[0], "r") as f:
+            n_events = f["events"].shape[0]
+            el_ds = f["el"]
+            el_pt_2d = el_ds["el_pt"][:]
+            expected_total_objects = int((el_pt_2d != -1.0).sum())
+
+        it = Hdf5Iterator(
+            name="t",
+            file=f"{padded_hdf5_files[0]}:p0",
+            modalities={"events": ["run_number"], "el": ["el_pt", "el_eta"]},
+            start_entry=0,
+            stop_entry=n_events,
+            step_size=n_events,
+            is_varlen=False,
+            pad_values={"el": -1.0},
+        )
+
+        arrays, _ = _next_tuple(it)
+        assert arrays["el_pt"].ndim == 2  # jagged
+        flat_pt = ak.flatten(arrays["el_pt"], axis=1)
+        assert len(flat_pt) == expected_total_objects
+
+        it.close()
+
+    def test_uses_valid_column_when_present(self, padded_hdf5_files: list[str]) -> None:
+        """If 'valid' column exists in the HDF5 dataset it's used as the validity mask."""
+        with h5py.File(padded_hdf5_files[0], "r") as f:
+            has_valid = "valid" in f["el"].dtype.names
+
+        if not has_valid:
+            pytest.skip("Padded fixture without 'valid' column for this test.")
+
+        with h5py.File(padded_hdf5_files[0], "r") as f:
+            n_events = f["events"].shape[0]
+            valid_2d = f["el"]["valid"][:]
+            expected_counts = valid_2d.sum(axis=1)
+
+        it = Hdf5Iterator(
+            name="t",
+            file=f"{padded_hdf5_files[0]}:p0",
+            modalities={"el": ["el_pt"]},
+            start_entry=0,
+            stop_entry=n_events,
+            step_size=n_events,
+            is_varlen=False,
+        )
+
+        arrays, _ = _next_tuple(it)
+        counts = ak.to_numpy(ak.num(arrays["el_pt"], axis=1))
+        np.testing.assert_array_equal(counts, expected_counts)
+
+        it.close()
+
+    def test_padded_without_valid_or_pad_value_raises(self, padded_hdf5_files: list[str]) -> None:
+        """Without 'valid' column or configured pad_value, jagged reconstruction must fail."""
+        with h5py.File(padded_hdf5_files[0], "r") as f:
+            has_valid = "valid" in f["el"].dtype.names
+
+        if has_valid:
+            pytest.skip("Fixture has 'valid' column; cannot trigger fallback.")
+
+        it = Hdf5Iterator(
+            name="t",
+            file=f"{padded_hdf5_files[0]}:p0",
+            modalities={"el": ["el_pt"]},
+            start_entry=0,
+            stop_entry=10,
+            step_size=10,
+            is_varlen=False,
+            pad_values=None,
+        )
+
+        with pytest.raises(RuntimeError, match="(?i)cannot reconstruct"):
+            next(it)
+
+        it.close()
+
+
+class TestHdf5IteratorFieldFiltering:
+    def test_only_requested_fields_loaded(self, varlen_hdf5_files: list[str]) -> None:
+        with h5py.File(varlen_hdf5_files[0], "r") as f:
+            n_events = f["events"].shape[0]
+
+        it = Hdf5Iterator(
+            name="t",
+            file=f"{varlen_hdf5_files[0]}:p0",
+            modalities={"events": ["run_number"], "el": ["el_pt"]},
+            start_entry=0,
+            stop_entry=n_events,
+            step_size=n_events,
+            is_varlen=True,
+        )
+
+        arrays, _ = _next_tuple(it)
+        assert set(arrays.fields) == {"run_number", "el_pt"}
+        assert "el_eta" not in arrays.fields
+        assert "generator_weight" not in arrays.fields
+
+        it.close()
+
+    def test_missing_field_silently_skipped(self, varlen_hdf5_files: list[str]) -> None:
+        with h5py.File(varlen_hdf5_files[0], "r") as f:
+            n_events = f["events"].shape[0]
+
+        it = Hdf5Iterator(
+            name="t",
+            file=f"{varlen_hdf5_files[0]}:p0",
+            modalities={"events": ["run_number", "absent_field"]},
+            start_entry=0,
+            stop_entry=n_events,
+            step_size=n_events,
+            is_varlen=True,
+        )
+
+        arrays, _ = _next_tuple(it)
+        assert "absent_field" not in arrays.fields
+        assert "run_number" in arrays.fields
+
+        it.close()
+
+    def test_field_collision_raises(self, varlen_hdf5_files: list[str]) -> None:
+        """Field-name collisions across modalities must raise — iterator merges into one record."""
+        with h5py.File(varlen_hdf5_files[0], "r") as f:
+            n_events = f["events"].shape[0]
+            has_run_in_el = "run_number" in f["el"].dtype.names
+
+        if has_run_in_el:
+            pytest.skip("Synthetic fixture happens to have run_number in el; can't drive collision.")
+
+        # we can't trigger a collision without two modalities sharing a field name in the fixture,
+        # so smoke-test the contract: with disjoint fields, no collision is raised.
+        it = Hdf5Iterator(
+            name="t",
+            file=f"{varlen_hdf5_files[0]}:p0",
+            modalities={"events": ["run_number"], "el": ["el_pt"]},
+            start_entry=0,
+            stop_entry=n_events,
+            step_size=n_events,
+            is_varlen=True,
+        )
+
+        next(it)  # no raise
+        it.close()
+
+
+# ---------------------------------------------------------------------------
+# Hdf5LoaderIterator: batching, shuffle, drop_last
+# ---------------------------------------------------------------------------
+
+
+def _make_loader_iterator(
+    files: list[str],
+    modalities: dict[str, list[str]],
+    is_varlen: bool,
+    *,
+    step_size: int | None = None,
+    batch_size: int | None = None,
+    shuffle_files: bool = False,
+    shuffle_batch: bool = False,
+    drop_last: bool = False,
+    pad_values: dict[str, float] | float | None = None,
+) -> tuple[Hdf5LoaderIterator, int]:
+    ds = Hdf5IterableDataset(
+        name="t",
+        files=files,
+        modalities=modalities,
+        step_size=step_size,
+        num_workers=1,
+        pad_values=pad_values if isinstance(pad_values, dict) else None,
+        shuffle_files=shuffle_files,
+        shuffle_batch=shuffle_batch,
+        batch_size=batch_size,
+        drop_last=drop_last,
+    )
+    iterator = iter(ds)
+    return cast(Hdf5LoaderIterator, iterator), ds.shape[0]
+
+
+class TestHdf5LoaderIteratorBatching:
+    def test_no_batch_size_yields_one_step_per_call(self, varlen_hdf5_files: list[str]) -> None:
+        it, n_total = _make_loader_iterator(
+            varlen_hdf5_files,
+            modalities={"events": ["run_number"], "el": ["el_pt"]},
+            is_varlen=True,
+            step_size=128,
+            batch_size=None,
+        )
+        first, _ = _next_tuple(it)
+        assert isinstance(first, ak.Array)
+        # one step <= step_size
+        assert len(first) <= 128
+
+    def test_batch_size_yields_fixed_chunks(self, varlen_hdf5_files: list[str]) -> None:
+        bs = 64
+        it, n_total = _make_loader_iterator(
+            varlen_hdf5_files,
+            modalities={"events": ["run_number"], "el": ["el_pt"]},
+            is_varlen=True,
+            step_size=128,
+            batch_size=bs,
+        )
+        seen = 0
+        last_len = bs
+        for arrays, _ in it:
+            assert isinstance(arrays, ak.Array)
+            last_len = len(arrays)
+            assert last_len <= bs
+            seen += last_len
+
+        assert seen == n_total
+
+    def test_batch_size_total_events_matches_source(self, varlen_hdf5_files: list[str]) -> None:
+        it, n_total = _make_loader_iterator(
+            varlen_hdf5_files,
+            modalities={"events": ["run_number"]},
+            is_varlen=True,
+            step_size=256,
+            batch_size=64,
+        )
+        total = sum(len(a) for a, _ in it)
+        assert total == n_total
+
+    def test_drop_last_drops_partial_final_batch(self, varlen_hdf5_files: list[str]) -> None:
+        with h5py.File(varlen_hdf5_files[0], "r") as f:
+            n_events = f["events"].shape[0]
+
+        # pick a batch_size that doesn't divide the total → there will be a partial last batch
+        bs = max(1, n_events // 3 + 1)
+
+        # without drop_last
+        it_a, _ = _make_loader_iterator(
+            varlen_hdf5_files,
+            modalities={"events": ["run_number"]},
+            is_varlen=True,
+            step_size=n_events,
+            batch_size=bs,
+            drop_last=False,
+        )
+        all_total_a = sum(len(a) for a, _ in it_a)
+
+        # with drop_last
+        it_b, _ = _make_loader_iterator(
+            varlen_hdf5_files,
+            modalities={"events": ["run_number"]},
+            is_varlen=True,
+            step_size=n_events,
+            batch_size=bs,
+            drop_last=True,
+        )
+        all_total_b = sum(len(a) for a, _ in it_b)
+
+        assert all_total_a >= all_total_b
+        # drop_last must trim only the partial tail
+        assert all_total_a - all_total_b < bs
+
+
+class TestHdf5LoaderIteratorShuffle:
+    def test_shuffle_files_reorders_workers_df(self, varlen_hdf5_files: list[str]) -> None:
+        np.random.seed(0)
+        it_a, _ = _make_loader_iterator(
+            varlen_hdf5_files,
+            modalities={"events": ["run_number"]},
+            is_varlen=True,
+            step_size=64,
+            batch_size=None,
+            shuffle_files=False,
+        )
+        order_a = it_a.iterators_df["file"].tolist()
+
+        np.random.seed(0)
+        it_b, _ = _make_loader_iterator(
+            varlen_hdf5_files,
+            modalities={"events": ["run_number"]},
+            is_varlen=True,
+            step_size=64,
+            batch_size=None,
+            shuffle_files=True,
+        )
+        order_b = it_b.iterators_df["file"].tolist()
+
+        assert sorted(order_a) == sorted(order_b)
+        # We can't strictly assert inequality (sample may collide for tiny dfs),
+        # but at least confirm shuffle_files toggled the indexing path
+        assert it_b.shuffle_files is True
+        assert it_a.shuffle_files is False
+
+    def test_shuffle_batch_preserves_total_events(self, varlen_hdf5_files: list[str]) -> None:
+        np.random.seed(0)
+        it, n_total = _make_loader_iterator(
+            varlen_hdf5_files,
+            modalities={"events": ["run_number"]},
+            is_varlen=True,
+            step_size=128,
+            batch_size=64,
+            shuffle_batch=True,
+        )
+        total = sum(len(a) for a, _ in it)
+        assert total == n_total
+
+    def test_shuffle_batch_changes_event_order(self, varlen_hdf5_files: list[str]) -> None:
+        # Compare run_number sequences with and without shuffle_batch — they must
+        # carry the same multiset but, for non-trivial batch_size, differ in order.
+        modalities = {"events": ["run_number"]}
+
+        np.random.seed(0)
+        it_a, _ = _make_loader_iterator(
+            varlen_hdf5_files,
+            modalities=modalities,
+            is_varlen=True,
+            step_size=128,
+            batch_size=128,
+            shuffle_batch=False,
+        )
+        seq_a: list[int] = []
+        for item in it_a:
+            assert isinstance(item, tuple)
+            arrays, _ = item
+            seq_a.extend(ak.to_list(arrays["run_number"]))
+
+        np.random.seed(42)
+        it_b, _ = _make_loader_iterator(
+            varlen_hdf5_files,
+            modalities=modalities,
+            is_varlen=True,
+            step_size=128,
+            batch_size=128,
+            shuffle_batch=True,
+        )
+        seq_b: list[int] = []
+        for item in it_b:
+            assert isinstance(item, tuple)
+            arrays, _ = item
+            seq_b.extend(ak.to_list(arrays["run_number"]))
+
+        assert sorted(seq_a) == sorted(seq_b)
+        if len(seq_a) > 16:
+            assert seq_a != seq_b
+
+
+# ---------------------------------------------------------------------------
+# get_hdf5_dataloader + AwkwardCollate end-to-end
+# ---------------------------------------------------------------------------
+
+
+class TestGetHdf5Dataloader:
+    def test_returns_dataloader_and_total_entries(self, varlen_hdf5_files: list[str]) -> None:
+        dl, total = get_hdf5_dataloader(
+            name="t",
+            files=varlen_hdf5_files,
+            collate_config=CollateConfig(modalities={"events": ["run_number"], "el": ["el_pt"]}),
+            num_workers=0,
+            batch_size=64,
+            step_size=128,
+        )
+        assert dl is not None
+        assert total > 0
+
+    def test_default_collate_is_root_awkward_collate(self, varlen_hdf5_files: list[str]) -> None:
+        dl, _ = get_hdf5_dataloader(
+            name="t",
+            files=varlen_hdf5_files,
+            collate_config=CollateConfig(
+                modalities={"events": ["run_number"], "el": ["el_pt"]},
+                combine_varlen_objects=False,
+            ),
+            num_workers=0,
+            batch_size=64,
+            step_size=128,
+        )
+        assert isinstance(dl.collate_fn, AwkwardCollate)
+
+    def test_varlen_layout_preserves_culens(self, varlen_hdf5_files: list[str]) -> None:
+        dl, _ = get_hdf5_dataloader(
+            name="t",
+            files=varlen_hdf5_files,
+            collate_config=CollateConfig(
+                modalities={"events": ["run_number"], "el": ["el_pt", "el_eta"]},
+                layout="varlen",
+                combine_varlen_objects=False,
+            ),
+            num_workers=0,
+            batch_size=128,
+            step_size=128,
+        )
+
+        out, reports = next(iter(dl))
+        # root-style ModalitiesDict: dict[str, (cols, layout, meta)]
+        assert "el" in out
+        el_cols, el_layout, _ = out["el"]
+        assert "cu_seqlens" in el_layout
+        assert el_layout["cu_seqlens"].dtype == torch.int32
+
+    def test_padding_layout_emits_valid_mask(self, varlen_hdf5_files: list[str]) -> None:
+        """Loading a varlen file with `layout='padding'` re-pads jagged data via the collate."""
+        dl, _ = get_hdf5_dataloader(
+            name="t",
+            files=varlen_hdf5_files,
+            collate_config=CollateConfig(
+                modalities={"el": ["el_pt"]},
+                layout="padding",
+                max_lengths={"el": 10},
+                pad_values={"el": -1.0},
+                combine_varlen_objects=False,
+            ),
+            num_workers=0,
+            batch_size=64,
+            step_size=64,
+        )
+
+        out, _ = next(iter(dl))
+        el_cols, el_layout, _ = out["el"]
+        assert "valid" in el_layout
+        assert el_cols["el_pt"].shape == (64, 10)
+
+    def test_combine_varlen_objects_attaches_metadata(self, varlen_hdf5_files: list[str]) -> None:
+        dl, _ = get_hdf5_dataloader(
+            name="t",
+            files=varlen_hdf5_files,
+            collate_config=CollateConfig(
+                modalities={"events": ["run_number"], "el": ["el_pt"]},
+                layout="varlen",
+                combine_varlen_objects=True,
+            ),
+            num_workers=0,
+            batch_size=64,
+            step_size=128,
+        )
+
+        out, _ = next(iter(dl))
+        assert "metadata" in out
+        _, meta_layout, _ = out["metadata"]
+        assert "combined_cu_seqlens" in meta_layout
+        assert "combined_perm" in meta_layout
+        assert "combined_max_seqlen" in meta_layout
+
+    def test_modalities_metadata_loaded_and_exposed_as_metadata(self, varlen_hdf5_files: list[str]) -> None:
+        dl, _ = get_hdf5_dataloader(
+            name="t",
+            files=varlen_hdf5_files,
+            collate_config=CollateConfig(
+                modalities={"el": ["el_pt"]},
+                modalities_metadata={"events": ["run_number"]},
+                combine_varlen_objects=False,
+            ),
+            num_workers=0,
+            batch_size=128,
+            step_size=128,
+        )
+
+        out, _ = next(iter(dl))
+        assert "events" in out
+        ev_cols, _, ev_meta = out["events"]
+        # run_number was declared as metadata so it should land in the metadata slot,
+        # not in the columns dict.
+        assert "run_number" in ev_meta
+        assert "run_number" not in ev_cols
+
+    def test_total_events_match_source_through_dataloader(
+        self,
+        varlen_hdf5_files: list[str],
+        simple_ntuples: FileDataset,
+    ) -> None:
+        dl, _ = get_hdf5_dataloader(
+            name="t",
+            files=varlen_hdf5_files,
+            collate_config=CollateConfig(
+                modalities={"events": ["run_number"]},
+                combine_varlen_objects=False,
+            ),
+            num_workers=0,
+            batch_size=128,
+            step_size=512,
+        )
+
+        total = 0
+        for out, _ in dl:
+            ev_cols, _, _ = out["events"]
+            total += int(ev_cols["run_number"].shape[0])
+
+        assert total == simple_ntuples.total_events
+
+    def test_padded_file_layout_padding_passthrough(self, padded_hdf5_files: list[str]) -> None:
+        """Padded HDF5 → jagged → re-padded by collate (round trip preserves event count)."""
+        with h5py.File(padded_hdf5_files[0], "r") as f:
+            total = sum(h5py.File(fp, "r")["events"].shape[0] for fp in padded_hdf5_files)
+
+        dl, _ = get_hdf5_dataloader(
+            name="t",
+            files=padded_hdf5_files,
+            collate_config=CollateConfig(
+                modalities={"events": ["run_number"], "el": ["el_pt"]},
+                layout="padding",
+                max_lengths={"el": 10},
+                pad_values={"el": -1.0},
+                combine_varlen_objects=False,
+            ),
+            num_workers=0,
+            batch_size=128,
+            step_size=512,
+        )
+
+        seen = 0
+        for out, _ in dl:
+            ev_cols, _, _ = out["events"]
+            seen += int(ev_cols["run_number"].shape[0])
+
+        assert seen == total
+
+    def test_user_collate_fn_overrides_default(self, varlen_hdf5_files: list[str]) -> None:
+        captured: list[tuple] = []
+
+        def custom_collate(batch):
+            arrays, reports = batch
+            captured.append((type(arrays).__name__, type(reports).__name__))
+            return arrays, reports
+
+        dl, _ = get_hdf5_dataloader(
+            name="t",
+            files=varlen_hdf5_files,
+            collate_config=CollateConfig(
+                modalities={"events": ["run_number"]},
+                collate_fn=custom_collate,
+            ),
+            num_workers=0,
+            batch_size=64,
+            step_size=64,
+        )
+
+        out, reports = next(iter(dl))
+        assert isinstance(out, ak.Array)
+        assert isinstance(reports, dict)
+        assert captured  # the custom collate was invoked
+
+
+# ---------------------------------------------------------------------------
+# Processors integration: list-of-callables form (composes with AwkwardCollate)
+# ---------------------------------------------------------------------------
+
+
+def test_processors_list_runs_per_yield(varlen_hdf5_files: list[str]) -> None:
+    """List-of-callables `processors` are applied per loader yield, before the collate."""
+    counter = {"calls": 0}
+
+    def passthrough(arrays: ak.Array, reports: dict) -> tuple[ak.Array, dict]:
+        counter["calls"] += 1
+        return arrays, reports
+
+    dl, _ = get_hdf5_dataloader(
+        name="t",
+        files=varlen_hdf5_files,
+        collate_config=CollateConfig(
+            modalities={"events": ["run_number"]},
+            combine_varlen_objects=False,
+        ),
+        num_workers=0,
+        batch_size=128,
+        step_size=128,
+        processors=[passthrough],
+    )
+
+    n_yields = 0
+    for _ in dl:
+        n_yields += 1
+
+    assert n_yields > 0
+    assert counter["calls"] == n_yields

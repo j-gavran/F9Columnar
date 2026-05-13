@@ -11,13 +11,13 @@ import numpy as np
 import pandas as pd
 from torch.utils.data import DataLoader
 
+from f9columnar.ak_collate_fn import CollateConfig
 from f9columnar.analysis.config import SamplesConfig, XsecConfig, apply_sample_config_selection
 from f9columnar.analysis.rucio import RucioDB, make_rucio_url
 from f9columnar.analysis.utils import get_luminosity, get_year_from_campaign
 from f9columnar.hdf5_dataloader import get_hdf5_dataloader
 from f9columnar.processors import ProcessorsGraph
 from f9columnar.root_dataloader import get_root_dataloader
-from f9columnar.utils.hdf5_dataloader_helpers import ColumnSelection
 from f9columnar.utils.helpers import dump_pickle, load_pickle, split_by_chunk
 
 
@@ -110,6 +110,7 @@ class RootPhysicsDataset(PhysicsDataset):
             filter_name=self.dataloader_config.pop("filter_name", None),
             root_files_desc_dct=self.file_desc_dct,
             step_size_split=self.dataloader_config.pop("step_size_split", False),
+            partitioned_config=self.dataloader_config.pop("partitioned_config", None),
             dataloader_kwargs=self.dataloader_config,
         )
 
@@ -174,8 +175,6 @@ class Hdf5PhysicsDataset(PhysicsDataset):
 
         self.dataset_kwargs = dataset_kwargs
 
-        self.column_selection: ColumnSelection
-
     def _setup_file_desc_dct(self) -> dict[str, Any]:
         return {}
 
@@ -189,18 +188,21 @@ class Hdf5PhysicsDataset(PhysicsDataset):
         return self
 
     def init_dataloader(self, processors: ProcessorsGraph | None = None) -> Hdf5PhysicsDataset:
-        self.dataloader, self.column_selection, self.num_entries = get_hdf5_dataloader(
+        collate_config = CollateConfig(
+            modalities={"events": list(self.column_names)},
+            layout="padding" if self.dataset_kwargs.get("varlen_to_padded") else "varlen",
+            combine_varlen_objects=self.dataset_kwargs.get("combine_varlen_objects", True),
+            collate_fn=self.collate_fn,
+        )
+        self.dataloader, self.num_entries = get_hdf5_dataloader(
             self.name,
             files=self.hdf5_files,
-            column_names=self.column_names,
+            collate_config=collate_config,
             step_size=self.dataloader_config.pop("step_size", None),
             num_workers=self.dataloader_config.pop("num_workers", 0),
             stage_split_piles=self.stage_split_piles,
             stage=self.stage,
-            setup_fn=self.setup_fn,
-            collate_fn=self.collate_fn,
             processors=processors,
-            dataset_kwargs=self.dataset_kwargs,
             dataloader_kwargs=self.dataloader_config,
         )
         return self

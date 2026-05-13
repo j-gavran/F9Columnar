@@ -1,24 +1,33 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+from typing import Sequence
 
 import torch
 import torch.nn as nn
 
-from f9columnar.ml.scalers import CategoricalFeatureScaler, NumerCategDatasetScaler, NumericalFeatureScaler
-from f9columnar.utils.data_containers import ColumnSelection
+from f9columnar.ml.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 from f9columnar.utils.helpers import INVALID_CATEG_TOKEN
 
 SUPPORTED_NN_SCALERS = {"standard", "minmax", "logit", "standard_logit", "categorical"}
 
+ModalityDict = dict[str, torch.Tensor]
+BatchDict = dict[str, ModalityDict]
+
 
 class NNFeatureScaler(nn.Module):
-    """Base class for wrapping NumericalFeatureScaler statistics in a torch nn.Module."""
+    """Base class wrapping a fitted scaler in a torch nn.Module.
 
-    def __init__(self, scaler: NumericalFeatureScaler) -> None:
+    Subclasses implement :meth:`forward` (dense tensor transform), :meth:`inverse`
+    (inverse transform), and :meth:`_apply_by_indices` (transform a subset of
+    columns by parameter index — used by the batch-dict helpers).
+    """
+
+    def __init__(self, scaler: NumericalFeatureScaler | CategoricalFeatureScaler, column_names: Sequence[str]) -> None:
         super().__init__()
         if not scaler.is_fitted:
             raise ValueError("Scaler must be fitted before wrapping in an nn.Module!")
+        self.column_names: tuple[str, ...] = tuple(column_names)
 
     @abstractmethod
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -28,6 +37,69 @@ class NNFeatureScaler(nn.Module):
     def inverse(self, x: torch.Tensor) -> torch.Tensor:
         pass
 
+    @abstractmethod
+    def _apply_by_indices(self, x: torch.Tensor, indices: torch.Tensor, inverse: bool = False) -> torch.Tensor:
+        """Apply the transform to `x` using only parameter rows at `indices`.
+
+        `x` has shape `(..., len(indices))` with entries already laid out in
+        the order given by `indices`. Returns a tensor of the same shape with
+        the transform applied column-by-column.
+        """
+        pass
+
+    @staticmethod
+    def _inf_to_nan(x: torch.Tensor) -> torch.Tensor:
+        """Replace +/-Inf with NaN so the offline NaN-only invalid-marker contract holds.
+
+        No-op for non-floating tensors. NaN inputs are preserved.
+        """
+        if not x.is_floating_point():
+            return x
+
+        return torch.where(torch.isinf(x), torch.full_like(x, float("nan")), x)
+
+    @staticmethod
+    def _nan_to_zero(x: torch.Tensor) -> torch.Tensor:
+        """Replace any non-finite (NaN, +/-Inf) value with 0 so the model never sees one.
+
+        `NumericalFeatureScaler` masks NaNs during fit, so the scaling parameters
+        are valid but the NaN slots survive the transform. Downstream layers
+        cannot consume NaN/Inf, so we zero them out post-scaling. No-op for
+        non-floating tensors since they can't represent NaN/Inf.
+        """
+        if not x.is_floating_point():
+            return x
+
+        return torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+
+    @torch.no_grad()
+    def forward_batch(self, batch: ModalityDict) -> ModalityDict:
+        """Return a new dict where columns in `self.column_names` are scaled in place."""
+        return self._batch_transform(batch, inverse=False)
+
+    @torch.no_grad()
+    def inverse_batch(self, batch: ModalityDict) -> ModalityDict:
+        """Return a new dict where columns in `self.column_names` are inverse-scaled."""
+        return self._batch_transform(batch, inverse=True)
+
+    def _batch_transform(self, batch: ModalityDict, inverse: bool) -> ModalityDict:
+        out = dict(batch)
+
+        present: list[tuple[int, str]] = [(i, n) for i, n in enumerate(self.column_names) if n in out]
+        if not present:
+            return out
+
+        ref = out[present[0][1]]
+        indices = torch.tensor([i for i, _ in present], dtype=torch.long, device=ref.device)
+        stacked = torch.stack([out[n] for _, n in present], dim=-1)
+
+        scaled = self._apply_by_indices(stacked, indices, inverse=inverse)
+
+        for j, (_, name) in enumerate(present):
+            out[name] = scaled[..., j]
+
+        return out
+
 
 class NNStandardScaler(NNFeatureScaler):
     """Wraps a fitted NumericalFeatureScaler with StandardScaler in a torch nn.Module.
@@ -36,14 +108,13 @@ class NNStandardScaler(NNFeatureScaler):
     the model across devices and are included in state_dict.
 
     Applies: X_scaled = (X - mean) / scale
-
     """
 
     mean: torch.Tensor
     scale: torch.Tensor
 
-    def __init__(self, scaler: NumericalFeatureScaler) -> None:
-        super().__init__(scaler)
+    def __init__(self, scaler: NumericalFeatureScaler, column_names: Sequence[str]) -> None:
+        super().__init__(scaler, column_names)
 
         sklearn_scaler = scaler.scaler
         if not hasattr(sklearn_scaler, "mean_") or not hasattr(sklearn_scaler, "scale_"):
@@ -54,11 +125,21 @@ class NNStandardScaler(NNFeatureScaler):
 
     @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return (x - self.mean) / self.scale
+        x = self._inf_to_nan(x)
+        return self._nan_to_zero((x - self.mean) / self.scale)
 
     @torch.no_grad()
     def inverse(self, x: torch.Tensor) -> torch.Tensor:
         return x * self.scale + self.mean
+
+    def _apply_by_indices(self, x: torch.Tensor, indices: torch.Tensor, inverse: bool = False) -> torch.Tensor:
+        mean = self.mean[indices]
+        scale = self.scale[indices]
+        if inverse:
+            return x * scale + mean
+
+        x = self._inf_to_nan(x)
+        return self._nan_to_zero((x - mean) / scale)
 
 
 class NNMinMaxScaler(NNFeatureScaler):
@@ -71,7 +152,6 @@ class NNMinMaxScaler(NNFeatureScaler):
         - feature_range: desired span of the output range (feature_max - feature_min).
 
     Applies: X_scaled = (X - data_min) / data_range * feature_range + feature_min
-
     """
 
     data_min: torch.Tensor
@@ -79,8 +159,8 @@ class NNMinMaxScaler(NNFeatureScaler):
     feature_min: torch.Tensor
     feature_range: torch.Tensor
 
-    def __init__(self, scaler: NumericalFeatureScaler) -> None:
-        super().__init__(scaler)
+    def __init__(self, scaler: NumericalFeatureScaler, column_names: Sequence[str]) -> None:
+        super().__init__(scaler, column_names)
 
         sklearn_scaler = scaler.scaler
         if not hasattr(sklearn_scaler, "data_min_") or not hasattr(sklearn_scaler, "data_range_"):
@@ -98,11 +178,22 @@ class NNMinMaxScaler(NNFeatureScaler):
 
     @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return (x - self.data_min) / self.data_range * self.feature_range + self.feature_min
+        x = self._inf_to_nan(x)
+        return self._nan_to_zero((x - self.data_min) / self.data_range * self.feature_range + self.feature_min)
 
     @torch.no_grad()
     def inverse(self, x: torch.Tensor) -> torch.Tensor:
         return (x - self.feature_min) / self.feature_range * self.data_range + self.data_min
+
+    def _apply_by_indices(self, x: torch.Tensor, indices: torch.Tensor, inverse: bool = False) -> torch.Tensor:
+        dmin = self.data_min[indices]
+        drange = self.data_range[indices]
+
+        if inverse:
+            return (x - self.feature_min) / self.feature_range * drange + dmin
+
+        x = self._inf_to_nan(x)
+        return self._nan_to_zero((x - dmin) / drange * self.feature_range + self.feature_min)
 
 
 class NNLogitScaler(NNFeatureScaler):
@@ -114,14 +205,13 @@ class NNLogitScaler(NNFeatureScaler):
 
     The clamp prevents float32 rounding from pushing MinMax output outside [0, 1],
     which would cause logit to produce NaN or extreme values.
-
     """
 
     data_min: torch.Tensor
     data_range: torch.Tensor
 
-    def __init__(self, scaler: NumericalFeatureScaler) -> None:
-        super().__init__(scaler)
+    def __init__(self, scaler: NumericalFeatureScaler, column_names: Sequence[str]) -> None:
+        super().__init__(scaler, column_names)
 
         pipeline = scaler.scaler
         minmax_scaler = pipeline.named_steps["minmax"]
@@ -131,11 +221,19 @@ class NNLogitScaler(NNFeatureScaler):
         self.register_buffer("data_range", torch.tensor(minmax_scaler.data_range_, dtype=torch.float32))
         self.alpha = logit_step.alpha
 
-    def _minmax_forward(self, x: torch.Tensor) -> torch.Tensor:
-        return ((x - self.data_min) / self.data_range).clamp(0.0, 1.0)
+    def _minmax_forward(
+        self, x: torch.Tensor, data_min: torch.Tensor | None = None, data_range: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        dmin = self.data_min if data_min is None else data_min
+        drange = self.data_range if data_range is None else data_range
+        return ((x - dmin) / drange).clamp(0.0, 1.0)
 
-    def _minmax_inverse(self, x: torch.Tensor) -> torch.Tensor:
-        return x * self.data_range + self.data_min
+    def _minmax_inverse(
+        self, x: torch.Tensor, data_min: torch.Tensor | None = None, data_range: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        dmin = self.data_min if data_min is None else data_min
+        drange = self.data_range if data_range is None else data_range
+        return x * drange + dmin
 
     def _logit(self, x: torch.Tensor) -> torch.Tensor:
         x = x * (1 - self.alpha) + 0.5 * self.alpha
@@ -147,26 +245,36 @@ class NNLogitScaler(NNFeatureScaler):
 
     @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self._logit(self._minmax_forward(x))
+        x = self._inf_to_nan(x)
+        return self._nan_to_zero(self._logit(self._minmax_forward(x)))
 
     @torch.no_grad()
     def inverse(self, x: torch.Tensor) -> torch.Tensor:
         return self._minmax_inverse(self._logistic(x))
+
+    def _apply_by_indices(self, x: torch.Tensor, indices: torch.Tensor, inverse: bool = False) -> torch.Tensor:
+        dmin = self.data_min[indices]
+        drange = self.data_range[indices]
+
+        if inverse:
+            return self._minmax_inverse(self._logistic(x), dmin, drange)
+
+        x = self._inf_to_nan(x)
+        return self._nan_to_zero(self._logit(self._minmax_forward(x, dmin, drange)))
 
 
 class NNStandardLogitScaler(NNLogitScaler):
     """Wraps a fitted NumericalFeatureScaler with Pipeline(MinMaxScaler, LogitTransform, StandardScaler).
 
     Applies: X_scaled = standard(logit(clamp(minmax(X))))
-
     """
 
     mean: torch.Tensor
     scale: torch.Tensor
 
-    def __init__(self, scaler: NumericalFeatureScaler) -> None:
+    def __init__(self, scaler: NumericalFeatureScaler, column_names: Sequence[str]) -> None:
         # bypass NNLogitScaler.__init__ since pipeline step names differ
-        NNFeatureScaler.__init__(self, scaler)
+        NNFeatureScaler.__init__(self, scaler, column_names)
 
         pipeline = scaler.scaler
         minmax_scaler = pipeline.named_steps["sigmoid transform"]
@@ -181,21 +289,33 @@ class NNStandardLogitScaler(NNLogitScaler):
 
     @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return (self._logit(self._minmax_forward(x)) - self.mean) / self.scale
+        x = self._inf_to_nan(x)
+        return self._nan_to_zero((self._logit(self._minmax_forward(x)) - self.mean) / self.scale)
 
     @torch.no_grad()
     def inverse(self, x: torch.Tensor) -> torch.Tensor:
         return self._minmax_inverse(self._logistic(x * self.scale + self.mean))
 
+    def _apply_by_indices(self, x: torch.Tensor, indices: torch.Tensor, inverse: bool = False) -> torch.Tensor:
+        dmin = self.data_min[indices]
+        drange = self.data_range[indices]
+        mean = self.mean[indices]
+        scale = self.scale[indices]
 
-class NNCategoricalScaler(nn.Module):
+        if inverse:
+            return self._minmax_inverse(self._logistic(x * scale + mean), dmin, drange)
+
+        x = self._inf_to_nan(x)
+        return self._nan_to_zero((self._logit(self._minmax_forward(x, dmin, drange)) - mean) / scale)
+
+
+class NNCategoricalScaler(NNFeatureScaler):
     """Wraps a fitted CategoricalFeatureScaler in a torch nn.Module.
 
     For each column, stores the original category values as a buffer (category_keys).
     Forward maps original category values to sequential indices.
     Inverse maps indices back to original category values.
     Preserves invalid_categ_token (-2147483648) in both directions.
-
     """
 
     invalid_categ_token: int = int(INVALID_CATEG_TOKEN)
@@ -204,10 +324,8 @@ class NNCategoricalScaler(nn.Module):
     category_keys: torch.Tensor
     n_categories: torch.Tensor
 
-    def __init__(self, scaler: CategoricalFeatureScaler) -> None:
-        super().__init__()
-        if not scaler.is_fitted:
-            raise ValueError("Scaler must be fitted before wrapping in an nn.Module!")
+    def __init__(self, scaler: CategoricalFeatureScaler, column_names: Sequence[str]) -> None:
+        super().__init__(scaler, column_names)
 
         n_columns = len(scaler.categories)
         max_cats = max(len(d) for d in scaler.categories)
@@ -227,187 +345,49 @@ class NNCategoricalScaler(nn.Module):
     @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Map original category values to indices. Returns a long tensor."""
-        out = torch.full(x.shape, self.invalid_categ_token, dtype=torch.long, device=x.device)
-
-        for col in range(x.shape[-1]):
-            x_col = x[..., col]
-            keys = self.category_keys[col]  # NaN-padded beyond valid categories
-
-            invalid_mask = (x_col == self.invalid_categ_token) | ~torch.isfinite(x_col)
-
-            # (... , n_cats) broadcast comparison — NaN padding never matches
-            matches = x_col.unsqueeze(-1) == keys
-            matched_any = matches.any(dim=-1)
-            indices = matches.to(torch.long).argmax(dim=-1)
-
-            indices[~matched_any | invalid_mask] = self.invalid_categ_token
-            out[..., col] = indices
-
-        return out
+        all_idx = torch.arange(x.shape[-1], device=x.device)
+        return self._apply_by_indices(x, all_idx, inverse=False)
 
     @torch.no_grad()
     def inverse(self, x: torch.Tensor) -> torch.Tensor:
         """Map indices back to original category values. Returns a float tensor."""
-        max_cat = self.category_keys.shape[-1] - 1
-        out = torch.full(x.shape, self.float_invalid_categ_token, dtype=torch.float32, device=x.device)
+        all_idx = torch.arange(x.shape[-1], device=x.device)
+        return self._apply_by_indices(x, all_idx, inverse=True)
 
-        for col in range(x.shape[-1]):
-            x_col = x[..., col].long()
-            keys = self.category_keys[col]
+    def _apply_by_indices(self, x: torch.Tensor, indices: torch.Tensor, inverse: bool = False) -> torch.Tensor:
+        if inverse:
+            return self._inverse_by_indices(x, indices)
 
-            valid_mask = x_col != self.invalid_categ_token
-            safe_indices = x_col.clamp(0, max_cat)
-            out[..., col] = keys[safe_indices]
-            out[..., col][~valid_mask] = self.float_invalid_categ_token
+        return self._forward_by_indices(x, indices)
+
+    def _forward_by_indices(self, x: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
+        out = torch.full(x.shape, self.invalid_categ_token, dtype=torch.long, device=x.device)
+        for j, col_i in enumerate(indices.tolist()):
+            x_col = x[..., j]
+            keys = self.category_keys[col_i]
+
+            invalid_mask = (x_col == self.invalid_categ_token) | ~torch.isfinite(x_col)
+            matches = x_col.unsqueeze(-1) == keys
+            matched_any = matches.any(dim=-1)
+
+            col_indices = matches.to(torch.long).argmax(dim=-1)
+            col_indices[~matched_any | invalid_mask] = self.invalid_categ_token
+
+            out[..., j] = col_indices
 
         return out
 
+    def _inverse_by_indices(self, x: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
+        max_cat = self.category_keys.shape[-1] - 1
+        out = torch.full(x.shape, self.float_invalid_categ_token, dtype=torch.float32, device=x.device)
+        for j, col_i in enumerate(indices.tolist()):
+            x_col = x[..., j].long()
+            keys = self.category_keys[col_i]
 
-class NNDatasetScaler(nn.Module):
-    def __init__(self, scaler_util: NumerCategDatasetScaler, selection: ColumnSelection) -> None:
-        """Composite scaler that wraps per-dataset (events, electrons, jets, …) scalers as a single nn.Module.
+            valid_mask = x_col != self.invalid_categ_token
+            safe_indices = x_col.clamp(0, max_cat)
 
-        Each dataset in the ColumnSelection has its own numerical and categorical scaler.
-        This module applies the correct scaler to the correct feature columns of each dataset.
+            out[..., j] = keys[safe_indices]
+            out[..., j][~valid_mask] = self.float_invalid_categ_token
 
-        Parameters
-        ----------
-        scaler_util : NumerCategDatasetScaler
-            Pre-fitted scaler utility containing per-dataset sklearn-based scalers.
-        selection : ColumnSelection
-            Column selection mapping dataset names to their column specifications.
-
-        """
-        super().__init__()
-
-        # ensure "events" is first, remaining follow selection order
-        all_keys = list(selection.keys())
-        if "events" in all_keys:
-            all_keys.remove("events")
-            all_keys.insert(0, "events")
-
-        self.dataset_names = all_keys
-
-        self.numer_scalers = nn.ModuleDict()
-        self.categ_scalers = nn.ModuleDict()
-
-        self.pad_values: dict[str, float | None] = {}
-
-        for name in self.dataset_names:
-            ds_col = selection[name]
-
-            self.pad_values[name] = ds_col.pad_value
-            self.register_buffer(f"{name}_numer_idx", torch.tensor(ds_col.offset_numer_columns_idx, dtype=torch.long))
-            self.register_buffer(f"{name}_categ_idx", torch.tensor(ds_col.offset_categ_columns_idx, dtype=torch.long))
-
-            numer_scaler = scaler_util.numer_feature_scaler_dct.get(name)
-            categ_scaler = scaler_util.categ_feature_scaler_dct.get(name)
-
-            if numer_scaler is not None:
-                nn_cls = self._select_nn_scaler(numer_scaler.scaler_type)
-                self.numer_scalers[name] = nn_cls(numer_scaler)
-
-            if categ_scaler is not None:
-                self.categ_scalers[name] = NNCategoricalScaler(categ_scaler)
-
-        self.numer_scaling_enabled = not scaler_util.disable_numer_scaling
-        self.categ_scaling_enabled = not scaler_util.disable_categ_scaling
-
-    @staticmethod
-    def _select_nn_scaler(scaler_type: str | None) -> type[nn.Module]:
-        if scaler_type == "standard":
-            return NNStandardScaler
-        elif scaler_type == "minmax":
-            return NNMinMaxScaler
-        elif scaler_type == "logit":
-            return NNLogitScaler
-        elif scaler_type == "standard_logit":
-            return NNStandardLogitScaler
-        elif scaler_type == "categorical":
-            return NNCategoricalScaler
-        else:
-            raise ValueError(f"Unsupported scaler type: {scaler_type}! Supported types: {SUPPORTED_NN_SCALERS}.")
-
-    def _padding_mask(self, x: torch.Tensor, pad_value: float) -> torch.Tensor:
-        """Return a boolean mask that is True for non-padded rows (all features != pad_value)."""
-        return ~(x == pad_value).all(dim=-1)
-
-    def _apply_scaler(
-        self,
-        x: torch.Tensor,
-        dataset_name: str,
-        inverse: bool = False,
-    ) -> torch.Tensor:
-        numer_idx: torch.Tensor = getattr(self, f"{dataset_name}_numer_idx")
-        categ_idx: torch.Tensor = getattr(self, f"{dataset_name}_categ_idx")
-
-        pad_value = self.pad_values[dataset_name]
-
-        # compute padding mask before modifications
-        # pad_mask: True = valid (non-padded), broadcastable over features
-        pad_mask: torch.Tensor | None = None
-        if pad_value is not None:
-            pad_mask = self._padding_mask(x, pad_value).unsqueeze(-1)
-
-        # use out-of-place scatter to avoid in-place indexed assignment for ONNX
-        if dataset_name in self.numer_scalers and numer_idx.numel() > 0:
-            if inverse:
-                scaled_numer = self.numer_scalers[dataset_name].inverse(x[..., numer_idx])  # type: ignore[operator]
-            else:
-                scaled_numer = self.numer_scalers[dataset_name](x[..., numer_idx])
-
-            scaled_numer = torch.nan_to_num(scaled_numer, nan=0.0, posinf=0.0, neginf=0.0)  # NaN flag invalid rows
-
-            idx_expanded = numer_idx.expand(*x.shape[:-1], -1)
-            x = x.scatter(-1, idx_expanded, scaled_numer)
-
-        if dataset_name in self.categ_scalers and categ_idx.numel() > 0:
-            if inverse:
-                scaled_categ = self.categ_scalers[dataset_name].inverse(x[..., categ_idx]).to(x.dtype)  # type: ignore[operator]
-            else:
-                scaled_categ = self.categ_scalers[dataset_name](x[..., categ_idx]).to(x.dtype)
-
-            idx_expanded = categ_idx.expand(*x.shape[:-1], -1)
-            x = x.scatter(-1, idx_expanded, scaled_categ)
-
-        # restore padded rows
-        if pad_mask is not None:
-            x = torch.where(pad_mask, x, pad_value)  # type: ignore[arg-type]
-
-        return x
-
-    @torch.no_grad()
-    def forward(
-        self,
-        X_events: torch.Tensor | None,
-        Xs: list[torch.Tensor] | None,
-    ) -> tuple[torch.Tensor | None, list[torch.Tensor] | None]:
-        X_events_scaled: torch.Tensor | None = None
-        if X_events is not None:
-            X_events_scaled = self._apply_scaler(X_events, self.dataset_names[0])
-
-        Xs_scaled: list[torch.Tensor] | None = None
-        if Xs is not None:
-            Xs_scaled = []
-            for i, X_obj in enumerate(Xs):
-                Xs_scaled.append(self._apply_scaler(X_obj, self.dataset_names[i + 1]))
-
-        return X_events_scaled, Xs_scaled
-
-    @torch.no_grad()
-    def inverse(
-        self,
-        X_events: torch.Tensor | None,
-        Xs: list[torch.Tensor] | None,
-    ) -> tuple[torch.Tensor | None, list[torch.Tensor] | None]:
-        X_events_inv: torch.Tensor | None = None
-        if X_events is not None:
-            X_events_inv = self._apply_scaler(X_events, self.dataset_names[0], inverse=True)
-
-        Xs_inv: list[torch.Tensor] | None = None
-        if Xs is not None:
-            Xs_inv = []
-            for i, X_obj in enumerate(Xs):
-                Xs_inv.append(self._apply_scaler(X_obj, self.dataset_names[i + 1], inverse=True))
-
-        return X_events_inv, Xs_inv
+        return out

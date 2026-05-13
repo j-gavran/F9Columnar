@@ -1,14 +1,14 @@
 from __future__ import annotations
 
+import pickle
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
-from f9columnar.ml.nn_scalers import NNCategoricalScaler, NNDatasetScaler, NNMinMaxScaler, NNStandardScaler
+from f9columnar.ml.dataset_scaling import DatasetScaler, _classify_fields, _flatten_modality_fields
+from f9columnar.ml.nn_scalers import NNCategoricalScaler, NNMinMaxScaler, NNStandardScaler
 from f9columnar.ml.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
-from f9columnar.utils.data_containers import ColumnSelection, DatasetColumn
 from f9columnar.utils.helpers import INVALID_CATEG_TOKEN
 
 try:
@@ -57,10 +57,10 @@ class TestNNStandardScaler:
     def test_not_fitted_raises(self) -> None:
         scaler = NumericalFeatureScaler("standard")
         with pytest.raises(ValueError, match="fitted"):
-            NNStandardScaler(scaler)
+            NNStandardScaler(scaler, column_names=["c0", "c1"])
 
     def test_forward_matches_sklearn(self, standard_scaler: NumericalFeatureScaler) -> None:
-        nn_scaler = NNStandardScaler(standard_scaler)
+        nn_scaler = NNStandardScaler(standard_scaler, column_names=["c0", "c1"])
 
         data = np.array([[2.0, 3.0], [6.0, 7.0]])
         expected = standard_scaler.transform(data)
@@ -71,7 +71,7 @@ class TestNNStandardScaler:
         np.testing.assert_allclose(result, expected, rtol=1e-5)
 
     def test_inverse_matches_sklearn(self, standard_scaler: NumericalFeatureScaler) -> None:
-        nn_scaler = NNStandardScaler(standard_scaler)
+        nn_scaler = NNStandardScaler(standard_scaler, column_names=["c0", "c1"])
 
         data = np.array([[2.0, 3.0], [6.0, 7.0]])
         scaled = standard_scaler.transform(data)
@@ -82,7 +82,7 @@ class TestNNStandardScaler:
         np.testing.assert_allclose(result, data, rtol=1e-5)
 
     def test_roundtrip(self, standard_scaler: NumericalFeatureScaler) -> None:
-        nn_scaler = NNStandardScaler(standard_scaler)
+        nn_scaler = NNStandardScaler(standard_scaler, column_names=["c0", "c1"])
 
         x = torch.tensor([[1.5, 3.5], [5.5, 7.5]], dtype=torch.float32)
         roundtripped = nn_scaler.inverse(nn_scaler(x))
@@ -90,16 +90,63 @@ class TestNNStandardScaler:
         np.testing.assert_allclose(roundtripped.numpy(), x.numpy(), rtol=1e-5)
 
     def test_buffers_in_state_dict(self, standard_scaler: NumericalFeatureScaler) -> None:
-        nn_scaler = NNStandardScaler(standard_scaler)
+        nn_scaler = NNStandardScaler(standard_scaler, column_names=["c0", "c1"])
         state = nn_scaler.state_dict()
         assert "mean" in state
         assert "scale" in state
 
     def test_no_grad(self, standard_scaler: NumericalFeatureScaler) -> None:
-        nn_scaler = NNStandardScaler(standard_scaler)
+        nn_scaler = NNStandardScaler(standard_scaler, column_names=["c0", "c1"])
         x = torch.tensor([[1.0, 2.0]], dtype=torch.float32, requires_grad=True)
         y = nn_scaler(x)
         assert not y.requires_grad
+
+    def test_forward_batch_scales_matching_columns(self, standard_scaler: NumericalFeatureScaler) -> None:
+        nn_scaler = NNStandardScaler(standard_scaler, column_names=["c0", "c1"])
+        batch = {
+            "c0": torch.tensor([2.0, 6.0], dtype=torch.float32),
+            "c1": torch.tensor([3.0, 7.0], dtype=torch.float32),
+            "unrelated": torch.tensor([99.0, 100.0], dtype=torch.float32),
+        }
+        out = nn_scaler.forward_batch(batch)
+
+        expected = standard_scaler.transform(np.array([[2.0, 3.0], [6.0, 7.0]]))
+        np.testing.assert_allclose(out["c0"].numpy(), expected[:, 0], rtol=1e-5)
+        np.testing.assert_allclose(out["c1"].numpy(), expected[:, 1], rtol=1e-5)
+        # untouched key passes through identically
+        assert torch.equal(out["unrelated"], batch["unrelated"])
+
+    def test_forward_batch_missing_columns_pass_through(self, standard_scaler: NumericalFeatureScaler) -> None:
+        """Columns not present in the batch are simply skipped."""
+        nn_scaler = NNStandardScaler(standard_scaler, column_names=["c0", "c1"])
+        batch = {"c1": torch.tensor([3.0, 7.0], dtype=torch.float32)}
+
+        out = nn_scaler.forward_batch(batch)
+
+        # only c1 present — scaled using scaler's second-column mean/scale
+        expected = (3.0 - standard_scaler.scaler.mean_[1]) / standard_scaler.scaler.scale_[1]
+        assert abs(out["c1"][0].item() - expected) < 1e-5
+
+    def test_inverse_batch_roundtrip(self, standard_scaler: NumericalFeatureScaler) -> None:
+        nn_scaler = NNStandardScaler(standard_scaler, column_names=["c0", "c1"])
+        batch = {
+            "c0": torch.tensor([1.5, 5.5], dtype=torch.float32),
+            "c1": torch.tensor([3.5, 7.5], dtype=torch.float32),
+        }
+        recovered = nn_scaler.inverse_batch(nn_scaler.forward_batch(batch))
+        for k in batch:
+            torch.testing.assert_close(recovered[k], batch[k], rtol=1e-5, atol=1e-5)
+
+    def test_forward_batch_preserves_non_feature_shape(self, standard_scaler: NumericalFeatureScaler) -> None:
+        """Columns with arbitrary leading dims (e.g. padded [B, N]) are scaled along the final axis implicitly."""
+        nn_scaler = NNStandardScaler(standard_scaler, column_names=["c0", "c1"])
+        batch = {
+            "c0": torch.tensor([[2.0, 4.0], [6.0, 8.0]], dtype=torch.float32),
+            "c1": torch.tensor([[3.0, 5.0], [7.0, 9.0]], dtype=torch.float32),
+        }
+        out = nn_scaler.forward_batch(batch)
+        assert out["c0"].shape == (2, 2)
+        assert out["c1"].shape == (2, 2)
 
 
 # NNMinMaxScaler
@@ -109,10 +156,10 @@ class TestNNMinMaxScaler:
     def test_not_fitted_raises(self) -> None:
         scaler = NumericalFeatureScaler("minmax")
         with pytest.raises(ValueError, match="fitted"):
-            NNMinMaxScaler(scaler)
+            NNMinMaxScaler(scaler, ["c0", "c1"])
 
     def test_forward_matches_sklearn(self, minmax_scaler: NumericalFeatureScaler) -> None:
-        nn_scaler = NNMinMaxScaler(minmax_scaler)
+        nn_scaler = NNMinMaxScaler(minmax_scaler, ["c0", "c1"])
 
         data = np.array([[2.0, 3.0], [6.0, 7.0]])
         expected = minmax_scaler.transform(data)
@@ -123,7 +170,7 @@ class TestNNMinMaxScaler:
         np.testing.assert_allclose(result, expected, rtol=1e-5)
 
     def test_inverse_matches_sklearn(self, minmax_scaler: NumericalFeatureScaler) -> None:
-        nn_scaler = NNMinMaxScaler(minmax_scaler)
+        nn_scaler = NNMinMaxScaler(minmax_scaler, ["c0", "c1"])
 
         data = np.array([[2.0, 3.0], [6.0, 7.0]])
         scaled = minmax_scaler.transform(data)
@@ -134,7 +181,7 @@ class TestNNMinMaxScaler:
         np.testing.assert_allclose(result, data, rtol=1e-5)
 
     def test_roundtrip(self, minmax_scaler: NumericalFeatureScaler) -> None:
-        nn_scaler = NNMinMaxScaler(minmax_scaler)
+        nn_scaler = NNMinMaxScaler(minmax_scaler, ["c0", "c1"])
 
         x = torch.tensor([[2.0, 4.0], [6.0, 8.0]], dtype=torch.float32)
         roundtripped = nn_scaler.inverse(nn_scaler(x))
@@ -142,7 +189,7 @@ class TestNNMinMaxScaler:
         np.testing.assert_allclose(roundtripped.numpy(), x.numpy(), rtol=1e-5)
 
     def test_output_range(self, minmax_scaler: NumericalFeatureScaler) -> None:
-        nn_scaler = NNMinMaxScaler(minmax_scaler)
+        nn_scaler = NNMinMaxScaler(minmax_scaler, ["c0", "c1"])
 
         # Use values within training range
         x = torch.tensor([[1.0, 2.0], [7.0, 8.0]], dtype=torch.float32)
@@ -152,7 +199,7 @@ class TestNNMinMaxScaler:
         assert result.max() <= 1.0 + 1e-6
 
     def test_buffers_in_state_dict(self, minmax_scaler: NumericalFeatureScaler) -> None:
-        nn_scaler = NNMinMaxScaler(minmax_scaler)
+        nn_scaler = NNMinMaxScaler(minmax_scaler, ["c0", "c1"])
         state = nn_scaler.state_dict()
         assert "data_min" in state
         assert "data_range" in state
@@ -160,7 +207,7 @@ class TestNNMinMaxScaler:
         assert "feature_range" in state
 
     def test_no_grad(self, minmax_scaler: NumericalFeatureScaler) -> None:
-        nn_scaler = NNMinMaxScaler(minmax_scaler)
+        nn_scaler = NNMinMaxScaler(minmax_scaler, ["c0", "c1"])
         x = torch.tensor([[1.0, 2.0]], dtype=torch.float32, requires_grad=True)
         y = nn_scaler(x)
         assert not y.requires_grad
@@ -173,10 +220,10 @@ class TestNNCategoricalScaler:
     def test_not_fitted_raises(self) -> None:
         scaler = CategoricalFeatureScaler("categorical")
         with pytest.raises(ValueError, match="fitted"):
-            NNCategoricalScaler(scaler)
+            NNCategoricalScaler(scaler, column_names=["c0", "c1"])
 
     def test_forward_maps_to_indices(self, categ_scaler: CategoricalFeatureScaler) -> None:
-        nn_scaler = NNCategoricalScaler(categ_scaler)
+        nn_scaler = NNCategoricalScaler(categ_scaler, ["c0", "c1"])
 
         # categories after save are sorted: col0: {-1.0: 0, 0.0: 1, 1.0: 2}, col1: {-2.0: 0, 0.0: 1, 1.0: 2, 2.0: 3}
         x = torch.tensor([[0.0, 0.0], [1.0, 2.0]], dtype=torch.float32)
@@ -187,7 +234,7 @@ class TestNNCategoricalScaler:
         torch.testing.assert_close(result, expected)
 
     def test_forward_preserves_invalid_token(self, categ_scaler: CategoricalFeatureScaler) -> None:
-        nn_scaler = NNCategoricalScaler(categ_scaler)
+        nn_scaler = NNCategoricalScaler(categ_scaler, ["c0", "c1"])
 
         inv = float(INVALID_CATEG_TOKEN)
         x = torch.tensor([[0.0, inv], [inv, 1.0]], dtype=torch.float32)
@@ -199,7 +246,7 @@ class TestNNCategoricalScaler:
         assert result[1, 1].item() == 2
 
     def test_inverse_maps_to_original(self, categ_scaler: CategoricalFeatureScaler) -> None:
-        nn_scaler = NNCategoricalScaler(categ_scaler)
+        nn_scaler = NNCategoricalScaler(categ_scaler, ["c0", "c1"])
 
         x = torch.tensor([[0, 0], [2, 3]], dtype=torch.long)
         result = nn_scaler.inverse(x)
@@ -209,7 +256,7 @@ class TestNNCategoricalScaler:
         torch.testing.assert_close(result, expected)
 
     def test_inverse_preserves_invalid_token(self, categ_scaler: CategoricalFeatureScaler) -> None:
-        nn_scaler = NNCategoricalScaler(categ_scaler)
+        nn_scaler = NNCategoricalScaler(categ_scaler, ["c0", "c1"])
 
         inv = int(INVALID_CATEG_TOKEN)
         x = torch.tensor([[0, inv], [inv, 1]], dtype=torch.long)
@@ -221,7 +268,7 @@ class TestNNCategoricalScaler:
         assert result[1, 1].item() == 0.0
 
     def test_roundtrip(self, categ_scaler: CategoricalFeatureScaler) -> None:
-        nn_scaler = NNCategoricalScaler(categ_scaler)
+        nn_scaler = NNCategoricalScaler(categ_scaler, ["c0", "c1"])
 
         x = torch.tensor([[-1.0, 1.0], [1.0, -2.0]], dtype=torch.float32)
         indices = nn_scaler(x)
@@ -230,7 +277,7 @@ class TestNNCategoricalScaler:
         torch.testing.assert_close(recovered, x)
 
     def test_negative_values_map_to_positive_indices(self, categ_scaler: CategoricalFeatureScaler) -> None:
-        nn_scaler = NNCategoricalScaler(categ_scaler)
+        nn_scaler = NNCategoricalScaler(categ_scaler, ["c0", "c1"])
 
         x = torch.tensor([[-1.0, -2.0]], dtype=torch.float32)
         result = nn_scaler(x)
@@ -240,7 +287,7 @@ class TestNNCategoricalScaler:
         torch.testing.assert_close(result, expected)
 
     def test_3d_input(self, categ_scaler: CategoricalFeatureScaler) -> None:
-        nn_scaler = NNCategoricalScaler(categ_scaler)
+        nn_scaler = NNCategoricalScaler(categ_scaler, ["c0", "c1"])
 
         x = torch.tensor([[[-1.0, -2.0], [1.0, 1.0]], [[0.0, 2.0], [1.0, 0.0]]], dtype=torch.float32)
         result = nn_scaler(x)
@@ -250,227 +297,260 @@ class TestNNCategoricalScaler:
         torch.testing.assert_close(result, expected)
 
     def test_buffers_in_state_dict(self, categ_scaler: CategoricalFeatureScaler) -> None:
-        nn_scaler = NNCategoricalScaler(categ_scaler)
+        nn_scaler = NNCategoricalScaler(categ_scaler, ["c0", "c1"])
         state = nn_scaler.state_dict()
         assert "category_keys" in state
         assert "n_categories" in state
 
 
-# NNDatasetScaler
+# DatasetScaler (awkward-collate driver)
 
 
-def _make_dataset_column(
-    name: str,
-    numer_cols: list[str],
-    categ_cols: list[str],
-    shape: tuple[int, ...],
-    pad_value: float | None = None,
-) -> DatasetColumn:
-    all_cols = numer_cols + categ_cols
-    return DatasetColumn(
-        column_name=name,
-        all_columns=all_cols,
-        used_columns=all_cols,
-        extra_columns=[],
-        numer_columns=numer_cols,
-        categ_columns=categ_cols,
-        numer_columns_idx=np.arange(len(numer_cols)),
-        categ_columns_idx=np.arange(len(numer_cols), len(numer_cols) + len(categ_cols)),
-        shape=shape,
-        pad_value=pad_value,
-        max_length=None,
-    )
+def _t(v, dtype=torch.float32) -> torch.Tensor:
+    return torch.as_tensor(v, dtype=dtype)
 
 
-@pytest.fixture()
-def dataset_scaler(tmp_path: pytest.TempPathFactory) -> tuple[NNDatasetScaler, ColumnSelection]:
-    """Build an NNDatasetScaler with events (2D, 2 numer + 1 categ) and electrons (3D, 2 numer + 1 categ)."""
-    selection = ColumnSelection()
-    selection["events"] = _make_dataset_column("events", ["pt", "eta"], ["type"], shape=(100, 3))
-    selection["electrons"] = _make_dataset_column(
-        "electrons", ["el_pt", "el_eta"], ["el_type"], shape=(100, 4, 3), pad_value=0.0
-    )
-
-    # fit numerical scalers
-    numer_data = np.random.RandomState(42).randn(200, 2).astype(np.float32)
-
-    ev_numer = NumericalFeatureScaler("standard")
-    ev_numer.fit(numer_data)
-    ev_numer.force_fit()
-
-    el_numer = NumericalFeatureScaler("standard")
-    el_numer.fit(numer_data * 0.5 + 1.0)
-    el_numer.force_fit()
-
-    # fit categorical scalers
-    categ_data = np.array([[0], [1], [2], [0], [1]], dtype=np.float64)
-
-    ev_categ = CategoricalFeatureScaler("categorical", save_path=str(tmp_path / "ev"))  # type: ignore[operator]
-    ev_categ.fit(categ_data)
-    ev_categ.save()
-
-    el_categ = CategoricalFeatureScaler("categorical", save_path=str(tmp_path / "el"))  # type: ignore[operator]
-    el_categ.fit(categ_data)
-    el_categ.save()
-
-    scaler_util = SimpleNamespace(
-        numer_feature_scaler_dct={"events": ev_numer, "electrons": el_numer},
-        categ_feature_scaler_dct={"events": ev_categ, "electrons": el_categ},
-        disable_numer_scaling=False,
-        disable_categ_scaling=False,
-    )
-
-    nn_scaler = NNDatasetScaler(scaler_util, selection)  # type: ignore[arg-type]
-    return nn_scaler, selection
+def _events_modality(B: int = 8, seed: int = 0) -> tuple[dict[str, torch.Tensor], dict[str, object]]:
+    rng = np.random.RandomState(seed)
+    cols = {
+        "pt": _t(rng.randn(B).astype(np.float32)),
+        "eta": _t(rng.randn(B).astype(np.float32)),
+        "ftag": _t(rng.randint(0, 4, size=B), dtype=torch.int64),
+    }
+    return cols, {}
 
 
-class TestNNDatasetScaler:
-    def test_forward_shapes(self, dataset_scaler: tuple[NNDatasetScaler, ColumnSelection]) -> None:
-        nn_scaler, _ = dataset_scaler
+def _padded_modality(
+    B: int = 8, N: int = 4, n_valid: list[int] | None = None
+) -> tuple[dict[str, torch.Tensor], dict[str, object]]:
+    rng = np.random.RandomState(1)
+    pt = _t(rng.randn(B, N).astype(np.float32))
+    cat = _t(rng.randint(0, 3, size=(B, N)), dtype=torch.int64)
+    if n_valid is None:
+        n_valid = [N] * B
+    valid = torch.zeros(B, N, dtype=torch.bool)
+    for i, n in enumerate(n_valid):
+        valid[i, :n] = True
+    return {"jet_pt": pt, "jet_type": cat}, {"valid": valid}
 
-        X_events = torch.randn(8, 3)
-        X_electrons = torch.randn(8, 4, 3)
 
-        X_ev_out, Xs_out = nn_scaler(X_events, [X_electrons])
+def _varlen_modality() -> tuple[dict[str, torch.Tensor], dict[str, object]]:
+    pt = _t([1.0, 2.0, 3.0, 4.0, 5.0])
+    cat = _t([0, 1, 2, 0, 1], dtype=torch.int64)
+    cu = _t([0, 3, 5], dtype=torch.int32)
+    return {"el_pt": pt, "el_type": cat}, {"cu_seqlens": cu, "max_seqlen": 3}
 
-        assert X_ev_out.shape == (8, 3)
-        assert len(Xs_out) == 1
-        assert Xs_out[0].shape == (8, 4, 3)
 
-    def test_forward_scales_numer_columns(self, dataset_scaler: tuple[NNDatasetScaler, ColumnSelection]) -> None:
-        nn_scaler, _ = dataset_scaler
+class _StubLoader:
+    """Tiny stand-in for a DataLoader that yields AwkwardCollate-style tuples."""
 
-        X_events = torch.tensor([[1.0, 2.0, 0.0]], dtype=torch.float32)
-        X_events_orig = X_events.clone()
+    def __init__(self, batches: list[dict[str, tuple]]) -> None:
+        self._batches = batches
 
-        X_ev_out, _ = nn_scaler(X_events, [])
+    def __iter__(self):
+        for mods in self._batches:
+            yield mods, {}
 
-        # numerical columns (0, 1) should be scaled in the output
-        assert not torch.equal(X_ev_out[:, :2], X_events_orig[:, :2])
-        # input should NOT be modified (clone inside scaler)
-        assert torch.equal(X_events, X_events_orig)
 
-    def test_forward_scales_categ_columns(self, dataset_scaler: tuple[NNDatasetScaler, ColumnSelection]) -> None:
-        nn_scaler, _ = dataset_scaler
+class TestClassifyFields:
+    def test_floats_and_ints_split(self) -> None:
+        cols = {
+            "pt": _t([1.0, 2.0]),
+            "ftag": _t([0, 1], dtype=torch.int64),
+            "weight": _t([0.5, 0.5]),
+            "label": _t([0, 1], dtype=torch.int32),
+        }
+        numer, categ = _classify_fields(cols)
+        assert numer == ["pt", "weight"]
+        assert categ == ["ftag", "label"]
 
-        # categ column has categories {0.0: 0, 1.0: 1, 2.0: 2}
-        X_events = torch.tensor([[0.5, 0.5, 2.0]], dtype=torch.float32)
-        X_events_orig = X_events.clone()
+    def test_bool_excluded(self) -> None:
+        cols = {"flag": _t([True, False], dtype=torch.bool), "pt": _t([1.0])}
+        numer, categ = _classify_fields(cols)
+        assert numer == ["pt"]
+        assert categ == []
 
-        X_ev_out, _ = nn_scaler(X_events, [])
 
-        # categ value 2.0 should be mapped to index 2.0 (cast back to float)
-        assert X_ev_out[0, 2].item() == 2.0
-        # input should NOT be modified
-        assert torch.equal(X_events, X_events_orig)
+class TestFlattenModalityFields:
+    def test_flat_events_stack(self) -> None:
+        cols, layout = _events_modality(B=4)
+        out = _flatten_modality_fields(cols, layout, ["pt", "eta"])
+        assert out.shape == (4, 2)
 
-        # verify that an unknown value gets mapped to invalid token
-        X_events2 = torch.tensor([[0.5, 0.5, 99.0]], dtype=torch.float32)
-        X_ev_out2, _ = nn_scaler(X_events2, [])
-        assert X_ev_out2[0, 2].item() == float(INVALID_CATEG_TOKEN)
+    def test_padded_uses_valid_mask(self) -> None:
+        cols, layout = _padded_modality(B=3, N=4, n_valid=[2, 0, 4])
+        out = _flatten_modality_fields(cols, layout, ["jet_pt"])
+        # 2 + 0 + 4 = 6 valid slots
+        assert out.shape == (6, 1)
 
-    def test_inverse_roundtrip(self, dataset_scaler: tuple[NNDatasetScaler, ColumnSelection]) -> None:
-        nn_scaler, _ = dataset_scaler
+    def test_padded_no_mask_falls_back_to_reshape(self) -> None:
+        cols, _ = _padded_modality(B=2, N=3)
+        out = _flatten_modality_fields(cols, {}, ["jet_pt"])
+        assert out.shape == (2 * 3, 1)
 
-        # use valid category values in categ column
-        X_events = torch.tensor([[1.0, 2.0, 0.0], [-0.5, 0.3, 1.0]], dtype=torch.float32)
-        X_electrons = torch.tensor([[[0.1, 0.2, 2.0], [0.3, 0.4, 0.0]]], dtype=torch.float32)
+    def test_varlen_packed_kept_as_is(self) -> None:
+        cols, layout = _varlen_modality()
+        out = _flatten_modality_fields(cols, layout, ["el_pt"])
+        assert out.shape == (5, 1)
 
-        X_ev_orig = X_events.clone()
-        X_el_orig = X_electrons.clone()
+    def test_empty_field_list_returns_empty(self) -> None:
+        out = _flatten_modality_fields({}, {}, [])
+        assert out.shape == (0, 0)
 
-        X_ev_scaled, Xs_scaled = nn_scaler(X_events, [X_electrons])
-        X_ev_inv, Xs_inv = nn_scaler.inverse(X_ev_scaled, Xs_scaled)
 
-        np.testing.assert_allclose(X_ev_inv[:, :2].numpy(), X_ev_orig[:, :2].numpy(), rtol=1e-5)  # type: ignore[index]
-        np.testing.assert_allclose(Xs_inv[0][..., :2].numpy(), X_el_orig[..., :2].numpy(), rtol=1e-5)  # type: ignore[index]
+class TestDatasetScaler:
+    def test_fit_classifies_and_saves(self, tmp_path: Path) -> None:
+        ev_cols, ev_layout = _events_modality(B=32, seed=0)
+        batch1: dict[str, tuple] = {"events": (ev_cols, ev_layout, {})}
+
+        ev_cols2, ev_layout2 = _events_modality(B=32, seed=1)
+        batch2: dict[str, tuple] = {"events": (ev_cols2, ev_layout2, {})}
+
+        loader = _StubLoader([batch1, batch2])
+
+        ds = DatasetScaler(
+            dataloader=loader,  # type: ignore[arg-type]
+            modalities={"events": ["pt", "eta", "ftag"]},
+            numer_scaler_type="standard",
+            categ_scaler_type="categorical",
+            scaler_save_path=str(tmp_path),
+            extra_hash="h",
+            postfix_prefix="src",
+        )
+        ds.feature_scale()
+
+        assert ds.numer_fields == {"events": ["eta", "pt"]}
+        assert ds.categ_fields == {"events": ["ftag"]}
+
+        # both pickles were written
+        files = sorted(p.name for p in tmp_path.iterdir())
+        assert any(name.startswith("standard_") and name.endswith("_src_events.p") for name in files)
+        assert any(name.startswith("categorical_") and name.endswith("_src_events.p") for name in files)
+
+    def test_padded_modality_uses_valid_mask_for_fit(self, tmp_path: Path) -> None:
+        cols, layout = _padded_modality(B=4, N=3, n_valid=[2, 1, 3, 0])  # 6 valid rows
+        loader = _StubLoader([{"jets": (cols, layout, {})}])
+
+        ds = DatasetScaler(
+            dataloader=loader,  # type: ignore[arg-type]
+            modalities={"jets": ["jet_pt", "jet_type"]},
+            numer_scaler_type="standard",
+            categ_scaler_type="categorical",
+            scaler_save_path=str(tmp_path),
+            extra_hash="h",
+        )
+        ds.feature_scale()
+
+        # categorical scaler categories list length matches number of categ columns (1)
+        categ = ds.scalers["jets"]["categ"]
+        assert isinstance(categ, CategoricalFeatureScaler)
+        assert len(categ.categories) == 1
+
+    def test_disabled_numer_scaling_only_fits_categ(self, tmp_path: Path) -> None:
+        ev_cols, ev_layout = _events_modality(B=8, seed=2)
+        loader = _StubLoader([{"events": (ev_cols, ev_layout, {})}])
+
+        ds = DatasetScaler(
+            dataloader=loader,  # type: ignore[arg-type]
+            modalities={"events": ["pt", "eta", "ftag"]},
+            numer_scaler_type=None,
+            categ_scaler_type="categorical",
+            scaler_save_path=str(tmp_path),
+        )
+        ds.feature_scale()
+
+        assert ds.scalers["events"]["numer"] is None
+        assert ds.scalers["events"]["categ"] is not None
+
+        # only categorical pickle present
+        names = [p.name for p in tmp_path.iterdir()]
+        assert any("categorical_" in n for n in names)
+        assert not any(n.startswith("standard_") for n in names)
+
+    def test_n_max_breaks_early(self, tmp_path: Path) -> None:
+        # produce 4 batches of 100 events each; stop after ~150 events.
+        batches: list[dict[str, tuple]] = []
+        for seed in range(4):
+            cols, layout = _events_modality(B=100, seed=seed)
+            batches.append({"events": (cols, layout, {})})
+
+        loader = _StubLoader(batches)
+
+        ds = DatasetScaler(
+            dataloader=loader,  # type: ignore[arg-type]
+            modalities={"events": ["pt", "eta"]},
+            numer_scaler_type="standard",
+            categ_scaler_type=None,
+            scaler_save_path=str(tmp_path),
+            n_max=150,
+        )
+        ds.feature_scale()
+
+        numer = ds.scalers["events"]["numer"]
+        assert isinstance(numer, NumericalFeatureScaler)
+        assert numer.is_fitted
+        assert numer.n_total <= 200  # may have processed up to 2 batches (100 events each)
+
+    def test_round_trip_via_loaded_pickle(self, tmp_path: Path) -> None:
+        """Sanity: the saved standard-scaler pickle contains a fitted sklearn StandardScaler."""
+        ev_cols, ev_layout = _events_modality(B=64, seed=7)
+        loader = _StubLoader([{"events": (ev_cols, ev_layout, {})}])
+
+        ds = DatasetScaler(
+            dataloader=loader,  # type: ignore[arg-type]
+            modalities={"events": ["pt", "eta"]},
+            numer_scaler_type="standard",
+            categ_scaler_type=None,
+            scaler_save_path=str(tmp_path),
+            extra_hash="h",
+            postfix_prefix="src",
+        )
+        ds.feature_scale()
+
+        # loadable via NumericalFeatureScaler.load with the same column list + postfix + hash
+        loader_scaler = NumericalFeatureScaler("standard", save_path=str(tmp_path))
+        loaded = loader_scaler.load(["eta", "pt"], postfix="src_events", extra_hash="h")
+        assert loaded is not None
+        assert loaded.is_fitted
+
+        # raw pickle contains scaler state
+        pkls = list(tmp_path.glob("standard_*_src_events.p"))
+        assert pkls, "expected at least one pickle"
+        with pkls[0].open("rb") as f:
+            blob = pickle.load(f)
+        assert blob["is_fitted"] is True
 
     @pytest.mark.skipif(not HAS_ONNX, reason="onnx or onnxruntime not installed")
-    def test_onnx_export(self, dataset_scaler: tuple[NNDatasetScaler, ColumnSelection]) -> None:
+    def test_onnx_export_standalone_numer_scaler(self, standard_scaler: NumericalFeatureScaler) -> None:
+        """`NNStandardScaler` (dense tensor API) remains ONNX-exportable.
+
+        The new dataset scaler is a fit-side driver, not an nn.Module, so it
+        is not itself ONNX-exported.
+        """
         import onnx
         import onnxruntime as ort
 
-        nn_scaler, _ = dataset_scaler
+        nn_scaler = NNStandardScaler(standard_scaler, column_names=["c0", "c1"])
         nn_scaler.eval()
 
-        X_events = torch.randn(4, 3)
-        X_electrons = torch.randn(4, 4, 3)
+        x = torch.randn(4, 2)
+        ref = nn_scaler(x.clone())
 
-        # get pytorch reference output
-        X_ev_ref, Xs_ref = nn_scaler(X_events.clone(), [X_electrons.clone()])
-
-        # export to ONNX file
-        onnx_path = ONNX_DATA_DIR / "dataset_scaler.onnx"
+        onnx_path = ONNX_DATA_DIR / "standard_scaler.onnx"
         torch.onnx.export(
             nn_scaler,
-            (X_events.clone(), [X_electrons.clone()]),
+            (x.clone(),),
             str(onnx_path),
-            input_names=["X_events", "X_electrons"],
-            output_names=["Y_events", "Y_electrons"],
-            dynamic_axes={
-                "X_events": {0: "batch"},
-                "X_electrons": {0: "batch"},
-                "Y_events": {0: "batch"},
-                "Y_electrons": {0: "batch"},
-            },
+            input_names=["x"],
+            output_names=["y"],
+            dynamic_axes={"x": {0: "batch"}, "y": {0: "batch"}},
             opset_version=17,
             external_data=False,
         )
 
-        # load from disk and validate with onnxruntime
         onnx_model = onnx.load(str(onnx_path))
         onnx.checker.check_model(onnx_model)
 
         sess = ort.InferenceSession(str(onnx_path))
-        ort_out = sess.run(None, {"X_events": X_events.numpy(), "X_electrons": X_electrons.numpy()})
-
-        np.testing.assert_allclose(ort_out[0], X_ev_ref.numpy(), rtol=1e-5)
-        np.testing.assert_allclose(ort_out[1], Xs_ref[0].numpy(), rtol=1e-5)
-
-    @pytest.mark.skipif(not HAS_ONNX, reason="onnx or onnxruntime not installed")
-    def test_onnx_export_numer_only(self) -> None:
-        """ONNX export works when there are no categorical columns."""
-        import onnx
-        import onnxruntime as ort
-
-        selection = ColumnSelection()
-        selection["events"] = _make_dataset_column("events", ["pt", "eta"], [], shape=(100, 2))
-
-        numer_data = np.random.RandomState(0).randn(50, 2).astype(np.float32)
-        ev_numer = NumericalFeatureScaler("standard")
-        ev_numer.fit(numer_data)
-        ev_numer.force_fit()
-
-        scaler_util = SimpleNamespace(
-            numer_feature_scaler_dct={"events": ev_numer},
-            categ_feature_scaler_dct={"events": None},
-            disable_numer_scaling=False,
-            disable_categ_scaling=True,
-        )
-        nn_scaler = NNDatasetScaler(scaler_util, selection)  # type: ignore[arg-type]
-        nn_scaler.eval()
-
-        X_events = torch.randn(4, 2)
-
-        X_ev_ref, _ = nn_scaler(X_events.clone(), [])
-
-        # export to ONNX file
-        onnx_path = ONNX_DATA_DIR / "numer_only_scaler.onnx"
-        torch.onnx.export(
-            nn_scaler,
-            (X_events.clone(), []),
-            str(onnx_path),
-            input_names=["X_events"],
-            output_names=["Y_events"],
-            opset_version=17,
-            external_data=False,
-        )
-
-        # load from disk and validate with onnxruntime
-        onnx_model = onnx.load(str(onnx_path))
-        onnx.checker.check_model(onnx_model)
-
-        sess = ort.InferenceSession(str(onnx_path))
-        ort_out = sess.run(None, {"X_events": X_events.numpy()})
-
-        np.testing.assert_allclose(ort_out[0], X_ev_ref.numpy(), rtol=1e-5)
+        ort_out = sess.run(None, {"x": x.numpy()})
+        np.testing.assert_allclose(ort_out[0], ref.numpy(), rtol=1e-5)

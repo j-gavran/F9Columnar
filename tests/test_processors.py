@@ -51,11 +51,13 @@ def make_dummy_graph(identifier: str = "") -> ProcessorsGraph:
 
 class TestDummyGraph:
     g = make_dummy_graph()
-    nodes = g.fit(value_input=0).processors
+    leaf_results = g.fit(value_input=0)
+    nodes = g.processors
 
     def test_fit_return(self) -> None:
         assert type(self.nodes) is dict, "nodes should be a dictionary"
         assert len(self.nodes) == 9, "nodes should have 9 elements"
+        assert "metadata" in self.leaf_results, "leaf_results should carry a metadata entry"
 
     def test_last_nodes(self) -> None:
         end_nodes = self.g.last_node
@@ -95,18 +97,11 @@ class TestDummyGraph:
             assert dt > 0.0, "delta_time should be greater than 0"
 
     def test_previous_processors(self) -> None:
-        node_names = [node for node in self.nodes.keys()]
-
-        for node in node_names:
-            node_obj = self.nodes[node]
-            previous_processors = node_obj.previous_processors
-
-            assert type(previous_processors) is dict, "previous_processors should be a dictionary"
-
-            if node == "Input":
-                assert len(previous_processors) == 0, "Input should not have previous processors"
-            else:
-                assert len(previous_processors) > 0, "node should have previous processors"
+        # `fit` clears `previous_processors` on all nodes after producing leaf results,
+        # so post-fit every node's `previous_processors` must be an empty dict.
+        for node_obj in self.nodes.values():
+            assert type(node_obj.previous_processors) is dict
+            assert len(node_obj.previous_processors) == 0
 
 
 class TestGraphExtend:
@@ -124,7 +119,8 @@ class TestGraphExtend:
 
         self.g3.draw(f"{test_data_dir}/dummy_graph_extended.pdf")
 
-        self.nodes3 = self.g3.fit(value_input=0).processors
+        self.g3.fit(value_input=0)
+        self.nodes3 = self.g3.processors
 
         assert len(self.nodes3) == 18, "nodes should have 18 elements"
         assert self.nodes3[extend_node]._results is None, "G1 results should be None"
@@ -176,7 +172,8 @@ class TestGraphInsert:
 
         self.g3.draw(f"{test_data_dir}/dummy_graph_inserted.pdf")
 
-        self.nodes3 = self.g3.fit(value_input=0).processors
+        self.g3.fit(value_input=0)
+        self.nodes3 = self.g3.processors
 
     def test_last_node(self) -> None:
         self.test_insert(insert_node="C1")

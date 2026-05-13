@@ -1,6 +1,6 @@
 [project]
 name = "f9columnar"
-version = "0.4.2"
+version = "0.5.0"
 description = "Columnar analysis utils for high-energy physics data analysis."
 authors = [{ name = "Jan Gavranovic", email = "jan.gavranovic@cern.ch" }]
 readme = "README.md"
@@ -47,6 +47,7 @@ dependencies = [
     "aiohttp>=3.13.3,<4",
     "flask>=3.1.2,<4",
     "hdf5plugin>=6.0.0,<7",
+    "lightning>=2.5.3,<3",
     "act-client",
 ]
 

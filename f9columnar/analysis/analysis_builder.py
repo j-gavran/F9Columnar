@@ -62,43 +62,86 @@ from f9columnar.submit.act_handler import ActBatchHandler
 from f9columnar.utils.regex_helpers import ParsedJobDatasetInfo, extract_dataset_from_job
 from f9columnar.variations import StartVariations, VariationsProcessor
 
-ANALYSIS_PROCESSORS = {
-    "RunNumberProcessor": RunNumberProcessor,
-    "SampleInfoProcessor": SampleInfoProcessor,
-    "FinalEventWeight": FinalEventWeight,
-    "JetScaleFactors": JetScaleFactors,
-    "JetSelection": JetSelection,
-    "PCFTbJetVeto": PCFTbJetVeto,
-    "PCFTcJetVeto": PCFTcJetVeto,
-    "DiLeptonCompleteTrigger": DiLeptonCompleteTrigger,
-    "DiLeptonLooseTrigger": DiLeptonLooseTrigger,
-    "DiTauTrigger": DiTauTrigger,
-    "SingleElectronFakesTrigger": SingleElectronFakesTrigger,
-    "SingleMuonFakesTrigger": SingleMuonFakesTrigger,
-    "SingleLeptonTrigger": SingleLeptonTrigger,
-    "LeptonTauTrigger": LeptonTauTrigger,
-    "TriggerCascade": TriggerCascade,
-    "BadMuonVeto": BadMuonVeto,
-    "ElectronCrackVeto": ElectronCrackVeto,
-    "ElectronScaleFactors": ElectronScaleFactors,
-    "LeptonMultiplicity": LeptonMultiplicity,
-    "LeptonSelection": LeptonSelection,
-    "MuonScaleFactors": MuonScaleFactors,
-    "TauScaleFactors": TauScaleFactors,
-    "TauPassMuonOLR": TauPassMuonOLR,
-    "ElectronType": ElectronType,
-    "MuonType": MuonType,
-    "TauType": TauType,
-    "SelectRegion": SelectRegion,
-    "TriggerEfficiency": TriggerEfficiency,
-    "LeptonTruthMatching": LeptonTruthMatching,
-    "StartVariations": StartVariations,
-    "VariationsProcessor": VariationsProcessor,
-    "CheckpointProcessor": CheckpointProcessor,
-    "ArraysProcessor": ArraysProcessor,
-    "RootWriterPostprocessor": RootWriterPostprocessor,
-    "Hdf5WriterProcessor": Hdf5WriterProcessor,
-}
+ANALYSIS_PROCESSORS: dict[str, type[Processor]] = {}
+
+
+def register_processor(processor_cls: type[Processor], name: str | None = None) -> type[Processor]:
+    """Add a user-defined `Processor` to `ANALYSIS_PROCESSORS`.
+
+    Use this from downstream packages to make their processors visible to
+    YAML configs without having to call `AnalysisBuilder.add_processor`
+    on every builder. Doubles as a class decorator::
+
+        @register_processor
+        class MyJetCleaner(Processor):
+            ...
+
+    Parameters
+    ----------
+    processor_cls
+        The `Processor` subclass to register.
+    name
+        Registry key. Defaults to `processor_cls.__name__`.
+
+    """
+    if not isinstance(processor_cls, type) or not issubclass(processor_cls, Processor):
+        raise TypeError(f"register_processor expected a Processor subclass, got {processor_cls!r}.")
+
+    key = name or processor_cls.__name__
+    existing = ANALYSIS_PROCESSORS.get(key)
+    if existing is not None and existing is not processor_cls:
+        raise ValueError(
+            f"Processor name {key!r} is already registered to {existing.__name__!r}; "
+            f"refusing to overwrite with {processor_cls.__name__!r}."
+        )
+
+    ANALYSIS_PROCESSORS[key] = processor_cls
+    return processor_cls
+
+
+def register_processors(*processor_classes: type[Processor]) -> None:
+    """Bulk-register Processor subclasses under their class names."""
+    for cls in processor_classes:
+        register_processor(cls)
+
+
+register_processors(
+    RunNumberProcessor,
+    SampleInfoProcessor,
+    FinalEventWeight,
+    JetScaleFactors,
+    JetSelection,
+    PCFTbJetVeto,
+    PCFTcJetVeto,
+    DiLeptonCompleteTrigger,
+    DiLeptonLooseTrigger,
+    DiTauTrigger,
+    SingleElectronFakesTrigger,
+    SingleMuonFakesTrigger,
+    SingleLeptonTrigger,
+    LeptonTauTrigger,
+    TriggerCascade,
+    BadMuonVeto,
+    ElectronCrackVeto,
+    ElectronScaleFactors,
+    LeptonMultiplicity,
+    LeptonSelection,
+    MuonScaleFactors,
+    TauScaleFactors,
+    TauPassMuonOLR,
+    ElectronType,
+    MuonType,
+    TauType,
+    SelectRegion,
+    TriggerEfficiency,
+    LeptonTruthMatching,
+    StartVariations,
+    VariationsProcessor,
+    CheckpointProcessor,
+    ArraysProcessor,
+    RootWriterPostprocessor,
+    Hdf5WriterProcessor,
+)
 
 
 @dataclass

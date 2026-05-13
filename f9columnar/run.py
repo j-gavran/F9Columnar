@@ -3,15 +3,16 @@ from __future__ import annotations
 import gc
 import logging
 import os
+import pickle
 import shutil
 import time
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from torch.utils.data import DataLoader
 
 from f9columnar.dataset_builder import PhysicsDataset
-from f9columnar.processors import PostprocessorsGraph, Processor, ProcessorsGraph
+from f9columnar.processors import PostprocessorsGraph
 from f9columnar.utils.cut_flow import CutFlow, TimeFlow
 from f9columnar.utils.loggers import Progress, get_progress_events, timeit
 
@@ -103,40 +104,38 @@ class ColumnarEventLoop:
             shutil.rmtree(out_path, ignore_errors=True)
             out_path.mkdir(parents=True, exist_ok=True)
 
-    def _fit_postprocessors(self, fitted_processors: dict[str, Processor], is_data: bool) -> None:
+    def _fit_postprocessors(self, leaf_results: dict[str, Any], is_data: bool) -> None:
         if self.postprocessors_graph is None:
             return None
 
-        self.postprocessors_graph.fit(fitted_processors, is_data=is_data)
+        self.postprocessors_graph.fit(leaf_results, is_data=is_data)
 
-    def _run_on_completed(
-        self, fitted_processors: dict[str, Processor], is_data: bool, dataset_name: str, worker_id: int
-    ) -> None:
-        if self.save_path is not None:
-            os.makedirs(self.save_path, exist_ok=True)
+    def _run_on_completed(self, leaf_results: dict[str, Any], dataset_name: str) -> None:
+        if self.save_path is None:
+            return None
 
-            if is_data:
-                save_name = f"ds_{dataset_name}_id_{worker_id}"
-            else:
-                save_name = f"ds_{dataset_name}_id_{worker_id}"
+        save_payloads = leaf_results.get("metadata", {}).get("save_payloads", {})
+        if not save_payloads:
+            return None
 
-            if self.local_job_name is not None:
-                i = 0
-                while True:
-                    local_save_dir = f"f9col_{dataset_name}_{self.local_job_name}_{i}"
-                    save_path = os.path.join(self.save_path, "out", local_save_dir, "out")
-                    if not os.path.exists(save_path):
-                        os.makedirs(save_path, exist_ok=True)
-                        break
-                    i += 1
-            else:
-                save_path = self.save_path
+        os.makedirs(self.save_path, exist_ok=True)
 
-            for proc in fitted_processors.values():
-                proc.save(save_path=save_path, save_name=f"proc_{proc.name}_{save_name}")
+        if self.local_job_name is not None:
+            i = 0
+            while True:
+                local_save_dir = f"f9col_{dataset_name}_{self.local_job_name}_{i}"
+                save_path = os.path.join(self.save_path, "out", local_save_dir, "out")
+                if not os.path.exists(save_path):
+                    os.makedirs(save_path, exist_ok=True)
+                    break
+                i += 1
+        else:
+            save_path = self.save_path
 
-        for proc in fitted_processors.values():
-            proc.finalize()
+        for rel_filename, payload in save_payloads.items():
+            file_path = os.path.join(save_path, rel_filename)
+            with open(file_path, "wb") as f:
+                pickle.dump(payload, f)
 
     def _iterate_processors(
         self,
@@ -150,32 +149,49 @@ class ColumnarEventLoop:
             dl_bar = progress.add_task(f"Iterating dataloader for {dataset_name}", total=num_entries)
 
         total = 0
-        fitted_graphs: dict[int, ProcessorsGraph] = {}
+        fitted_metadata: dict[int, dict[str, Any]] = {}
+        fitted_leaf_results: dict[int, dict[str, Any]] = {}
 
-        for fitted_graph in dataloader:
-            fitted_processors = fitted_graph.processors
-
-            fitted_graphs[fitted_graph.worker_id] = fitted_graph
+        for leaf_results in dataloader:
+            metadata = leaf_results["metadata"]
+            worker_id = metadata["worker_id"]
+            fitted_metadata[worker_id] = metadata
+            fitted_leaf_results[worker_id] = leaf_results
 
             if self.fit_postprocessors:
-                self._fit_postprocessors(fitted_processors, is_data)
+                self._fit_postprocessors(leaf_results, is_data)
 
-            if "input" in fitted_processors:
-                n_events = fitted_processors["input"].n_events
+            n_events_dct = metadata.get("n_events", {})
+            n_events = n_events_dct.get("input", next(iter(n_events_dct.values()), 0))
 
-                if progress is not None:
-                    progress.update(dl_bar, advance=n_events)
+            if progress is not None:
+                progress.update(dl_bar, advance=n_events)
 
-                total += n_events
+            total += n_events
 
-        for worker_id, completed_graph in fitted_graphs.items():
-            completed_processors = completed_graph.processors
+        for leaf_results in fitted_leaf_results.values():
+            self._run_on_completed(leaf_results, dataset_name)
 
-            if self.use_cut_flow:
-                self.cut_flow.update(completed_processors, is_data)
-                self.time_flow.update(completed_processors, is_data)
+        if self.use_cut_flow:
+            n_workers = len(fitted_metadata) if fitted_metadata else 1
 
-            self._run_on_completed(completed_processors, is_data, dataset_name, worker_id)
+            cut_dct: dict[str, dict[str, dict[str, tuple[int, int]]]] = {}
+            time_dct: dict[str, float] = {}
+
+            for metadata in fitted_metadata.values():
+                for proc_name, delta_time in metadata["delta_time"].items():
+                    time_dct[proc_name] = time_dct.get(proc_name, 0.0) + delta_time
+
+                for proc_name, delta_n in metadata["delta_n"].items():
+                    for group, var_dict in delta_n.items():
+                        cut_dct.setdefault(group, {})
+                        for variation, (start_n, end_n) in var_dict.items():
+                            cut_dct[group].setdefault(variation, {})
+                            prev = cut_dct[group][variation].get(proc_name, (0, 0))
+                            cut_dct[group][variation][proc_name] = (prev[0] + start_n, prev[1] + end_n)
+
+            self.cut_flow.update_from_dict(cut_dct, is_data)
+            self.time_flow.update_from_dict(time_dct, is_data, n_workers=n_workers)
 
         if progress is not None:
             progress.remove_task(dl_bar)

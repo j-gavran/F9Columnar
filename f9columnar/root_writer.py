@@ -1,9 +1,10 @@
 from pathlib import Path
+from typing import Any
 
 import awkward as ak
 import uproot
 
-from f9columnar.processors import Postprocessor, Processor
+from f9columnar.processors import Postprocessor
 
 
 class RootWriterPostprocessor(Postprocessor):
@@ -82,13 +83,19 @@ class RootWriterPostprocessor(Postprocessor):
 
         self._file_idx += 1
 
-    def run(self, processors: dict[str, Processor]) -> dict[str, dict[str, Processor]]:
+    def run(self, leaf_results: dict[str, Any]) -> dict[str, dict[str, Any]]:
         if self.disable:
-            return {"processors": processors}
+            return {"leaf_results": leaf_results}
 
-        arrays_processor = processors[self.save_node]
+        leaf_payload = leaf_results.get(self.save_node)
+        if not isinstance(leaf_payload, dict) or "arrays" not in leaf_payload:
+            raise RuntimeError(
+                f"RootWriterPostprocessor: leaf node {self.save_node!r} not found in leaf_results "
+                f"or missing `arrays` (got keys {sorted(leaf_results)})."
+            )
 
-        self._file_prefix = arrays_processor.reports.get("name", self.save_node)
+        reports = leaf_results.get("metadata", {}).get("reports", {})
+        self._file_prefix = reports.get("name", self.save_node)
 
         if self._current_file_prefix is not None and self._current_file_prefix != self._file_prefix:
             _file_prefix = self._file_prefix
@@ -98,13 +105,10 @@ class RootWriterPostprocessor(Postprocessor):
 
         self._current_file_prefix = self._file_prefix
 
-        if hasattr(arrays_processor, "arrays"):
-            arrays = arrays_processor.arrays
-        else:
-            raise AttributeError("Arrays attribute not found in the processor!")
+        arrays = leaf_payload["arrays"]
 
         if arrays is None or len(arrays) == 0:
-            return {"processors": processors}
+            return {"leaf_results": leaf_results}
 
         if self._buffer is None:
             self._buffer = arrays
@@ -116,7 +120,7 @@ class RootWriterPostprocessor(Postprocessor):
             self._buffer = self._buffer[self.events_per_file :]
             self._write_root_file(to_write)
 
-        return {"processors": processors}
+        return {"leaf_results": leaf_results}
 
     def finalize(self) -> None:
         if self._buffer is not None and len(self._buffer) > 0:

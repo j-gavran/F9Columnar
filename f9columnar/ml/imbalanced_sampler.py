@@ -9,9 +9,9 @@ from imblearn.under_sampling import RandomUnderSampler
 class RandomResampleToTarget:
     """Resample each class to an exact target count.
 
-    - If a class has MORE samples than target → randomly undersample
-    - If a class has FEWER samples than target → randomly oversample (with replacement)
-    - If a class has EXACTLY the target → keep as is
+    - If a class has MORE samples than target -> randomly undersample
+    - If a class has FEWER samples than target -> randomly oversample (with replacement)
+    - If a class has EXACTLY the target -> keep as is
     """
 
     def __init__(
@@ -21,9 +21,32 @@ class RandomResampleToTarget:
     ) -> None:
         self.sampling_strategy = sampling_strategy or {}
         self.random_state = random_state
+        self._rng: np.random.Generator | None = None
+        self._rng_worker_id: int | None = None
+
+    def _resolve_rng(self) -> np.random.Generator:
+        try:
+            import torch.utils.data as torch_data
+
+            info = torch_data.get_worker_info()
+        except ImportError:
+            info = None
+
+        worker_id = None if info is None else info.id
+
+        if self._rng is None or worker_id != self._rng_worker_id:
+            if info is not None:
+                seed = info.seed
+            else:
+                seed = self.random_state  # type: ignore[assignment]
+
+            self._rng = np.random.default_rng(seed)
+            self._rng_worker_id = worker_id
+
+        return self._rng
 
     def fit_resample(self, X: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        rng = np.random.default_rng(self.random_state)
+        rng = self._resolve_rng()
 
         all_indices = []
         unique_classes = np.unique(y)
@@ -65,9 +88,11 @@ class ImbalancedSampler:
         sampler_kwargs: dict[str, Any] | None = None,
         random_state: int | None = None,
         class_labels: dict[str, int] | None = None,
+        label_field: str = "y",
     ) -> None:
         self.sampler_name = sampler_name
         self.random_state = random_state
+        self.label_field = label_field
 
         if sampler_kwargs is None:
             sampler_kwargs = {}

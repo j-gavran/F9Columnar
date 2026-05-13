@@ -51,7 +51,13 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
 - [Using processors and histogramming](#using-processors-and-histogramming)
 - [Converting ROOT to HDF5](#converting-root-to-hdf5)
 - [Feature scaling](#feature-scaling)
-- [HDF5 ML DataLoader](#hdf5-ml-dataloader)
+- [ML DataLoaders](#ml-dataloaders)
+  - [Collate configuration](#collate-configuration)
+  - [HDF5 DataModule](#hdf5-datamodule)
+  - [Direct ROOT DataModule](#direct-root-datamodule)
+  - [Multi-source training (Combined Sources)](#multi-source-training-combined-sources)
+- [Data augmentation](#data-augmentation)
+- [Inference server](#inference-server)
 
 ### Aim of the library
 
@@ -300,7 +306,7 @@ That's it! After running the event loop, the histograms will be saved in the `re
 
 ### Converting ROOT to HDF5
 
-The library includes `Hdf5WriterProcessor` - a processor that converts ROOT ntuples into HDF5 files suitable for ML training. It supports both **flat** (event-level) and **jagged** (variable-length, e.g. per-jet) arrays, with two storage modes for jagged data.
+The library includes `Hdf5WriterProcessor` - a `Processor` that converts ROOT ntuples into HDF5 files suitable for ML training. It supports both **flat** (event-level) and **jagged** (variable-length, e.g. per-jet) arrays, with two storage modes for jagged data.
 
 #### Storage modes
 
@@ -353,13 +359,16 @@ analysis_graph.add(
         default_chunk_shape=32,
         max_lengths={"jets": 15},
         pad_values={"jets": 999.0},
+        sort_by_variable={"jets": "jet_pt"},     # descending sort before truncation
         n_piles=256,
         pile_assignment="random",
         enforce_dtypes={"nbjets": "int64"},
-        varlen=True,                   # use variable-length storage
+        varlen=True,                              # variable-length storage
         enforce_varlen_max_length=False,
-        valid={"jets": ("jet_type", [2])},  # per-slot valid mask filtered by jet_type
+        valid={"jets": ("jet_type", [2])},        # per-slot valid mask filtered by jet_type
         extra_metadata={"scale": {"jet_e": 1.0e-3}},
+        append=False,
+        compression="lz4",                       # forwarded to h5py.create_dataset
     ),
     CheckpointProcessor("output", save_arrays=True),
 )
@@ -390,15 +399,16 @@ Each pile file (`p0.hdf5`, ...) contains:
 /jets                    # varlen: packed 1D (total_jets,) | padded: 2D (n_events, max_length)
     fields: jet_e, jet_pt, jet_eta, jet_phi, valid
 
-/jets_culens             # varlen only: (n_events+1,) cumulative offsets
+/jets_culens             # varlen only: (n_events+1,) cumulative offsets, dtype int64
                          # jets[culens[i]:culens[i+1]] = jets for event i
 
-/metadata                # JSON string
+/metadata                # JSON string - pad_values, max_lengths, sort_by_variable,
+                         # varlen, enforce_varlen_max_length, extra_metadata, ...
 ```
 
 ### Feature scaling
 
-`DatasetScaler` fits sklearn-based scalers over HDF5 datasets produced by the conversion step. It handles numerical and categorical features separately, iterating over the HDF5 dataloader in batches so that scaling works on datasets that don't fit in memory.
+The library fits sklearn-based scalers over HDF5 (or ROOT) datasets so that scaling works on data that doesn't fit in memory.
 
 #### Numerical scalers
 
@@ -423,45 +433,83 @@ Setting `categ_scaler_type="categorical"` enables a custom `CategoricalFeatureSc
 
 Either scaler can be disabled by passing `None` for its type. At least one must be enabled.
 
-#### Example usage
+#### Single-loader usage
 
 ```python
+from f9columnar.ak_collate_fn import CollateConfig
+from f9columnar.hdf5_dataloader import get_hdf5_dataloader
 from f9columnar.ml.dataset_scaling import DatasetScaler
 
+collate_config = CollateConfig(
+    modalities={
+        "events": ["mll", "met", "metphi"],
+        "jets":   ["jet_pt", "jet_eta", "jet_phi"],
+    },
+    modalities_metadata={"events": ["eventNumber", "weights"]},
+    layout="varlen",
+)
+
+loader, _ = get_hdf5_dataloader(
+    files=hdf5_pile_files,
+    collate_config=collate_config,
+    step_size=100_000,
+    num_workers=4,
+    batch_size=4096,
+)
+
 ds_scaler = DatasetScaler(
-    files=hdf5_files,                  # list of HDF5 pile files
-    column_names=feature_columns,      # columns to scale
-    numer_scaler_type="standard",      # numerical scaler type (or None to disable)
-    categ_scaler_type="categorical",   # categorical scaler type (or None to disable)
-    scaler_save_path=save_path,        # directory to save fitted scalers
-    n_max=1_000_000,                   # max events for non-partial-fit scalers (None = all)
-    extra_hash="v2",                   # optional string appended to scaler filename
-    scaler_kwargs={},                  # extra kwargs passed to the sklearn scaler
-    dataset_kwargs={},                 # kwargs for the HDF5 dataset
-    dataloader_kwargs={},              # kwargs for the PyTorch DataLoader
+    dataloader=loader,
+    modalities=collate_config.modalities,
+    modalities_metadata=collate_config.modalities_metadata,
+    numer_scaler_type="standard",        # numerical scaler (or None to disable)
+    categ_scaler_type="categorical",     # categorical scaler (or None to disable)
+    scaler_save_path="scalers/",         # output directory
+    n_max=1_000_000,                     # cap for non-partial-fit scalers (None = all)
+    extra_hash="v2",                     # optional suffix on scaler filenames
+    scaler_kwargs={"partial_fit": True, "copy": True},
 )
 ds_scaler.feature_scale()
 ```
 
-This produces pickle files with fitted scaler objects (one per dataset, per scaler type). To use them at training time with the HDF5 ML DataLoader:
+The driver writes one pickle per (modality, scaler kind). For varlen/padded modalities the padding mask is applied automatically - padded slots are not included in the fit.
+
+#### Multi-source usage
+
+When you train with several HDF5/ROOT sources (`LightningCombinedSourcesDataModule`), use `MultiSourceDatasetScaler` to fit one scaler set per source from the same YAML config used at training time:
 
 ```python
-dataset_kwargs = {
-    "scaler_type": "standard",
-    "scaler_path": save_path,
-    "scalers_extra_hash": "v2",
-}
+from f9columnar.ml.dataset_scaling import MultiSourceDatasetScaler
+
+ms_scaler = MultiSourceDatasetScaler(
+    config=sources_yaml,                 # path/dict/DictConfig - same schema as the DataModule
+    extra_hash="v2",
+    extra_processors=[CustomProcessor],  # ROOT-source processor classes (optional)
+)
+ms_scaler.feature_scale()
 ```
 
-For jagged (3D) data, `DatasetScaler` automatically computes a padding mask from the configured `pad_value` so that padded slots are excluded from the scaler fit.
+Each source's `feature_scaling` block specifies the scaler types and save path:
+
+```yaml
+sources:
+  - name: 2L_Run2
+    feature_scaling:
+      numer_scaler_type: standard
+      categ_scaler_type: null
+      save_path: scalers/Run2/
+      n_max: null
+      scaler_params: { partial_fit: true, copy: true }
+```
+
+`MultiSourceDatasetScaler` internally runs a deterministic, augmentation-free pass over each source.
 
 #### NN scalers (torch nn.Module wrappers)
 
 The fitted sklearn scalers are saved as pickle files, but at inference time (and during training) you typically want pure PyTorch operations that live inside the model graph. `nn_scalers.py` provides `nn.Module` wrappers that extract the fitted statistics from sklearn scalers and register them as non-trainable buffers, so they move with the model across devices and are included in `state_dict` / ONNX exports.
 
-Each scaler provides both `forward()` (scale) and `inverse()` (unscale) methods.
+Each scaler exposes both `forward()` (scale) and `inverse()` (unscale).
 
-The composite `NNDatasetScaler` wraps all per-dataset scalers into a single module. It takes a `NumerCategDatasetScaler` (the fitted scaler utility) and a `ColumnSelection` (which columns are numerical vs categorical), and applies the correct scaler to the correct feature columns of each dataset (events, jets, electrons, ...):
+The composite `NNDatasetScaler` wraps all per-modality scalers into a single module. It takes a fitted scaler utility plus a `ColumnSelection` describing which columns are numerical vs categorical and applies the correct scaler to each feature column:
 
 ```python
 from f9columnar.ml.nn_scalers import NNDatasetScaler
@@ -477,80 +525,281 @@ X_events_raw, Xs_raw = nn_scaler.inverse(X_events_scaled, Xs_scaled)
 
 Padded rows are preserved - the scaler computes a padding mask before applying transforms and restores the pad value afterwards.
 
-### HDF5 ML DataLoader
+### ML DataLoaders
 
-The library provides `LightningHdf5DataModule` - a PyTorch Lightning `DataModule` that wraps the HDF5 pile-based dataloader for training, validation, and test stages.
+The library exposes three PyTorch Lightning `DataModule`s built on top of the same awkward-array to tensor collate pipeline:
 
-#### Pile-based stage splitting
+| DataModule | Source | Use case |
+|---|---|---|
+| `LightningHdf5DataModule` | one HDF5 dataset (pile files) | single-source training on preconverted data |
+| `LightningRootDataModule` | one ROOT dataset | training **directly** from ROOT files, no HDF5 conversion |
+| `LightningCombinedSourcesDataModule` | many HDF5 / ROOT sources mixed | multi-source training (regions, runs, MC campaigns) from a single YAML |
 
-The pile files produced by the conversion step are split across stages using `stage_split_piles`. Each stage gets a disjoint subset of piles. You can specify either explicit pile index lists or just the number of piles per stage (assigned in order):
+All three share a common collation model (`CollateConfig`) and produce per-modality `ModalityBatch` tensors organised inside a `SourceBatch`.
+
+#### Collate configuration
+
+`CollateConfig` describes how an awkward batch is converted into model-ready tensors. It is the single object that drives field selection, layout, sorting, padding, augmentation, and (for ROOT) automatic branch filtering.
 
 ```python
-# explicit pile indices
-stage_split_piles = {"train": [0, 1, 2, 3], "val": [4, 5], "test": [6, 7]}
+from f9columnar.ak_collate_fn import CollateConfig
 
-# or just counts -- piles are assigned in order
-stage_split_piles = {"train": 512, "val": 128, "test": 128}
+collate_config = CollateConfig(
+    # per-modality field selection - modality names must match the HDF5
+    # object groups (or are arbitrary group names when loading from ROOT)
+    modalities={
+        "events":    ["mll", "met", "metphi", "nbjets"],
+        "jets":      ["jet_pt", "jet_eta", "jet_phi", "jet_e"],
+        "electrons": ["el_pt", "el_eta", "el_phi"],
+    },
+    # extra fields that travel with each batch but are NOT fed to the model
+    # (labels, weights, eventNumber for stage splitting, ...), available via
+    # `ModalityBatch.metadata`
+    modalities_metadata={"events": ["eventWeight", "eventNumber", "y", "w"]},
+    layout="varlen",                      # "varlen" (packed + cu_seqlens) or "padding" (2D + valid)
+    max_lengths={"jets": 12},             # only used when layout="padding"
+    pad_values={"jets": 0.0},             # only used when layout="padding"
+    sort_by_variable={"jets": "jet_pt"},  # optional descending sort per modality
+    combine_varlen_objects=True,          # attach cross-modality reorder perm in metadata
+    augmentations={...},                  # see "Data augmentation" below
+)
 ```
 
-Shuffling is automatically disabled for non-training stages.
+**Layouts.** With `layout="varlen"` each jagged modality returns a packed 1D tensor of shape `(total_objects,)` plus a `cu_seqlens` index `(B+1,)`, flat fields are `(B,)` tensors. With `layout="padding"` jagged modalities return `(B, max_length)` tensors plus a boolean `valid` mask of the same shape.
 
-#### setup_fn and collate_fn
+The same `CollateConfig` is used by every DataModule below - `LightningRootDataModule` additionally uses `config.make_filter_fn()` to skip ROOT branches that the model never asks for.
 
-Two customization hooks control how raw HDF5 data becomes model input:
+#### HDF5 DataModule
 
-- **`setup_fn`**: a pile-level transform `(StackedDatasets, Hdf5Iterator) -> WeightedDatasetBatch | None` that runs inside each DataLoader worker. It converts the raw stacked datasets into a `WeightedDatasetBatch` (containing `X`, `y`, `w`, `y_aux` tensors). Defaults to `DefaultSetupFn()` if not provided.
-- **`collate_fn`**: a batch-level transform `(WeightedDatasetBatch, dict) -> Any` that extracts the final tensors from the batch. This runs in the main process.
-
-#### Per-stage batch sizes
-
-`dataloader_kwargs` supports per-stage batch size overrides using the `{stage}_batch_size` prefix. The default `batch_size` is used for any stage without an explicit override:
+`LightningHdf5DataModule` consumes pile files produced by `Hdf5WriterProcessor`. Stages are split by pile index - each stage gets a **disjoint** subset of piles, so the same event is never seen across train/val/test.
 
 ```python
-dataloader_kwargs = {
-    "batch_size": 512,          # default for train
-    "val_batch_size": 2048,     # larger batch for validation
-    "test_batch_size": 2048,    # larger batch for test
-    "num_workers": -1,          # -1 = all available cores
-    "prefetch_factor": 2,
-}
-```
-
-#### Example usage
-
-```python
+import lightning as L
+from f9columnar.ak_collate_fn import CollateConfig
 from f9columnar.ml.lightning_data_module import LightningHdf5DataModule
-
-def events_collate_fn(batch):
-    ds_batch, reports = batch
-    ds = ds_batch["events"]
-    return ds.X, ds.y, ds.w, ds.y_aux, reports
-
-dataset_kwargs = {
-    "shuffle": True,
-    "drop_last": True,
-    "imbalanced_sampler": None,
-}
 
 dm = LightningHdf5DataModule(
     name="ttHcc_2L",
-    files=hdf5_pile_files,
-    column_names=feature_columns,
-    stage_split_piles={"train": 512, "val": 128, "test": 128},
-    step_size=100_000,                  # entries loaded into memory per step (None = all at once)
-    shuffle=True,
-    setup_fn=None,                      # None uses DefaultSetupFn()
-    collate_fn=events_collate_fn,
-    dataset_kwargs=dataset_kwargs,
-    dataloader_kwargs=dataloader_kwargs,
+    files="output/hdf5/p*.hdf5",                   # glob or explicit list
+    collate_config=collate_config,
+    stage_split_piles={"train": 512, "val": 128, "test": 128},  # counts or [indices]
+    step_size=100_000,                              # entries loaded into memory per step
+    batch_size=4096,
+    num_workers=-1,                                 # -1 = all available cores
+    shuffle=True,                                   # train-only; non-train stages force False
+    shuffle_files=True,
+    shuffle_batch=True,
+    drop_last=True,
+    dataloader_kwargs={
+        "val_batch_size": 8192,                     # per-stage batch_size override
+        "test_batch_size": 8192,
+        "pin_memory": True,
+        "prefetch_factor": 2,
+    },
 )
 
-# use with a Lightning Trainer
 trainer = L.Trainer(...)
 trainer.fit(model, datamodule=dm)
 ```
 
-The `selection` property (available after the first dataloader is created) exposes a `ColumnSelection` object with metadata about numerical/categorical column indices, pad values, and column names - useful for configuring downstream model layers.
+`stage_split_piles` accepts either explicit pile indices (`{"train": [0, 1, 2, 3], "val": [4, 5]}`) or counts assigned in order (`{"train": 512, "val": 128}`). Shuffling is automatically disabled for non-training stages.
+
+Per-source class re-balancing can be enabled by passing an `ImbalancedSampler` (`RandomUnderSampler`, `RandomOverSampler`, or `RandomResampleToTarget`).
+
+#### Direct ROOT DataModule
+
+`LightningRootDataModule` trains **directly** from ROOT files via `uproot`, with no HDF5 conversion step. Stage splitting is performed inside the per-stage processor graphs (typically via a `StageSplitProcessor` that routes events by `eventNumber % divisor`), and per-class balancing is provided by `PartitionedRootConfig` - partitions are matched by regex over filenames and combined according to `partition_mode` (`min_size`, `max_size`, or `max_size_cycle`).
+
+```python
+from f9columnar.ak_collate_fn import CollateConfig
+from f9columnar.ml.lightning_data_module import LightningRootDataModule
+from f9columnar.root_dataloader import PartitionedRootConfig
+
+# one processor graph per stage -- usually only `stage` differs between them
+def build_graph(stage: str):
+    graph = ProcessorsGraph()
+    graph.add(
+        CheckpointProcessor("input"),
+        StageSplitProcessor(branch="eventNumber", divisor=10,
+                            splits={"train": [2,3,4,5,6,7,8,9], "val": [0], "test": [1]},
+                            stage=stage),
+        LabelProcessor(labels=CLASSES),
+        WeightsProcessor(weights_field="eventWeight"),
+        ScaleBranchProcessor(scale_dct={"jet_pt": 1e-3, "jet_e": 1e-3}),
+    )
+    graph.chain()
+    return graph
+
+dm = LightningRootDataModule(
+    name="phys_root",
+    files=glob.glob("data/*.Nominal.root"),
+    key="NOSYS/physics",                            # TTree path (REQUIRED for ROOT)
+    step_size=512,                                  # uproot.iterate chunk size
+    num_workers=4,
+    shuffle=True,
+    stage_processors={                              # one graph per stage
+        "train": build_graph("train"),
+        "val":   build_graph("val"),
+        "test":  build_graph("test"),
+    },
+    partitioned_config=PartitionedRootConfig(
+        # regex per partition -- one partition per class label
+        partitions={c: [f"^{c}\\.Nominal\\.root$"] for c in CLASSES},
+        partition_mode="max_size_cycle",            # cycle short partitions until longest done
+        shuffle_partitions=True,
+        shuffle_batch_partitions=True,
+        partition_batch_size=64,                    # sub-batch size after concatenating partitions
+        partition_drop_last_batch=True,
+    ),
+    collate_config=collate_config,                  # same CollateConfig as HDF5
+    dataloader_kwargs={"val_batch_size": 128, "test_batch_size": 128},
+)
+```
+
+For non-training stages the module **forces** `partition_mode="max_size"`, `shuffle_partitions=False`, and `shuffle_batch_partitions=False` so every event in val/test is seen exactly once.
+
+When the partitioned config is not needed, you can also build a plain DataLoader with `get_root_dataloader(name, files, key, step_size, num_workers, processors=..., collate_config=..., partitioned_config=...)` directly - `LightningRootDataModule` is a thin wrapper around it.
+
+#### Multi-source training (Combined Sources)
+
+`LightningCombinedSourcesDataModule` mixes any number of HDF5 and/or ROOT sources, each with its own collate, scaler, augmentation, and per-source processors. The whole configuration is driven by a single YAML schema (also documented in [sources.py](f9columnar/ml/sources.py)):
+
+```yaml
+defaults: &source_defaults
+  shuffle: true
+  drop_last: true
+  num_workers: -1
+  step_size: 8192
+
+sources:
+  - name: 2L_Run2
+    id: 0
+    data:
+      <<: *source_defaults
+      reader: hdf5
+      paths: [/path/to/2L_Run2/*.h5]
+      pin_memory: true
+    collate:
+      modalities:
+        events: [run_number, mc_event_weight, label_type, weights]
+        jets:   [jet_pt, jet_eta, jet_phi]
+      layout: varlen
+    sampling: { weight: 1.0, batch_size: 64 }
+    imbalanced_sampler:
+      sampler_name: RandomResampleToTarget
+      sampler_kwargs:
+        sampling_strategy: { ttH_cc: 4096, ttH_bb: 2048 }
+      class_labels: { ttH_cc: 0, ttH_bb: 1 }
+      label_field: y
+
+  - name: 2L_Run3
+    id: 1
+    data:
+      <<: *source_defaults
+      reader: root
+      paths: [/path/to/2L_Run3/*.root]
+      key: NOSYS/physics
+    partitioned:
+      partitions:
+        mc:   ['^mc_.*.root$']
+        data: ['^data_.*.root$']
+      partition_mode: max_size_cycle
+      partition_batch_size: 64
+    collate:
+      modalities:
+        events: [run_number, mc_event_weight]
+        jets:   [jet_pt, jet_eta]
+      layout: varlen
+    processors:                # ROOT-only: per-source processor graph
+      start_graph:
+        chain: [CheckpointProcessor, JetSelection]
+        JetSelection: { pt_cut: 20.0, sel_jet: true }
+    sampling: { weight: 1.5, batch_size: 64 }
+
+mixing:
+  combined_mode: max_size_cycle   # min_size | max_size | max_size_cycle | sequential
+  total_batch_size: 256
+  weight_strategy: proportional_to_weight
+```
+
+Then in Python:
+
+```python
+from f9columnar.ml.lightning_data_module import LightningCombinedSourcesDataModule
+
+dm = LightningCombinedSourcesDataModule(
+    name="ttHcc_combined",
+    config="config/sources.yaml",          # path, dict, DictConfig, or SourcesConfig
+    extra_processors=[CustomProcessor],    # Processor classes referenced by name in YAML
+)
+```
+
+Per-source batch sizes are derived from `mixing.weight_strategy`:
+
+- `user_specified` - each source's `sampling.batch_size` is used as-is (`total_batch_size` ignored).
+- `uniform` - `total_batch_size` is split equally across sources.
+- `proportional_to_weight` - split in proportion to `sampling.weight`.
+- `proportional_to_size` - split in proportion to each source's event count.
+
+The DataModule wraps the per-source loaders in a Lightning `CombinedLoader`, so each training step yields a dict `{source_name: SourceBatch}`. `combined_mode` controls when an epoch ends (shortest source, longest, or cycle the others). Non-train stages disable shuffles and augmentations automatically.
+
+### Data augmentation
+
+`f9columnar.ml.augmentation` provides physics-aware awkward-array augmentations that run **inside the collate step**, before tensor conversion. Available transforms:
+
+| Spec | Effect |
+|---|---|
+| `ConstituentDropoutSpec(p)` | drop jagged constituents independently with probability `p` |
+| `PhiRotationSpec(fields=...)` | global per-event phi rotation (synchronised across all modalities to preserve angular correlations) |
+| `PtSmearingSpec(fields=..., a, b)` | multiplicative pT smearing |
+| `AngularSmearingSpec(fields=..., sigma)` | additive Gaussian noise on eta and phi |
+| `FlipSignSpec(fields=..., prob)` | per-event sign flip with probability `prob` |
+
+Augmentations are declared per modality (under `CollateConfig.augmentations` or the YAML `collate.augmentations`) and combined by `ModalityAugmentationSpec`:
+
+```python
+augmentations = {
+    "jets": {
+        "constituent_dropout": 0.1,
+        "phi_rotation":   {"fields": ["jet_phi"]},
+        "pt_smearing":    {"fields": ["jet_pt"], "a": 0.05, "b": 0.01},
+        "angular_smearing": {"fields": ["jet_eta", "jet_phi"], "sigma": 0.005},
+    },
+}
+collate_config = CollateConfig(..., augmentations=augmentations, augmentation_strength=1.0)
+```
+
+### Inference server
+
+`f9columnar.ml.inference_server.InferenceServer` is a dedicated GPU process that hosts one or more trained models and serves inference requests sent from PyTorch DataLoader workers via multiprocessing queues. This sidesteps the usual CUDA / fork-safety issues when workers try to run CUDA themselves and allows `MLScoreProcessor`-style processors to call a model inside the columnar pipeline.
+
+```python
+import torch
+from f9columnar.ml.inference_server import InferenceServer
+
+model = torch.load("checkpoints/model.pt").eval()
+
+server = InferenceServer(
+    models={"classifier": model},
+    device="cuda:0",
+    num_workers=4,                    # must match DataLoader num_workers
+    multiprocessing_context="forkserver",
+    to_numpy=True,                    # convert outputs to numpy on return
+)
+server.start()
+
+# inside a processor that runs in a DataLoader worker:
+scores = self.inference_server.infer(X, *Xs, model_key="classifier")
+
+# tear down at the end of the run
+server.shutdown()
+```
+
+Inputs may be tensors or arbitrarily nested lists / tuples / dicts of tensors. The server batches them, runs `model.forward` (optionally under `torch.autocast` for bf16/fp16), and returns the result to the originating worker.
+
+## Projects using F9Columnar
+
+- [SeeSawML](https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML) - multi-source, multi-modal and multi-task ML training framework, built directly on the ROOT/HDF5 dataloaders, scalers, augmentations, and inference server described above.
 
 ## Citation
 
