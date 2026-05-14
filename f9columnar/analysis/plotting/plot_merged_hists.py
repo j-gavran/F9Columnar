@@ -282,6 +282,13 @@ class MergedHistsPlotter:
             bkg_values = np.asarray(bkg_sum.values(), dtype=float)
             edges = np.asarray(bkg_sum.axes[0].edges, dtype=float)
 
+            # per-bin variance (sum of w^2) when the histogram uses Weight storage,
+            # falls back to Poisson (variance = yield) when only counts are stored
+            try:
+                bkg_var = np.asarray(bkg_sum.variances(), dtype=float)
+            except Exception:
+                bkg_var = np.maximum(bkg_values, 0.0)
+
             main_label_size = ax.yaxis.label.get_size()
             main_tick_size: float | str
 
@@ -295,20 +302,50 @@ class MergedHistsPlotter:
                 s_values = np.asarray(signal_hist.values(), dtype=float)
                 z, _ = self._compute_significance(s_values, bkg_values)
 
+                # per-bin variance for the signal hist, same fallback as background
+                try:
+                    s_var = np.asarray(signal_hist.variances(), dtype=float)
+                except (AttributeError, TypeError):
+                    s_var = np.maximum(s_values, 0.0)
+
+                # delta-method uncertainty on Z. With Z^2 = sum_i 2*((s+b)ln(1+s/b) - s),
+                # per-bin partials are dZ^2/ds = 2 ln(1+s/b), dZ^2/db = 2 (ln(1+s/b) - s/b),
+                # so sigma(Z^2)^2 = sum_i ((dZ^2/ds)^2 sigma_s^2 + (dZ^2/db)^2 sigma_b^2)
+                # and sigma(Z) = sigma(Z^2) / (2 Z) for Z > 0
+                mask = (s_values > 0) & (bkg_values > 0)
+                if not np.any(mask) or z <= 0.0:
+                    z_unc = 0.0
+                else:
+                    s_m = s_values[mask]
+                    b_m = bkg_values[mask]
+                    sv_m = np.maximum(s_var[mask], 0.0)
+                    bv_m = np.maximum(bkg_var[mask], 0.0)
+
+                    ratio_m = s_m / b_m
+                    log1p_m = np.log1p(ratio_m)
+                    d_ds = 2.0 * log1p_m
+                    d_db = 2.0 * (log1p_m - ratio_m)
+
+                    z2_var = float(np.sum(d_ds**2 * sv_m + d_db**2 * bv_m))
+                    z_unc = float(np.sqrt(max(z2_var, 0.0)) / (2.0 * z))
+
                 if scale_z is None:
                     scale = 1.0
                 else:
                     scale = scale_z
 
+                z_disp = z / scale
+                z_unc_disp = z_unc / scale
+
                 s_label = switch_on_label(signal_name).latex_name
-                significance_lines.append(rf"Z({s_label}) = {z / scale:.3f}")
+                significance_lines.append(rf"Z({s_label}) = {z_disp:.3f} $\pm$ {z_unc_disp:.3f}")
 
-                mu_95 = np.inf if z <= 0.0 else scale * 2.0 / z
-
-                if np.isfinite(mu_95):
-                    significance_lines.append(rf"$\mu_{{95}}$({s_label}) $\approx$ {mu_95:.3f}")
-                else:
+                if z <= 0.0:
                     significance_lines.append(rf"$\mu_{{95}}$({s_label}) $\approx \infty$")
+                else:
+                    mu_95 = scale * 2.0 / z
+                    mu_95_unc = mu_95 * (z_unc / z) if z > 0.0 else 0.0
+                    significance_lines.append(rf"$\mu_{{95}}$({s_label}) $\approx$ {mu_95:.3f} $\pm$ {mu_95_unc:.3f}")
 
             def _plot_signal_ratios(panel_ax: plt.Axes, ylabel_text: str, use_asimov_bin: bool) -> None:
                 safe_b = np.where(bkg_values > 0, bkg_values, np.nan)
