@@ -54,35 +54,35 @@ class MergedHistsPlotter:
 
     @staticmethod
     def _compute_significance(s: np.ndarray, b: np.ndarray) -> tuple[float, np.ndarray]:
-        """Asimov significance with integrated and per-bin outputs.
+        """Forward-cumulative Asimov significance.
 
-        Computes per-bin
+        For each bin `i`, cumulates `s` and `b` over `j >= i` (the right tail)
+        and computes
 
-            Z_bin = sqrt(2 * ((s+b) * ln(1 + s/b) - s))
+            Z_i = sqrt(2 * ((S_i + B_i) * ln(1 + S_i/B_i) - S_i))
 
-        for bins with `s > 0` and `b > 0`, and 0 otherwise.
+        where `S_i = sum_{j>=i} s_j` and `B_i = sum_{j>=i} b_j`. Bins with
+        `S_i <= 0` or `B_i <= 0` get `Z_i = 0`.
 
-        Also returns the integrated significance
-
-            Z = sqrt(sum(Z_bin^2)).
-
-        Only bins with `s > 0` and `b > 0` contribute. Falls back gracefully if all bins are empty.
-
+        Returns `(max_i Z_i, full Z_i curve)`. The max corresponds to the best
+        single-cut significance, the curve is the value plotted per bin in the
+        lower Z panel.
         """
         s = np.asarray(s, dtype=float)
         b = np.asarray(b, dtype=float)
 
-        mask = (s > 0) & (b > 0)
+        # forward cumulative sums from each bin onward
+        s_cum = np.flip(np.cumsum(np.flip(s)))
+        b_cum = np.flip(np.cumsum(np.flip(b)))
+
+        z_curve = np.zeros_like(s, dtype=float)
+        mask = (s_cum > 0) & (b_cum > 0)
         if not np.any(mask):
-            return 0.0, np.zeros_like(s, dtype=float)
+            return 0.0, z_curve
 
-        s_m, b_m = s[mask], b[mask]
-        terms = 2.0 * ((s_m + b_m) * np.log1p(s_m / b_m) - s_m)
-
-        per_bin = np.zeros_like(s, dtype=float)
-        per_bin[mask] = np.sqrt(np.clip(terms, 0.0, None))
-
-        return float(np.sqrt(np.sum(np.clip(terms, 0.0, None)))), per_bin
+        terms = 2.0 * ((s_cum[mask] + b_cum[mask]) * np.log1p(s_cum[mask] / b_cum[mask]) - s_cum[mask])
+        z_curve[mask] = np.sqrt(np.clip(terms, 0.0, None))
+        return float(np.max(z_curve)), z_curve
 
     def plot(
         self,
@@ -262,6 +262,107 @@ class MergedHistsPlotter:
                     histtype="step",
                 )
 
+        # overlay underflow/overflow flow-bin contents on the main panel
+        ref_hist = mc_hists[0] if has_mc else (data_hists["data"] if has_data else None)
+        if ref_hist is not None:
+            main_axis_edges = np.asarray(ref_hist.axes[0].edges, dtype=float)
+            main_left_extend = main_axis_edges[1] - main_axis_edges[0]
+            main_right_extend = main_axis_edges[-1] - main_axis_edges[-2]
+            main_under_x = main_axis_edges[0] - main_left_extend
+            main_over_x = main_axis_edges[-1]
+
+            if has_mc:
+                cum_under, cum_over = 0.0, 0.0
+                for h, color in zip(mc_hists, mc_colors):
+                    vals_full = np.asarray(h.values(flow=True), dtype=float)
+                    under_val = float(vals_full[0])
+                    over_val = float(vals_full[-1])
+                    if under_val != 0.0:
+                        ax.bar(
+                            main_under_x,
+                            under_val,
+                            width=main_left_extend,
+                            bottom=cum_under,
+                            align="edge",
+                            color=color,
+                            edgecolor="black",
+                            linewidth=0.3,
+                            zorder=2,
+                        )
+                    if over_val != 0.0:
+                        ax.bar(
+                            main_over_x,
+                            over_val,
+                            width=main_right_extend,
+                            bottom=cum_over,
+                            align="edge",
+                            color=color,
+                            edgecolor="black",
+                            linewidth=0.3,
+                            zorder=2,
+                        )
+                    cum_under += under_val
+                    cum_over += over_val
+
+            if has_signal:
+                for sig_name, sig_hist in signals_hists.items():
+                    sig_vals_full = np.asarray(sig_hist.values(flow=True), dtype=float)
+                    sig_under = float(sig_vals_full[0])
+                    sig_over = float(sig_vals_full[-1])
+                    sig_col = signal_colors[sig_name]
+                    if sig_under != 0.0:
+                        ax.bar(
+                            main_under_x,
+                            sig_under,
+                            width=main_left_extend,
+                            align="edge",
+                            facecolor="none",
+                            edgecolor=sig_col,
+                            linewidth=1.2,
+                            zorder=3,
+                        )
+                    if sig_over != 0.0:
+                        ax.bar(
+                            main_over_x,
+                            sig_over,
+                            width=main_right_extend,
+                            align="edge",
+                            facecolor="none",
+                            edgecolor=sig_col,
+                            linewidth=1.2,
+                            zorder=3,
+                        )
+
+            if has_data:
+                data_hist = data_hists["data"]
+                data_vals_full = np.asarray(data_hist.values(flow=True), dtype=float)
+                try:
+                    data_var_full = np.asarray(data_hist.variances(flow=True), dtype=float)
+                except (AttributeError, TypeError):
+                    data_var_full = np.maximum(data_vals_full, 0.0)
+
+                for flow_idx, x_left, x_width in (
+                    (0, main_under_x, main_left_extend),
+                    (-1, main_over_x, main_right_extend),
+                ):
+                    val = float(data_vals_full[flow_idx])
+                    if val == 0.0:
+                        continue
+                    ax.errorbar(
+                        x_left + x_width / 2.0,
+                        val,
+                        yerr=float(np.sqrt(max(data_var_full[flow_idx], 0.0))),
+                        fmt="o",
+                        color="black",
+                        markersize=3,
+                        capsize=0,
+                        zorder=4,
+                    )
+
+            # extend the main panel so the flow-bin overlays stay in view
+            # (user-supplied `plot_config.xlim` below still overrides this)
+            ax.set_xlim(main_under_x, main_over_x + main_right_extend)
+
         legend_fontsize = float(ax.yaxis.label.get_size()) * 0.39
         ax.legend(loc="upper right", ncol=2, fontsize=legend_fontsize)
 
@@ -279,15 +380,21 @@ class MergedHistsPlotter:
             for h in mc_hists[1:]:
                 bkg_sum += h
 
-            bkg_values = np.asarray(bkg_sum.values(), dtype=float)
             edges = np.asarray(bkg_sum.axes[0].edges, dtype=float)
+
+            # include flow bins so out-of-range events contribute to the integrated Z and
+            # are visible in the lower S/B and Z_bin panels
+            bkg_values_full = np.asarray(bkg_sum.values(flow=True), dtype=float)
+            left_extend = edges[1] - edges[0]
+            right_extend = edges[-1] - edges[-2]
+            edges_full = np.concatenate([[edges[0] - left_extend], edges, [edges[-1] + right_extend]])
 
             # per-bin variance (sum of w^2) when the histogram uses Weight storage,
             # falls back to Poisson (variance = yield) when only counts are stored
             try:
-                bkg_var = np.asarray(bkg_sum.variances(), dtype=float)
+                bkg_var_full = np.asarray(bkg_sum.variances(flow=True), dtype=float)
             except Exception:
-                bkg_var = np.maximum(bkg_values, 0.0)
+                bkg_var_full = np.maximum(bkg_values_full, 0.0)
 
             main_label_size = ax.yaxis.label.get_size()
             main_tick_size: float | str
@@ -299,35 +406,37 @@ class MergedHistsPlotter:
 
             significance_lines: list[str] = []
             for signal_name, signal_hist in signals_hists.items():
-                s_values = np.asarray(signal_hist.values(), dtype=float)
-                z, _ = self._compute_significance(s_values, bkg_values)
+                s_values_full = np.asarray(signal_hist.values(flow=True), dtype=float)
+                z, z_curve = self._compute_significance(s_values_full, bkg_values_full)
 
                 # per-bin variance for the signal hist, same fallback as background
                 try:
-                    s_var = np.asarray(signal_hist.variances(), dtype=float)
+                    s_var_full = np.asarray(signal_hist.variances(flow=True), dtype=float)
                 except (AttributeError, TypeError):
-                    s_var = np.maximum(s_values, 0.0)
+                    s_var_full = np.maximum(s_values_full, 0.0)
 
-                # delta-method uncertainty on Z. With Z^2 = sum_i 2*((s+b)ln(1+s/b) - s),
-                # per-bin partials are dZ^2/ds = 2 ln(1+s/b), dZ^2/db = 2 (ln(1+s/b) - s/b),
-                # so sigma(Z^2)^2 = sum_i ((dZ^2/ds)^2 sigma_s^2 + (dZ^2/db)^2 sigma_b^2)
-                # and sigma(Z) = sigma(Z^2) / (2 Z) for Z > 0
-                mask = (s_values > 0) & (bkg_values > 0)
-                if not np.any(mask) or z <= 0.0:
+                # delta-method uncertainty on Z evaluated at the argmax-bin of the integrated
+                # significance curve, i.e. at the optimal single-cut location, S_cum and B_cum
+                # are the cumulated signal/bkg from that bin onward, their variances are likewise
+                # cumulated sums of per-bin Σw² (independent bins assumption)
+                if z <= 0.0:
                     z_unc = 0.0
                 else:
-                    s_m = s_values[mask]
-                    b_m = bkg_values[mask]
-                    sv_m = np.maximum(s_var[mask], 0.0)
-                    bv_m = np.maximum(bkg_var[mask], 0.0)
+                    i_star = int(np.argmax(z_curve))
+                    s_cum = float(np.sum(s_values_full[i_star:]))
+                    b_cum = float(np.sum(bkg_values_full[i_star:]))
+                    sv_cum = float(np.sum(np.maximum(s_var_full[i_star:], 0.0)))
+                    bv_cum = float(np.sum(np.maximum(bkg_var_full[i_star:], 0.0)))
 
-                    ratio_m = s_m / b_m
-                    log1p_m = np.log1p(ratio_m)
-                    d_ds = 2.0 * log1p_m
-                    d_db = 2.0 * (log1p_m - ratio_m)
-
-                    z2_var = float(np.sum(d_ds**2 * sv_m + d_db**2 * bv_m))
-                    z_unc = float(np.sqrt(max(z2_var, 0.0)) / (2.0 * z))
+                    if b_cum > 0.0:
+                        ratio_c = s_cum / b_cum
+                        log1p_c = np.log1p(ratio_c)
+                        d_ds = 2.0 * log1p_c
+                        d_db = 2.0 * (log1p_c - ratio_c)
+                        z2_var = d_ds * d_ds * sv_cum + d_db * d_db * bv_cum
+                        z_unc = float(np.sqrt(max(z2_var, 0.0)) / (2.0 * z))
+                    else:
+                        z_unc = 0.0
 
                 if scale_z is None:
                     scale = 1.0
@@ -348,21 +457,21 @@ class MergedHistsPlotter:
                     significance_lines.append(rf"$\mu_{{95}}$({s_label}) $\approx$ {mu_95:.3f} $\pm$ {mu_95_unc:.3f}")
 
             def _plot_signal_ratios(panel_ax: plt.Axes, ylabel_text: str, use_asimov_bin: bool) -> None:
-                safe_b = np.where(bkg_values > 0, bkg_values, np.nan)
+                safe_b = np.where(bkg_values_full > 0, bkg_values_full, np.nan)
                 for signal_name, signal_hist in signals_hists.items():
-                    s_values = np.asarray(signal_hist.values(), dtype=float)
+                    s_values_full = np.asarray(signal_hist.values(flow=True), dtype=float)
 
                     if use_asimov_bin:
-                        _, ratio = self._compute_significance(s_values, bkg_values)
+                        _, ratio = self._compute_significance(s_values_full, bkg_values_full)
                     else:
-                        ratio = s_values / safe_b
+                        ratio = s_values_full / safe_b
 
-                    ratio = np.where(bkg_values >= 1e-3, ratio, np.nan)
+                    ratio = np.where(bkg_values_full >= 1e-3, ratio, np.nan)
                     ratio = np.nan_to_num(ratio, nan=0.0, posinf=0.0, neginf=0.0)
 
                     panel_ax.stairs(
                         ratio,
-                        edges,
+                        edges_full,
                         color=signal_colors[signal_name],
                         linewidth=1.2,
                     )
