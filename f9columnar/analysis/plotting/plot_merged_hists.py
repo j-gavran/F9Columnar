@@ -1,3 +1,5 @@
+from typing import Literal
+
 import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
@@ -9,7 +11,10 @@ from f9columnar.analysis.config.analysis_config import PlotConfig, PlottingConfi
 from f9columnar.analysis.merge_hists import MergedHistsBuilder
 from f9columnar.analysis.plotting.labels import switch_on_label
 from f9columnar.analysis.plotting.variables import switch_on_variable
+from f9columnar.analysis.significance import Significance
 from f9columnar.utils.loggers import get_progress
+
+ZMode = Literal["integrated", "per_bin"]
 
 
 class MergedHistsPlotter:
@@ -53,36 +58,68 @@ class MergedHistsPlotter:
         ax.set_axes_locator(divider.new_locator(nx=1, ny=1 + 2 * n_lower))
 
     @staticmethod
-    def _compute_significance(s: np.ndarray, b: np.ndarray) -> tuple[float, np.ndarray]:
-        """Forward-cumulative Asimov significance.
+    def _compute_significance(
+        s: np.ndarray,
+        b: np.ndarray,
+        b_var: np.ndarray | None = None,
+        max_rel_err: float = 0.30,
+        mode: ZMode = "per_bin",
+    ) -> tuple[float, np.ndarray, int]:
+        """Asimov Z curve in one of two modes.
 
-        For each bin `i`, cumulates `s` and `b` over `j >= i` (the right tail)
-        and computes
+        `mode="integrated"`: forward-cumulative — for each bin `i`, sums
+        `s` and `b` over `j >= i` and applies the Log significance formula.
+        Returns `(max Z, cumulative Z curve, argmax index)`. The max is
+        the optimal single-cut Z.
 
-            Z_i = sqrt(2 * ((S_i + B_i) * ln(1 + S_i/B_i) - S_i))
+        `mode="per_bin"`: per-bin local Z — applies the formula to each
+        bin's own `(s_i, b_i)`. Returns `(total Z, per-bin Z curve, argmax
+        index)` where `total Z = sqrt(sum_i Z_i^2)` is the combined
+        significance under the independent-bins assumption.
 
-        where `S_i = sum_{j>=i} s_j` and `B_i = sum_{j>=i} b_j`. Bins with
-        `S_i <= 0` or `B_i <= 0` get `Z_i = 0`.
-
-        Returns `(max_i Z_i, full Z_i curve)`. The max corresponds to the best
-        single-cut significance, the curve is the value plotted per bin in the
-        lower Z panel.
+        In both modes the argmax index is taken only over bins whose
+        (cumulative or per-bin) background has relative statistical
+        uncertainty `sqrt(Var) / B < max_rel_err` (default 30%, the loose
+        ATLAS rule of thumb). When `b_var` is `None`, per-bin variance
+        falls back to the Poisson assumption `Var(b_i) = max(b_i, 0)`.
+        Set `max_rel_err >= 1.0` to effectively disable the guard.
         """
+        if mode not in ("integrated", "per_bin"):
+            raise ValueError(f"Unknown mode {mode!r}; expected 'integrated' or 'per_bin'")
+
         s = np.asarray(s, dtype=float)
         b = np.asarray(b, dtype=float)
 
-        # forward cumulative sums from each bin onward
-        s_cum = np.flip(np.cumsum(np.flip(s)))
-        b_cum = np.flip(np.cumsum(np.flip(b)))
+        b_var_arr: np.ndarray
+        if b_var is None:
+            b_var_arr = np.maximum(b, 0.0)
+        else:
+            b_var_arr = np.maximum(np.asarray(b_var, dtype=float), 0.0)
 
-        z_curve = np.zeros_like(s, dtype=float)
-        mask = (s_cum > 0) & (b_cum > 0)
-        if not np.any(mask):
-            return 0.0, z_curve
+        if mode == "integrated":
+            z_curve = Significance("Log", "IntegratedSignificance").compute(s, b).values
+            b_eff = np.flip(np.cumsum(np.flip(b)))
+            b_var_eff = np.flip(np.cumsum(np.flip(b_var_arr)))
+        else:
+            z_curve = Significance("Log", "Significance").compute(s, b).values
+            b_eff = b
+            b_var_eff = b_var_arr
 
-        terms = 2.0 * ((s_cum[mask] + b_cum[mask]) * np.log1p(s_cum[mask] / b_cum[mask]) - s_cum[mask])
-        z_curve[mask] = np.sqrt(np.clip(terms, 0.0, None))
-        return float(np.max(z_curve)), z_curve
+        # ATLAS-style relative-error guard on the (cumulative or per-bin) background
+        rel_err = np.where(b_eff > 0, np.sqrt(b_var_eff) / np.where(b_eff > 0, b_eff, 1.0), np.inf)
+
+        argmax_pool = np.where((b_eff > 0) & (rel_err < max_rel_err), z_curve, -np.inf)
+        if not np.any(np.isfinite(argmax_pool)) or np.max(argmax_pool) == -np.inf:
+            argmax_pool = z_curve.copy()
+
+        i_star = int(np.argmax(argmax_pool))
+
+        if mode == "integrated":
+            return float(z_curve[i_star]), z_curve, i_star
+
+        # per_bin: return the combined significance, not the local max
+        z_tot = float(np.sqrt(np.sum(z_curve * z_curve)))
+        return z_tot, z_curve, i_star
 
     def plot(
         self,
@@ -96,6 +133,7 @@ class MergedHistsPlotter:
         yields: bool = False,
         plot_sb: bool = False,
         plot_z: bool = False,
+        z_mode: ZMode = "per_bin",
         sb_yscale: str = "log",
         z_yscale: str = "log",
         scale_z: float | None = None,
@@ -407,7 +445,7 @@ class MergedHistsPlotter:
             significance_lines: list[str] = []
             for signal_name, signal_hist in signals_hists.items():
                 s_values_full = np.asarray(signal_hist.values(flow=True), dtype=float)
-                z, z_curve = self._compute_significance(s_values_full, bkg_values_full)
+                z, _, i_star = self._compute_significance(s_values_full, bkg_values_full, bkg_var_full, mode=z_mode)
 
                 # per-bin variance for the signal hist, same fallback as background
                 try:
@@ -415,14 +453,13 @@ class MergedHistsPlotter:
                 except (AttributeError, TypeError):
                     s_var_full = np.maximum(s_values_full, 0.0)
 
-                # delta-method uncertainty on Z evaluated at the argmax-bin of the integrated
-                # significance curve, i.e. at the optimal single-cut location, S_cum and B_cum
-                # are the cumulated signal/bkg from that bin onward, their variances are likewise
-                # cumulated sums of per-bin Σw² (independent bins assumption)
+                # delta-method uncertainty on Z. For "integrated" mode Z is the max of
+                # the cumulative curve at i_star, so S, B and their sumw^2 are cumulated
+                # from that bin onward. For "per_bin" mode Z is sqrt(sum_i Z_i^2), so
+                # Var(Z^2) = sum_i Var(Z_i^2) (independent-bins assumption).
                 if z <= 0.0:
                     z_unc = 0.0
-                else:
-                    i_star = int(np.argmax(z_curve))
+                elif z_mode == "integrated":
                     s_cum = float(np.sum(s_values_full[i_star:]))
                     b_cum = float(np.sum(bkg_values_full[i_star:]))
                     sv_cum = float(np.sum(np.maximum(s_var_full[i_star:], 0.0)))
@@ -437,6 +474,18 @@ class MergedHistsPlotter:
                         z_unc = float(np.sqrt(max(z2_var, 0.0)) / (2.0 * z))
                     else:
                         z_unc = 0.0
+                else:
+                    mask = bkg_values_full > 0
+                    safe_b = np.where(mask, bkg_values_full, 1.0)
+                    ratio_pb = np.where(mask, s_values_full / safe_b, 0.0)
+                    log1p_pb = np.log1p(ratio_pb)
+                    d_ds = 2.0 * log1p_pb
+                    d_db = 2.0 * (log1p_pb - ratio_pb)
+                    sv = np.maximum(s_var_full, 0.0)
+                    bv = np.maximum(bkg_var_full, 0.0)
+                    z2_var_per_bin = d_ds * d_ds * sv + d_db * d_db * bv
+                    z2_var = float(np.sum(np.where(mask, z2_var_per_bin, 0.0)))
+                    z_unc = float(np.sqrt(max(z2_var, 0.0)) / (2.0 * z))
 
                 if scale_z is None:
                     scale = 1.0
@@ -462,11 +511,12 @@ class MergedHistsPlotter:
                     s_values_full = np.asarray(signal_hist.values(flow=True), dtype=float)
 
                     if use_asimov_bin:
-                        _, ratio = self._compute_significance(s_values_full, bkg_values_full)
+                        _, ratio, _ = self._compute_significance(
+                            s_values_full, bkg_values_full, bkg_var_full, mode=z_mode
+                        )
                     else:
                         ratio = s_values_full / safe_b
 
-                    ratio = np.where(bkg_values_full >= 1e-3, ratio, np.nan)
                     ratio = np.nan_to_num(ratio, nan=0.0, posinf=0.0, neginf=0.0)
 
                     panel_ax.stairs(
@@ -490,7 +540,8 @@ class MergedHistsPlotter:
 
             if show_z:
                 ax_ssqrtb = fig.add_axes((0, 0, 1, 1))
-                _plot_signal_ratios(ax_ssqrtb, r"Asimov $Z_{\mathrm{bin}}$", use_asimov_bin=True)
+                z_panel_label = r"Asimov $Z_{\mathrm{int}}$" if z_mode == "integrated" else r"Asimov $Z_{\mathrm{bin}}$"
+                _plot_signal_ratios(ax_ssqrtb, z_panel_label, use_asimov_bin=True)
                 if z_yscale == "log":
                     ax_ssqrtb.set_yscale("log")
                 if significance_lines:
@@ -584,6 +635,7 @@ class MergedHistsPlotter:
         yields: bool = False,
         plot_sb: bool = True,
         plot_z: bool = True,
+        z_mode: ZMode = "per_bin",
         sb_yscale: str = "log",
         z_yscale: str = "log",
         scale_z: float | None = None,
@@ -656,6 +708,7 @@ class MergedHistsPlotter:
                         yields=yields,
                         plot_sb=plot_sb,
                         plot_z=plot_z,
+                        z_mode=z_mode,
                         sb_yscale=sb_yscale,
                         z_yscale=z_yscale,
                         scale_z=scale_z,
