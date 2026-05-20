@@ -62,7 +62,7 @@ class MergedHistsPlotter:
         s: np.ndarray,
         b: np.ndarray,
         b_var: np.ndarray | None = None,
-        max_rel_err: float = 0.30,
+        max_rel_err: float | None = None,
         mode: ZMode = "per_bin",
     ) -> tuple[float, np.ndarray, int]:
         """Asimov Z curve in one of two modes.
@@ -77,12 +77,13 @@ class MergedHistsPlotter:
         index)` where `total Z = sqrt(sum_i Z_i^2)` is the combined
         significance under the independent-bins assumption.
 
-        In both modes the argmax index is taken only over bins whose
-        (cumulative or per-bin) background has relative statistical
-        uncertainty `sqrt(Var) / B < max_rel_err` (default 30%, the loose
-        ATLAS rule of thumb). When `b_var` is `None`, per-bin variance
-        falls back to the Poisson assumption `Var(b_i) = max(b_i, 0)`.
-        Set `max_rel_err >= 1.0` to effectively disable the guard.
+        `max_rel_err` is an optional ATLAS-style relative-error guard on the
+        (cumulative or per-bin) background. When set, the argmax index is
+        taken only over bins whose background satisfies
+        `sqrt(Var) / B < max_rel_err` (0.30 is the loose ATLAS rule of
+        thumb). `None` (the default) disables the guard, so the argmax is
+        taken over every bin with `b > 0`. When `b_var` is `None`, per-bin
+        variance falls back to the Poisson assumption `Var(b_i) = max(b_i, 0)`.
         """
         if mode not in ("integrated", "per_bin"):
             raise ValueError(f"Unknown mode {mode!r}; expected 'integrated' or 'per_bin'")
@@ -105,10 +106,13 @@ class MergedHistsPlotter:
             b_eff = b
             b_var_eff = b_var_arr
 
-        # ATLAS-style relative-error guard on the (cumulative or per-bin) background
-        rel_err = np.where(b_eff > 0, np.sqrt(b_var_eff) / np.where(b_eff > 0, b_eff, 1.0), np.inf)
+        if max_rel_err is None:
+            argmax_mask = b_eff > 0
+        else:
+            rel_err = np.where(b_eff > 0, np.sqrt(b_var_eff) / np.where(b_eff > 0, b_eff, 1.0), np.inf)
+            argmax_mask = (b_eff > 0) & (rel_err < max_rel_err)
 
-        argmax_pool = np.where((b_eff > 0) & (rel_err < max_rel_err), z_curve, -np.inf)
+        argmax_pool = np.where(argmax_mask, z_curve, -np.inf)
         if not np.any(np.isfinite(argmax_pool)) or np.max(argmax_pool) == -np.inf:
             argmax_pool = z_curve.copy()
 

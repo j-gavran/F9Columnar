@@ -154,7 +154,8 @@ class ColumnarEventLoop:
 
         for leaf_results in dataloader:
             metadata = leaf_results["metadata"]
-            worker_id = metadata["worker_id"]
+            worker_id = int(metadata["worker_id"])
+            metadata["worker_id"] = worker_id
             fitted_metadata[worker_id] = metadata
             fitted_leaf_results[worker_id] = leaf_results
 
