@@ -834,6 +834,74 @@ def slice_axis(h: Hist, axis_name: str, low: float, high: float) -> Hist:
     return Hist(h[{axis_name: slice(loc(low), loc(high))}])  # type: ignore[arg-type]
 
 
+def rebin_min_neff(
+    values: np.ndarray,
+    variances: np.ndarray,
+    edges: np.ndarray,
+    threshold: float = 10.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Merge adjacent bins right-to-left until each output bin satisfies
+    `N_eff = (sum w)^2 / sum w^2 >= threshold`.
+
+    Only the contiguous range from the first to the last populated bin (where
+    `values > 0` or `variances > 0`) participates in the merging. Empty bins
+    on the outside of that range are emitted unchanged so the axis extent is
+    preserved. The trailing accumulator at the left edge of the populated
+    range is folded into the last closed bin if one exists.
+    """
+    values = np.asarray(values, dtype=float)
+    variances = np.asarray(variances, dtype=float)
+    edges = np.asarray(edges, dtype=float)
+
+    populated = (values > 0.0) | (variances > 0.0)
+    if not np.any(populated):
+        return values.copy(), variances.copy(), edges.copy()
+
+    populated_idx = np.flatnonzero(populated)
+    i_lo, i_hi = int(populated_idx[0]), int(populated_idx[-1])
+
+    core_vals = values[i_lo : i_hi + 1]
+    core_vars = variances[i_lo : i_hi + 1]
+    core_edges = edges[i_lo : i_hi + 2]
+
+    new_v: list[float] = []
+    new_var: list[float] = []
+    right_edges: list[float] = [float(core_edges[-1])]
+    acc_v = acc_var = 0.0
+
+    for i in range(len(core_vals) - 1, -1, -1):
+        acc_v += float(core_vals[i])
+        acc_var += float(core_vars[i])
+
+        n_eff = acc_v * acc_v / acc_var if acc_var > 0.0 else 0.0
+
+        if n_eff >= threshold:
+            new_v.append(acc_v)
+            new_var.append(acc_var)
+            right_edges.append(float(core_edges[i]))
+            acc_v = acc_var = 0.0
+
+    if acc_var > 0.0:
+        if new_v:
+            new_v[-1] += acc_v
+            new_var[-1] += acc_var
+            right_edges[-1] = float(core_edges[0])
+        else:
+            new_v.append(acc_v)
+            new_var.append(acc_var)
+            right_edges.append(float(core_edges[0]))
+
+    core_new_v = np.asarray(new_v[::-1], dtype=float)
+    core_new_var = np.asarray(new_var[::-1], dtype=float)
+    core_new_edges = np.asarray(right_edges[::-1], dtype=float)
+
+    out_v = np.concatenate([values[:i_lo], core_new_v, values[i_hi + 1 :]])
+    out_var = np.concatenate([variances[:i_lo], core_new_var, variances[i_hi + 1 :]])
+    out_edges = np.concatenate([edges[:i_lo], core_new_edges, edges[i_hi + 2 :]])
+
+    return out_v, out_var, out_edges
+
+
 def combine_saved_hists(
     files: list[str] | None = None,
     process_name: str | None = None,

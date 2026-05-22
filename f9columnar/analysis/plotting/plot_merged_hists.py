@@ -1,5 +1,6 @@
 from typing import Literal
 
+import hist
 import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
@@ -12,6 +13,7 @@ from f9columnar.analysis.merge_hists import MergedHistsBuilder
 from f9columnar.analysis.plotting.labels import switch_on_label
 from f9columnar.analysis.plotting.variables import switch_on_variable
 from f9columnar.analysis.significance import Significance
+from f9columnar.histograms import rebin_axis, rebin_min_neff
 from f9columnar.utils.loggers import get_progress
 
 ZMode = Literal["integrated", "per_bin"]
@@ -61,8 +63,6 @@ class MergedHistsPlotter:
     def _compute_significance(
         s: np.ndarray,
         b: np.ndarray,
-        b_var: np.ndarray | None = None,
-        max_rel_err: float | None = None,
         mode: ZMode = "per_bin",
     ) -> tuple[float, np.ndarray, int]:
         """Asimov Z curve in one of two modes.
@@ -76,14 +76,6 @@ class MergedHistsPlotter:
         bin's own `(s_i, b_i)`. Returns `(total Z, per-bin Z curve, argmax
         index)` where `total Z = sqrt(sum_i Z_i^2)` is the combined
         significance under the independent-bins assumption.
-
-        `max_rel_err` is an optional ATLAS-style relative-error guard on the
-        (cumulative or per-bin) background. When set, the argmax index is
-        taken only over bins whose background satisfies
-        `sqrt(Var) / B < max_rel_err` (0.30 is the loose ATLAS rule of
-        thumb). `None` (the default) disables the guard, so the argmax is
-        taken over every bin with `b > 0`. When `b_var` is `None`, per-bin
-        variance falls back to the Poisson assumption `Var(b_i) = max(b_i, 0)`.
         """
         if mode not in ("integrated", "per_bin"):
             raise ValueError(f"Unknown mode {mode!r}; expected 'integrated' or 'per_bin'")
@@ -91,27 +83,14 @@ class MergedHistsPlotter:
         s = np.asarray(s, dtype=float)
         b = np.asarray(b, dtype=float)
 
-        b_var_arr: np.ndarray
-        if b_var is None:
-            b_var_arr = np.maximum(b, 0.0)
-        else:
-            b_var_arr = np.maximum(np.asarray(b_var, dtype=float), 0.0)
-
         if mode == "integrated":
             z_curve = Significance("Log", "IntegratedSignificance").compute(s, b).values
             b_eff = np.flip(np.cumsum(np.flip(b)))
-            b_var_eff = np.flip(np.cumsum(np.flip(b_var_arr)))
         else:
             z_curve = Significance("Log", "Significance").compute(s, b).values
             b_eff = b
-            b_var_eff = b_var_arr
 
-        if max_rel_err is None:
-            argmax_mask = b_eff > 0
-        else:
-            rel_err = np.where(b_eff > 0, np.sqrt(b_var_eff) / np.where(b_eff > 0, b_eff, 1.0), np.inf)
-            argmax_mask = (b_eff > 0) & (rel_err < max_rel_err)
-
+        argmax_mask = b_eff > 0
         argmax_pool = np.where(argmax_mask, z_curve, -np.inf)
         if not np.any(np.isfinite(argmax_pool)) or np.max(argmax_pool) == -np.inf:
             argmax_pool = z_curve.copy()
@@ -124,6 +103,39 @@ class MergedHistsPlotter:
         # per_bin: return the combined significance, not the local max
         z_tot = float(np.sqrt(np.sum(z_curve * z_curve)))
         return z_tot, z_curve, i_star
+
+    @staticmethod
+    def _rebin_hist_keep_flow(h: hist.Hist, new_edges: np.ndarray) -> hist.Hist:
+        """Rebin a 1D `hist.Hist` to `new_edges` (a subset of its existing
+        edges), preserving underflow/overflow content that `rebin_axis`
+        otherwise drops.
+        """
+        axis = h.axes[0]
+        new_h = rebin_axis(h, axis.name, new_edges)
+
+        has_under = axis.traits.underflow
+        has_over = axis.traits.overflow
+        if not (has_under or has_over):
+            return new_h
+
+        old_flow = h.view(flow=True)
+        new_flow = new_h.view(flow=True)
+        is_structured = old_flow.dtype.names is not None
+
+        positions: list[int] = []
+        if has_under:
+            positions.append(0)
+        if has_over:
+            positions.append(-1)
+
+        for pos in positions:
+            if is_structured:
+                for field in old_flow.dtype.names:  # type: ignore[union-attr]
+                    new_flow[field][pos] = old_flow[field][pos]
+            else:
+                new_flow[pos] = old_flow[pos]
+
+        return new_h
 
     def plot(
         self,
@@ -141,6 +153,7 @@ class MergedHistsPlotter:
         sb_yscale: str = "log",
         z_yscale: str = "log",
         scale_z: float | None = None,
+        neff_threshold: float | None = None,
         save_path: str | None = None,
     ) -> tuple[plt.Figure, plt.Axes, plt.Axes | None, str | None]:
         if plot_config is None:
@@ -196,6 +209,32 @@ class MergedHistsPlotter:
         if plot_config.data_only:
             mc_names, mc_hists = [], []
             signals_hists.clear()
+
+        # background n_eff rebinning
+        if neff_threshold is not None and len(mc_hists) > 0:
+            bkg_sum = mc_hists[0].copy()
+            for h in mc_hists[1:]:
+                bkg_sum += h
+
+            old_edges = np.asarray(bkg_sum.axes[0].edges, dtype=float)
+            b_vals = np.asarray(bkg_sum.values(), dtype=float)
+
+            try:
+                b_vars = np.asarray(bkg_sum.variances(), dtype=float)
+            except (AttributeError, TypeError):
+                b_vars = np.maximum(b_vals, 0.0)
+
+            _, _, new_edges = rebin_min_neff(b_vals, b_vars, old_edges, threshold=neff_threshold)
+
+            if len(new_edges) != len(old_edges) or not np.allclose(new_edges, old_edges):
+                for key in list(data_hists.keys()):
+                    data_hists[key] = self._rebin_hist_keep_flow(data_hists[key], new_edges)
+
+                for i in range(len(mc_hists)):
+                    mc_hists[i] = self._rebin_hist_keep_flow(mc_hists[i], new_edges)
+
+                for key in list(signals_hists.keys()):
+                    signals_hists[key] = self._rebin_hist_keep_flow(signals_hists[key], new_edges)
 
         has_data = True if "data" in data_hists else False
         has_mc = True if len(mc_hists) > 0 else False
@@ -449,7 +488,7 @@ class MergedHistsPlotter:
             significance_lines: list[str] = []
             for signal_name, signal_hist in signals_hists.items():
                 s_values_full = np.asarray(signal_hist.values(flow=True), dtype=float)
-                z, _, i_star = self._compute_significance(s_values_full, bkg_values_full, bkg_var_full, mode=z_mode)
+                z, _, i_star = self._compute_significance(s_values_full, bkg_values_full, mode=z_mode)
 
                 # per-bin variance for the signal hist, same fallback as background
                 try:
@@ -515,9 +554,7 @@ class MergedHistsPlotter:
                     s_values_full = np.asarray(signal_hist.values(flow=True), dtype=float)
 
                     if use_asimov_bin:
-                        _, ratio, _ = self._compute_significance(
-                            s_values_full, bkg_values_full, bkg_var_full, mode=z_mode
-                        )
+                        _, ratio, _ = self._compute_significance(s_values_full, bkg_values_full, mode=z_mode)
                     else:
                         ratio = s_values_full / safe_b
 
@@ -643,6 +680,7 @@ class MergedHistsPlotter:
         sb_yscale: str = "log",
         z_yscale: str = "log",
         scale_z: float | None = None,
+        neff_threshold: float | None = None,
         save_path: str | None = None,
     ) -> str:
         """Plot multiple variables with their respective configurations.
@@ -668,6 +706,9 @@ class MergedHistsPlotter:
             Whether to include the S/B ratio panel.
         plot_z : bool, default=True
             Whether to include the Asimov Z significance panel.
+        neff_threshold : float | None, default=10.0
+            If not None, rebin histograms to ensure every bin of the summed MC has N
+            eff >= this threshold, to mitigate issues with low-stat bins.
         save_path : str | None, optional
             Path to save PDF file with all plots. If None, plots are not saved.
         """
@@ -716,6 +757,7 @@ class MergedHistsPlotter:
                         sb_yscale=sb_yscale,
                         z_yscale=z_yscale,
                         scale_z=scale_z,
+                        neff_threshold=neff_threshold,
                     )
 
                     pdf.savefig(fig)
