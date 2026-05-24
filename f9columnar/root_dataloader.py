@@ -1046,8 +1046,9 @@ def get_root_dataloader(
     - Files with zero entries (or zero entries in the specified range) are
       automatically skipped with a warning.
     - When num_workers=0, the DataLoader runs in single-threaded mode.
-    - The persistent_workers flag is automatically set based on num_workers to
-      avoid recreating worker processes between epochs.
+    - The `persistent_workers` flag is passed through from `dataloader_kwargs`;
+      it is stripped automatically only when `num_workers=0` (PyTorch rejects
+      `persistent_workers=True` without workers).
 
     """
     partitions = partitioned_config.resolve_partitions(files) if partitioned_config is not None else None
@@ -1121,7 +1122,6 @@ def get_root_dataloader(
         dataloader_kwargs.pop("persistent_workers", None)
     else:
         dataloader_kwargs.setdefault("worker_init_fn", dataloader_worker_init_fn)
-        dataloader_kwargs.setdefault("persistent_workers", False)
 
     if dataloader_kwargs:
         logging.info(f"DataLoader({name!r}) extra kwargs: {dataloader_kwargs}.")

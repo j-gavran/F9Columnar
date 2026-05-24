@@ -762,6 +762,7 @@ def get_hdf5_dataloader(
     if n_workers == 0:
         dataloader_kwargs.pop("prefetch_factor", None)
         dataloader_kwargs.pop("multiprocessing_context", None)
+        dataloader_kwargs.pop("persistent_workers", None)
     else:
         dataloader_kwargs.setdefault("worker_init_fn", dataloader_worker_init_fn)
 
@@ -771,7 +772,6 @@ def get_hdf5_dataloader(
         hdf5_dataset,
         batch_size=None,
         collate_fn=collate_fn,  # type: ignore[arg-type]
-        persistent_workers=n_workers > 0,
         **dataloader_kwargs,
     )
 

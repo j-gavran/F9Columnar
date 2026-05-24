@@ -298,6 +298,24 @@ class LightningCombinedSourcesDataModule(BaseLightningDataModule):
                 )
                 mixing["combined_mode"] = "max_size"
 
+            # optional per-source val/test batch override
+            if isinstance(mixing, dict):
+                val_bs = mixing.get("validation_batch_size")
+                if val_bs is not None:
+                    val_bs = int(val_bs)
+                    for src in raw.get("sources", []):
+                        sampling = src.setdefault("sampling", {})
+                        sampling["batch_size"] = val_bs
+
+                    if mixing.get("weight_strategy") != "user_specified":
+                        logging.info(
+                            f"Stage '{stage}': forcing mixing.weight_strategy='user_specified' "
+                            f"(validation_batch_size={val_bs} per source)."
+                        )
+                        mixing["weight_strategy"] = "user_specified"
+                    else:
+                        logging.info(f"Stage '{stage}': applying validation_batch_size={val_bs} per source.")
+
         return raw
 
     def _build_dataloader(self, stage: Stage) -> CombinedLoader:  # type: ignore[override]

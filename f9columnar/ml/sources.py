@@ -115,7 +115,7 @@ Full example config (every option populated)::
           layout: varlen
           combine_varlen_objects: true
 
-        # Per-source processors graph (ROOT only). Same YAML schema consumed
+        # Per-source processors graph (HDF5 + ROOT). Same YAML schema consumed
         # by AnalysisBuilder: every top-level key is a *subgraph* and must
         # contain either a `chain` list or a `connect` topology.
         processors:
@@ -267,6 +267,56 @@ def patch_stage_split_processor(
         )
 
     return found
+
+
+def filter_chain_by_reader(processors_config: dict[str, Any], reader: Reader) -> dict[str, Any]:
+    """Strip reader-gated entries from each subgraph chain.
+
+    Each subgraph may declare two optional sibling keys next to `chain`:
+    `root_processors` lists entries that should run only when the source
+    reads ROOT files. `hdf5_processors` lists entries that should run
+    only when the source reads HDF5 files. Anything not in either list
+    runs for both readers. The two sibling keys are consumed (popped)
+    so the downstream `AnalysisBuilder` never sees them.
+    """
+    cfg = copy.deepcopy(processors_config)
+
+    for subgraph_name, subgraph in cfg.items():
+        if not isinstance(subgraph, dict):
+            continue
+
+        chain = subgraph.get("chain")
+        if not isinstance(chain, list):
+            subgraph.pop("root_processors", None)
+            subgraph.pop("hdf5_processors", None)
+            continue
+
+        root_only = list(subgraph.pop("root_processors", None) or [])
+        hdf5_only = list(subgraph.pop("hdf5_processors", None) or [])
+
+        chain_set = set(chain)
+        for key, names in (("root_processors", root_only), ("hdf5_processors", hdf5_only)):
+            for name in names:
+                if name not in chain_set:
+                    raise ValueError(f"Subgraph {subgraph_name!r}: {key} lists {name!r}, which is not in `chain`.")
+
+        overlap = set(root_only) & set(hdf5_only)
+        if overlap:
+            raise ValueError(
+                f"Subgraph {subgraph_name!r}: {sorted(overlap)!r} declared in both "
+                "`root_processors` and `hdf5_processors`."
+            )
+
+        if reader == "root":
+            excluded = set(hdf5_only)
+        elif reader == "hdf5":
+            excluded = set(root_only)
+        else:
+            raise ValueError(f"Unknown reader {reader!r}; expected 'root' or 'hdf5'.")
+
+        subgraph["chain"] = [name for name in chain if name not in excluded]
+
+    return cfg
 
 
 @dataclass
@@ -503,9 +553,6 @@ def _parse_source(raw: dict[str, Any]) -> SourceConfig:
     if data.reader == "hdf5" and partitioned_config is not None:
         logging.warning(f"Source {name!r}: 'partitioned' block ignored for HDF5 reader.")
 
-    if data.reader == "hdf5" and processors_config is not None:
-        logging.warning(f"Source {name!r}: 'processors' block ignored for HDF5 reader.")
-
     if data.reader == "root" and imbalanced_sampler_config is not None:
         logging.warning(
             f"Source {name!r}: 'imbalanced_sampler' block ignored for ROOT reader. "
@@ -612,7 +659,7 @@ class CombinedSourcesBuilder:
             non-dataclass forms.
         extra_processors :
             User-defined `Processor` classes registered with `AnalysisBuilder`
-            for any ROOT source that declares a `processors` block.
+            for any source (HDF5 or ROOT) that declares a `processors` block.
         """
         self.config = config if isinstance(config, SourcesConfig) else parse_sources_config(config)
         self.extra_processors = list(extra_processors) if extra_processors else []
@@ -664,6 +711,7 @@ class CombinedSourcesBuilder:
             }
         }
 
+        cfg = filter_chain_by_reader(cfg, source.data.reader)
         cfg = self._inject_source_id(cfg, source.source_id, source.name)
 
         ab = AnalysisBuilder(cfg)
@@ -766,6 +814,7 @@ class CombinedSourcesBuilder:
             collate_config=source.collate_config,
             step_size=source.data.step_size,
             num_workers=source.data.num_workers,
+            processors=self._build_processors_graph(source),
             shuffle_files=source.data.shuffle,
             shuffle_batch=source.data.shuffle,
             batch_size=batch_size,
@@ -903,13 +952,6 @@ class StaticCombinedSourcesBuilder:
         # fitters (scalers, quantiles, class weights) see only `stage` events
         if stage is not None:
             for src in self.sources_config.sources:
-                if src.data.reader == "hdf5":
-                    logging.warning(
-                        f"Source {src.name!r}: HDF5 reader ignores `processors` — stage={stage!r} "
-                        "not enforced, fit will leak val/test stats."
-                    )
-                    continue
-
                 if src.processors_config is None:
                     logging.warning(
                         f"Source {src.name!r}: no `processors` block — stage={stage!r} not "
@@ -947,6 +989,7 @@ class StaticCombinedSourcesBuilder:
                 collate_config=source.collate_config,
                 step_size=source.data.step_size,
                 num_workers=source.data.num_workers,
+                processors=self._sources_builder._build_processors_graph(source),
                 shuffle_files=False,
                 shuffle_batch=False,
                 batch_size=batch_size,
