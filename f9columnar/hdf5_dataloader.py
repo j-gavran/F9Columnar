@@ -23,7 +23,7 @@ from f9columnar.ak_collate_fn import CollateConfig
 from f9columnar.ml.imbalanced_sampler import ImbalancedSampler
 from f9columnar.processors import ProcessorsGraph
 from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_metadata
-from f9columnar.utils.helpers import dataloader_worker_init_fn, get_file_size
+from f9columnar.utils.helpers import dataloader_worker_init_fn, get_file_size, resolve_ddp_context
 
 ReportsDict = dict[str, Any]
 Hdf5ProcessorsType = list[Callable[[ak.Array, ReportsDict], tuple[ak.Array, ReportsDict]]] | ProcessorsGraph
@@ -240,12 +240,18 @@ class Hdf5IteratorDfMaker:
         step_size: int | None,
         num_workers: int,
         shape: tuple[int, ...],
+        rank: int | None = None,
+        world_size: int | None = None,
     ) -> None:
         self.name = name
         self.hdf5_files_metadata = hdf5_files_metadata
         self.step_size = step_size
-        self.num_workers = num_workers
         self.shape = shape
+
+        # DDP sharding: build the df as if there were `world_size * num_workers` dataloader workers
+        self.rank, self.world_size = resolve_ddp_context(rank, world_size)
+        self.local_num_workers = num_workers
+        self.num_workers = num_workers * self.world_size
 
         self.total_num_entries = shape[0]
         self.all_num_entries_dct: dict[str, int] = {}
@@ -313,6 +319,16 @@ class Hdf5IteratorDfMaker:
 
         return result
 
+    def _apply_ddp_shard(self, df: pd.DataFrame) -> pd.DataFrame:
+        if self.world_size == 1:
+            return df
+
+        mask = (df["worker_id"] // self.local_num_workers) == self.rank
+        df = df[mask].copy()
+        df["worker_id"] = df["worker_id"] % self.local_num_workers
+        df = df.reset_index(drop=True)
+        return df
+
     def make(self) -> pd.DataFrame:
         split_result = self._split()
 
@@ -347,7 +363,7 @@ class Hdf5IteratorDfMaker:
         if check_total != self.total_num_entries:
             raise ValueError("Total number of entries does not match.")
 
-        return pd.DataFrame(worker_df)
+        return self._apply_ddp_shard(pd.DataFrame(worker_df))
 
 
 class Hdf5LoaderIterator:
@@ -365,6 +381,7 @@ class Hdf5LoaderIterator:
         batch_size: int | None = None,
         drop_last: bool = False,
         imbalanced_sampler: ImbalancedSampler | None = None,
+        shuffle_seed: int | None = None,
     ) -> None:
         self.name = name
         self.modalities = modalities
@@ -377,9 +394,11 @@ class Hdf5LoaderIterator:
         self.batch_size = batch_size
         self.drop_last = drop_last
         self.imbalanced_sampler = imbalanced_sampler
+        self._rng = np.random.default_rng(shuffle_seed)
 
         if shuffle_files:
-            iterators_df = iterators_df.sample(frac=1.0).reset_index(drop=True)
+            perm = self._rng.permutation(len(iterators_df))
+            iterators_df = iterators_df.iloc[perm].reset_index(drop=True)
         else:
             iterators_df = iterators_df.reset_index(drop=True)
 
@@ -468,7 +487,7 @@ class Hdf5LoaderIterator:
                 raise TypeError(f"Hdf5LoaderIterator: sub-iterator returned unsupported type {type(result).__name__}.")
 
             if self.shuffle_batch and len(arrays) > 0:
-                indices = np.random.permutation(len(arrays))
+                indices = self._rng.permutation(len(arrays))
                 arrays = arrays[indices]
 
             if self._buffer_arrays is None:
@@ -515,6 +534,7 @@ class Hdf5IterableDataset(IterableDataset):
         batch_size: int | None = None,
         drop_last: bool = False,
         imbalanced_sampler: ImbalancedSampler | None = None,
+        base_seed: int | None = None,
     ) -> None:
         super().__init__()
 
@@ -542,6 +562,9 @@ class Hdf5IterableDataset(IterableDataset):
         self.batch_size = batch_size
         self.drop_last = drop_last
         self.imbalanced_sampler = imbalanced_sampler
+        self.base_seed = base_seed
+        self._epoch_counter: int = 0
+        self._epoch_external: int | None = None
 
         if num_workers == -1:
             self.num_workers = multiprocessing.cpu_count()
@@ -666,12 +689,35 @@ class Hdf5IterableDataset(IterableDataset):
 
         return df
 
+    def set_epoch(self, epoch: int) -> None:
+        """Pin the next iteration's shuffle epoch."""
+        self._epoch_external = int(epoch)
+
+    def _resolve_epoch(self) -> int:
+        if self._epoch_external is not None:
+            return self._epoch_external
+
+        epoch = self._epoch_counter
+        self._epoch_counter += 1
+        return epoch
+
+    def _shuffle_seed(self, worker_id: int, epoch: int) -> int:
+        rank, _ = resolve_ddp_context()
+        base = self.base_seed if self.base_seed is not None else int(torch.initial_seed())
+        mixed = (int(base) ^ (worker_id * 1_000_003) ^ (epoch * 1_000_033) ^ (rank * 1_000_039)) & 0xFFFF_FFFF
+        return int(mixed)
+
     def __iter__(self) -> Hdf5LoaderIterator:
         worker_info = torch.utils.data.get_worker_info()
 
         worker_id = 0 if worker_info is None else worker_info.id
 
         iterators_df = self.worker_iterators_df[self.worker_iterators_df["worker_id"] == worker_id].copy()
+
+        if self.shuffle_files or self.shuffle_batch:
+            shuffle_seed: int | None = self._shuffle_seed(worker_id, self._resolve_epoch())
+        else:
+            shuffle_seed = None
 
         return Hdf5LoaderIterator(
             name=self.name,
@@ -686,6 +732,7 @@ class Hdf5IterableDataset(IterableDataset):
             batch_size=self.batch_size,
             drop_last=self.drop_last,
             imbalanced_sampler=self.imbalanced_sampler,
+            shuffle_seed=shuffle_seed,
         )
 
 
@@ -726,6 +773,7 @@ def get_hdf5_dataloader(
     drop_last: bool = False,
     imbalanced_sampler: ImbalancedSampler | None = None,
     dataloader_kwargs: dict[str, Any] | None = None,
+    base_seed: int | None = None,
 ) -> tuple[DataLoader, int]:
     iterator_modalities = _merge_modalities(collate_config.modalities, collate_config.modalities_metadata)
 
@@ -748,6 +796,7 @@ def get_hdf5_dataloader(
         batch_size=batch_size,
         drop_last=drop_last,
         imbalanced_sampler=imbalanced_sampler,
+        base_seed=base_seed,
     )
 
     collate_fn = collate_config.resolved_collate_fn()

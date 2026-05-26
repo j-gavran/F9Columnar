@@ -26,6 +26,7 @@ test:
         - tests/test_pile_shuffler.py
         - tests/test_augmentation.py
         - tests/test_significance.py
+        - tests/test_dataloader_ddp.py
   rules:
     - if: '$CI_COMMIT_BRANCH'
   artifacts:

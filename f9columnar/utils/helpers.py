@@ -16,8 +16,11 @@ import dill
 import hist
 import numpy as np
 import requests
+import torch.distributed as dist
+import torch.utils.data as torch_data
 import uproot
 import yaml
+from lightning.fabric.utilities.seed import pl_worker_init_function
 from matplotlib import rc
 from tqdm import tqdm
 from uncertainties import unumpy
@@ -360,23 +363,45 @@ def _periodic_cleanup_loop() -> None:
         force_cleanup()
 
 
+def resolve_ddp_context(
+    rank: int | None = None,
+    world_size: int | None = None,
+) -> tuple[int, int]:
+    """Return `(rank, world_size)` for the current process."""
+    if rank is not None and world_size is not None:
+        return int(rank), int(world_size)
+
+    # for testing/debugging, allow overriding via env vars
+    env_rank = os.environ.get("F9_DDP_RANK")
+    env_world = os.environ.get("F9_DDP_WORLD_SIZE")
+
+    if env_rank is not None and env_world is not None:
+        return int(env_rank), int(env_world)
+
+    if dist.is_available() and dist.is_initialized():
+        return int(dist.get_rank()), int(dist.get_world_size())
+
+    return 0, 1
+
+
 def _seed_numpy_for_worker(worker_id: int) -> None:
     """Seed NumPy's legacy global RNG from the per-worker seed PyTorch derived.
 
     PyTorch's DataLoader seeds `random` and `torch.manual_seed` per worker
     but does NOT seed NumPy. Without this, every worker forks with identical
     NumPy state and emits identical `np.random.*` sequences.
-    """
-    try:
-        import torch.utils.data as torch_data
-    except ImportError:
-        return None
 
+    The DDP rank is mixed into the seed so that, even when PyTorch's per-worker
+    seed coincides across ranks (e.g. when the launcher seeds all ranks
+    identically), each rank's NumPy stream stays independent.
+    """
     info = torch_data.get_worker_info()
     if info is None:
         return None
 
-    np.random.seed(info.seed % (2**32))
+    rank, _ = resolve_ddp_context()
+    seed = (int(info.seed) ^ (rank * 2_654_435_761)) % (2**32)
+    np.random.seed(seed)
     return None
 
 
@@ -395,13 +420,8 @@ def dataloader_worker_init_fn(worker_id: int) -> None:
     """
     seeded = False
     if os.environ.get("PL_SEED_WORKERS", "0") == "1":
-        try:
-            from lightning.fabric.utilities.seed import pl_worker_init_function
-
-            pl_worker_init_function(worker_id)
-            seeded = True
-        except ImportError:
-            pass
+        pl_worker_init_function(worker_id)
+        seeded = True
 
     if not seeded:
         _seed_numpy_for_worker(worker_id)

@@ -23,7 +23,7 @@ from uproot.exceptions import KeyInFileError
 
 from f9columnar.ak_collate_fn import CollateConfig
 from f9columnar.processors import ProcessorsGraph
-from f9columnar.utils.helpers import dataloader_worker_init_fn, get_file_size
+from f9columnar.utils.helpers import dataloader_worker_init_fn, get_file_size, resolve_ddp_context
 
 ReportsDict = dict[str, Any]
 RootProcessorsType = list[Callable[[ak.Array, ReportsDict], tuple[ak.Array, ReportsDict]]] | ProcessorsGraph
@@ -171,26 +171,29 @@ class UprootIteratorsDfMaker:
         step_size_split: bool = False,
         partitions: dict[str, list[str]] | None = None,
         equalize_partition_chunks: bool = False,
+        rank: int | None = None,
+        world_size: int | None = None,
     ) -> None:
         self.name = name
         self.key = key
-        self.num_workers = num_workers
         self.step_size = step_size
         self.file_entry_ranges = file_entry_ranges
         self.step_size_split = step_size_split
         self.partitions = partitions
         self.equalize_partition_chunks = equalize_partition_chunks
 
+        # DDP sharding: build the df as if there were `world_size * num_workers` dataloader workers
+        self.rank, self.world_size = resolve_ddp_context(rank, world_size)
+        self.local_num_workers = num_workers
+        self.num_workers = num_workers * self.world_size
+
         # drop files not matched by any partition pattern up front
         if partitions is not None:
             kept: list[str] = []
             if isinstance(key, list):
-                kept_keys: list[str] = []
-                for i, f in enumerate(files):
+                for f in files:
                     if RootFiles._match_partition(f, partitions) is not None:
                         kept.append(f)
-                        kept_keys.append(key[i])
-                self.key = kept_keys
             else:
                 kept = [f for f in files if RootFiles._match_partition(f, partitions) is not None]
 
@@ -419,6 +422,7 @@ class UprootIteratorsDfMaker:
             partition = root_files.partition_dct.get(root_file)
             if partition is None:
                 continue
+
             partition_events[partition] = partition_events.get(partition, 0) + int(num_entries)
 
         if not partition_events:
@@ -427,7 +431,11 @@ class UprootIteratorsDfMaker:
         min_events = min(partition_events.values())
         target_chunks = max(1, min_events // max(self.step_size, 1))
 
-        return {p: max(1, math.ceil(events / target_chunks)) for p, events in partition_events.items()}
+        per_partition_step_size: dict[str, int] = {}
+        for partition, events in partition_events.items():
+            per_partition_step_size[partition] = max(1, math.ceil(events / target_chunks))
+
+        return per_partition_step_size
 
     def _make_step_size_split(self) -> pd.DataFrame:
         root_files = self._prepare_root_files()
@@ -471,11 +479,39 @@ class UprootIteratorsDfMaker:
 
         return pd.DataFrame(worker_df)
 
+    def _apply_ddp_shard(self, df: pd.DataFrame) -> pd.DataFrame:
+        if self.world_size == 1:
+            return df
+
+        if self.equalize_partition_chunks:
+            global_partitions = set(df["partition"].dropna().unique().tolist())
+        else:
+            global_partitions = None
+
+        mask = (df["worker_id"] // self.local_num_workers) == self.rank
+        df = df[mask].copy()
+        df["worker_id"] = df["worker_id"] % self.local_num_workers
+        df = df.reset_index(drop=True)
+
+        if global_partitions is not None:
+            local_partitions = set(df["partition"].dropna().unique().tolist())
+            missing = global_partitions - local_partitions
+            if missing:
+                raise RuntimeError(
+                    f"Rank {self.rank}/{self.world_size}: equalize_partition_chunks=True "
+                    f"produced zero chunks for partition(s) {sorted(missing)}. "
+                    f"Decrease step_size or world_size so every rank receives >=1 chunk per partition."
+                )
+
+        return df
+
     def make(self) -> pd.DataFrame:
         if self.step_size_split:
-            return self._make_step_size_split()
+            df = self._make_step_size_split()
+        else:
+            df = self._split()
 
-        return self._split()
+        return self._apply_ddp_shard(df)
 
 
 class RootLoaderIterator:
@@ -795,8 +831,9 @@ class RootIterableDataset(IterableDataset):
         return epoch
 
     def _shuffle_seed(self, worker_id: int, epoch: int) -> int:
+        rank, _ = resolve_ddp_context()
         base = self.base_seed if self.base_seed is not None else int(torch.initial_seed())
-        mixed = (int(base) ^ (worker_id * 1_000_003) ^ (epoch * 1_000_033)) & 0xFFFF_FFFF
+        mixed = (int(base) ^ (worker_id * 1_000_003) ^ (epoch * 1_000_033) ^ (rank * 1_000_039)) & 0xFFFF_FFFF
         return int(mixed)
 
     def __iter__(self) -> RootLoaderIterator | PartitionedRootLoaderIterator:
@@ -809,10 +846,7 @@ class RootIterableDataset(IterableDataset):
 
         iterators_df = self.worker_iterators_df[self.worker_iterators_df["worker_id"] == worker_id].copy()
 
-        # per-epoch reshuffle of the worker's chunk slice - without this, the round-robin
-        # `chunk_idx % num_workers` assignment fixes the temporal arrival order of partitions
-        # for the lifetime of the dataloader (so class-sorted file lists produce the same
-        # per-epoch sawtooth on every epoch)
+        # per-epoch reshuffle of the worker's chunk slice
         shuffle_per_epoch = self.partitioned_config is not None and getattr(
             self.partitioned_config, "shuffle_partitions", False
         )
@@ -947,7 +981,6 @@ def get_root_dataloader(
     processors: RootProcessorsType | None = None,
     filter_name: Callable[[str], bool] | None = None,
     root_files_desc_dct: dict[str, dict[str, Any]] | None = None,
-    cached_worker_iterators_df: pd.DataFrame | None = None,
     file_entry_ranges: dict[str, tuple[int, int]] | None = None,
     step_size_split: bool = False,
     partitioned_config: PartitionedRootConfig | None = None,
@@ -993,10 +1026,6 @@ def get_root_dataloader(
         Dictionary mapping base file names (without extensions) to metadata
         dictionaries. This metadata is merged into the reports for each batch.
         Useful for storing per-file metadata. Default is None.
-    cached_worker_iterators_df : pd.DataFrame, optional
-        Pre-computed DataFrame specifying worker assignments and file ranges.
-        If provided, skips the file preparation phase. Useful for running the
-        same configuration multiple times. Default is None (compute from scratch).
     file_entry_ranges : dict[str, tuple[int, int]], optional
         Dictionary mapping file paths to (start, stop) entry ranges to load only
         specific portions of files. Ranges are inclusive of start, exclusive of
@@ -1028,8 +1057,7 @@ def get_root_dataloader(
         tuples or ProcessorsGraph objects (if processors are used).
     total_num_entries : int
         Total number of entries across all files (within specified ranges if
-        file_entry_ranges is provided). Returns -1 if cached_worker_iterators_df
-        is used.
+        file_entry_ranges is provided).
     worker_iterators_df : pd.DataFrame
         DataFrame describing the work distribution across workers. Columns include:
         - 'worker_id': Worker process identifier
@@ -1070,34 +1098,29 @@ def get_root_dataloader(
     else:
         single_threaded = False
 
-    if cached_worker_iterators_df is None:
-        equalize_partition_chunks = (
-            partitioned_config.equalize_partition_chunks if partitioned_config is not None else False
-        )
-        df_maker = UprootIteratorsDfMaker(
-            name,
-            files,
-            key,
-            step_size,
-            num_workers,
-            file_entry_ranges=file_entry_ranges,
-            step_size_split=step_size_split,
-            partitions=partitions,
-            equalize_partition_chunks=equalize_partition_chunks,
-        )
-        worker_iterators_df = df_maker.make()
+    if partitioned_config is not None:
+        equalize_partition_chunks = partitioned_config.equalize_partition_chunks
     else:
-        df_maker = None
-        worker_iterators_df = cached_worker_iterators_df
+        equalize_partition_chunks = False
+
+    df_maker = UprootIteratorsDfMaker(
+        name,
+        files,
+        key,
+        step_size,
+        num_workers,
+        file_entry_ranges=file_entry_ranges,
+        step_size_split=step_size_split,
+        partitions=partitions,
+        equalize_partition_chunks=equalize_partition_chunks,
+    )
+    worker_iterators_df = df_maker.make()
 
     if len(worker_iterators_df) == 0:
         logging.warning(f"No valid ROOT files with entries found for dataset {name}. Returning None.")
         return None
 
-    if df_maker is not None:
-        total_num_entries = df_maker.total_num_entries
-    else:
-        total_num_entries = -1
+    total_num_entries = df_maker.total_num_entries
 
     root_iterable_dataset = RootIterableDataset(
         name,
