@@ -10,6 +10,7 @@ from f9columnar.processors_collection import ProcessorsCollection, decorate_bran
 from f9columnar.root_dataloader import (
     PartitionedRootConfig,
     PartitionedRootLoaderIterator,
+    RootLoaderIterator,
     UprootIteratorsDfMaker,
     get_root_dataloader,
 )
@@ -552,3 +553,140 @@ def test_partitioned_iterator_no_shuffle_keeps_order(simple_ntuples: FileDataset
         orders.append(tuple(reports.keys()))  # type: ignore[union-attr]
 
     assert len(set(orders)) == 1
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for bug-hunt fixes
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad_step_size", [0, -1])
+def test_get_root_dataloader_rejects_non_positive_step_size(simple_ntuples: FileDataset, bad_step_size: int) -> None:
+    # step_size<=0 previously slipped through and produced an empty dataset (negative)
+    # or a range() crash (zero) inside the worker. It must fail loudly up front.
+    with pytest.raises(ValueError, match="step_size must be a positive integer"):
+        get_root_dataloader(
+            simple_ntuples.name,
+            files=simple_ntuples.files,
+            key=simple_ntuples.key,
+            step_size=bad_step_size,
+            num_workers=0,
+            filter_name=_filter_pt_branches,
+        )
+
+
+def test_resolve_partitions_empty_files_does_not_crash() -> None:
+    # int partitions + empty files used to raise an opaque np.array_split ValueError.
+    assert PartitionedRootConfig(partitions=3).resolve_partitions([]) == {}
+    assert PartitionedRootConfig(partitions=None).resolve_partitions([]) == {}
+
+
+def test_get_root_dataloader_does_not_mutate_dataloader_kwargs(simple_ntuples: FileDataset) -> None:
+    dataloader_kwargs = {"persistent_workers": True, "prefetch_factor": 2}
+    original = dict(dataloader_kwargs)
+
+    result = get_root_dataloader(
+        simple_ntuples.name,
+        files=simple_ntuples.files,
+        key=simple_ntuples.key,
+        step_size=2**12,
+        num_workers=1,
+        filter_name=_filter_pt_branches,
+        dataloader_kwargs=dataloader_kwargs,
+    )
+    assert result is not None
+
+    # the function must not inject worker_init_fn / pop keys on the caller's dict
+    assert dataloader_kwargs == original
+
+
+def test_root_iterator_raises_stop_iteration_after_exhaustion(simple_ntuples: FileDataset) -> None:
+    df_maker = UprootIteratorsDfMaker(
+        name=simple_ntuples.name,
+        files=simple_ntuples.files,
+        key=simple_ntuples.key,
+        step_size=2**12,
+        num_workers=1,
+    )
+    worker_df = df_maker.make()
+    worker_df = worker_df[worker_df["worker_id"] == 0].reset_index(drop=True)
+
+    it = RootLoaderIterator(simple_ntuples.name, worker_df, filter_name=_filter_pt_branches)
+
+    consumed = list(it)
+    assert len(consumed) > 0
+
+    # an exhausted iterator must keep raising StopIteration (not IndexError)
+    for _ in range(3):
+        with pytest.raises(StopIteration):
+            next(it)
+
+
+def test_partitioned_shuffle_is_deterministic_with_seed(simple_ntuples: FileDataset) -> None:
+    _, partitions = _split_files_for_partitions(simple_ntuples.files)
+    worker_df = _make_partitioned_worker_df(simple_ntuples, partitions)
+
+    def _first_files(seed: int) -> tuple[str, ...]:
+        it = PartitionedRootLoaderIterator(
+            name=simple_ntuples.name,
+            iterators_df=worker_df,
+            partitioned_config=PartitionedRootConfig(
+                partitions=partitions,
+                partition_mode="min_size",
+                shuffle_partitions=True,
+            ),
+            filter_name=_filter_pt_branches,
+            shuffle_seed=seed,
+        )
+        _, reports = next(it)
+        return tuple(reports[p]["file"] for p in sorted(reports))  # type: ignore[call-overload, index, type-var]
+
+    # same seed -> identical order (reproducible per (rank, worker, epoch))
+    assert _first_files(123) == _first_files(123)
+
+    # the seed actually drives the order: different seeds produce >1 distinct order
+    distinct = {_first_files(seed) for seed in range(8)}
+    assert len(distinct) > 1
+
+
+def test_max_size_cycle_yields_all_events_of_chunk_longest_partition(simple_ntuples: FileDataset) -> None:
+    # step_size_split=False makes a single df row span several uproot chunks. The
+    # max_size_cycle controlling partition must be the one with the most CHUNKS and
+    # must yield every one of its events exactly once (no row-count truncation).
+    ordered_files, partitions = _split_files_for_partitions(simple_ntuples.files)
+
+    df_maker = UprootIteratorsDfMaker(
+        name=simple_ntuples.name,
+        files=ordered_files,
+        key=simple_ntuples.key,
+        step_size=2000,
+        num_workers=1,
+        step_size_split=False,
+        partitions=partitions,
+    )
+    worker_df = df_maker.make()
+
+    # rows-per-partition differs from chunks-per-partition here (multi-chunk rows)
+    events_by_p = (worker_df["stop"] - worker_df["start"]).groupby(worker_df["partition"]).sum()
+    chunks_by_p = {
+        p: int(sum((g["stop"] - g["start"] + g["step_size"] - 1) // g["step_size"]))
+        for p, g in worker_df.groupby("partition")
+    }
+    longest = max(chunks_by_p, key=lambda p: chunks_by_p[p])
+
+    it = PartitionedRootLoaderIterator(
+        name=simple_ntuples.name,
+        iterators_df=worker_df,
+        partitioned_config=PartitionedRootConfig(
+            partitions=partitions,
+            partition_mode="max_size_cycle",
+            shuffle_partitions=False,
+        ),
+        filter_name=_filter_pt_branches,
+    )
+
+    for _ in it:
+        pass
+
+    # the chunk-longest partition does exactly one full pass: all its events, once
+    assert it._yielded_events[longest] == int(events_by_p[longest])

@@ -16,6 +16,7 @@ import dill
 import hist
 import numpy as np
 import requests
+import torch
 import torch.distributed as dist
 import torch.utils.data as torch_data
 import uproot
@@ -427,3 +428,82 @@ def dataloader_worker_init_fn(worker_id: int) -> None:
         _seed_numpy_for_worker(worker_id)
 
     threading.Thread(target=_periodic_cleanup_loop, daemon=True, name="f9columnar-cleanup").start()
+
+
+def _local_world_size() -> int:
+    """Number of DDP ranks co-located on this node.
+
+    Used to divide CPU cores across co-located ranks when resolving
+    `num_workers=-1`. Falls back to 1 (no division) when the launcher does not
+    expose the local world size.
+    """
+    for key in ("LOCAL_WORLD_SIZE", "SLURM_NTASKS_PER_NODE", "SLURM_GPUS_ON_NODE"):
+        value = os.environ.get(key)
+        if value:
+            try:
+                parsed = int(value)
+            except ValueError:
+                continue
+            if parsed > 0:
+                return parsed
+    return 1
+
+
+def resolve_num_workers(num_workers: int | None, *, world_size: int, group: Any = None) -> int:
+    """Resolve `num_workers` to a concrete non-negative integer for DDP.
+
+    `-1` means "use all available CPU cores", but under DDP several ranks are
+    co-located on one node, so the cores must be split across them. `-1` resolves
+    to `cpu_count // local_world_size` to avoid oversubscription.
+
+    The manual DDP shard math (`num_workers = num_workers * world_size`) requires
+    every rank to use the SAME `num_workers`. On heterogeneous nodes `cpu_count`
+    differs, so once `dist` is initialized the resolved value is all-gathered and
+    a mismatch raises (overlapping/missing reads would otherwise occur silently).
+    """
+    if num_workers is None:
+        num_workers = 0
+
+    if num_workers == -1:
+        cores = os.cpu_count() or 1
+        num_workers = max(1, cores // _local_world_size())
+
+    if world_size > 1 and dist.is_available() and dist.is_initialized():
+        local = torch.tensor([int(num_workers)], dtype=torch.int64)
+        if torch.cuda.is_available() and dist.get_backend(group) == "nccl":
+            local = local.cuda()
+
+        gathered = [torch.zeros_like(local) for _ in range(world_size)]
+        dist.all_gather(gathered, local, group=group)
+        values = sorted({int(t.item()) for t in gathered})
+
+        if len(values) != 1:
+            raise RuntimeError(
+                f"num_workers differs across DDP ranks: {values}. The shard math requires identical "
+                "num_workers on every rank. Set num_workers to an explicit integer (do not use -1 on "
+                "heterogeneous nodes)."
+            )
+
+    return int(num_workers)
+
+
+def equalize_worker_batch_counts(local_counts: np.ndarray, *, world_size: int, group: Any = None) -> np.ndarray:
+    """Element-wise MIN-reduce the per-local-worker batch-count vector across DDP ranks.
+
+    `local_counts[w]` is the number of batches local worker slot `w` will yield on
+    this rank. Reducing with MIN and capping every rank's worker `w` to
+    `min_r local_counts_r[w]` makes the per-rank total (`sum_w`) identical across
+    ranks, so the gradient all-reduce never deadlocks on uneven batch counts.
+
+    No-op (returns the input unchanged) for single-process runs and for the
+    env-var-simulated DDP used in tests (no real process group).
+    """
+    if world_size <= 1 or not (dist.is_available() and dist.is_initialized()):
+        return local_counts
+
+    capped = torch.as_tensor(np.asarray(local_counts), dtype=torch.int64)
+    if torch.cuda.is_available() and dist.get_backend(group) == "nccl":
+        capped = capped.cuda()
+
+    dist.all_reduce(capped, op=dist.ReduceOp.MIN, group=group)
+    return capped.cpu().numpy()

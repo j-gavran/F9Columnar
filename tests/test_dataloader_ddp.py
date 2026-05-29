@@ -1,30 +1,44 @@
 import glob
 import os
+import socket
+import time
 from contextlib import contextmanager
 from typing import Iterator
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
 import pytest
+import torch.distributed as dist
+import torch.multiprocessing as torch_mp
 from f9columnar.ak_collate_fn import CollateConfig
 from f9columnar.dataset_builder import RootPhysicsDataset
 from f9columnar.hdf5_dataloader import (
     Hdf5IterableDataset,
     Hdf5IteratorDfMaker,
+    _hdf5_worker_batch_counts,
     get_hdf5_dataloader,
 )
 from f9columnar.hdf5_writer import Hdf5WriterProcessor
 from f9columnar.processors import CheckpointProcessor, ProcessorsGraph
 from f9columnar.root_dataloader import (
     PartitionedRootConfig,
+    PartitionedRootLoaderIterator,
     RootFiles,
     RootIterableDataset,
+    RootLoaderIterator,
     UprootIteratorsDfMaker,
+    _partitioned_root_worker_batch_counts,
+    _root_worker_batch_counts,
     get_root_dataloader,
 )
 from f9columnar.run import ColumnarEventLoop
-from f9columnar.utils.helpers import resolve_ddp_context
+from f9columnar.utils.helpers import (
+    _local_world_size,
+    equalize_worker_batch_counts,
+    resolve_ddp_context,
+    resolve_num_workers,
+)
 
 from tests.conftest import FileDataset, test_data_dir
 
@@ -312,6 +326,53 @@ class TestRootSharding:
             assert "equalize_partition_chunks=True" in msg
             assert f"Rank {rank}/2" in msg
             assert "zero chunks for partition" in msg
+
+    def test_missing_partition_guard_fires_without_equalize(self) -> None:
+        """step_size_split=False clusters whole partitions onto separate global
+        workers, so a rank can get a strict subset of the classes. The guard must
+        fire even when equalize_partition_chunks is False (the default)."""
+        file_sizes = [(f"/tmp/a{i}.root", 100) for i in range(4)] + [(f"/tmp/b{i}.root", 100) for i in range(4)]
+        partition_dct = {f: ("A" if "/a" in f else "B") for f, _ in file_sizes}
+        partitions = {"A": [r"^a\d\.root$"], "B": [r"^b\d\.root$"]}
+
+        raised = []
+        with _patch_prepare(file_sizes, partition_dct=partition_dct):
+            for rank in (0, 1):
+                try:
+                    _make_root_maker(
+                        file_sizes,
+                        rank=rank,
+                        world_size=2,
+                        step_size=50,
+                        num_workers=1,
+                        step_size_split=False,
+                        partitions=partitions,
+                    ).make()
+                except RuntimeError as e:
+                    raised.append(str(e))
+
+        assert raised, "missing-partition guard did not fire for the clustered split"
+        for msg in raised:
+            assert "subset of classes" in msg
+            assert "equalize_partition_chunks=True" not in msg
+
+    def test_empty_partitioned_dataset_returns_none_under_ddp(self, simple_ntuples: FileDataset) -> None:
+        """An empty dataset (no file matches any partition) must return None under
+        DDP, like the single-process path, instead of raising the zero-batch
+        'shard too small' RuntimeError."""
+        with _ddp_env(rank=0, world_size=2):
+            result = get_root_dataloader(
+                simple_ntuples.name,
+                files=simple_ntuples.files,
+                key=simple_ntuples.key,
+                step_size=2**12,
+                num_workers=0,
+                filter_name=_filter_pt,
+                partitioned_config=PartitionedRootConfig(partitions={"no_match": [r"THIS_WONT_MATCH_ANYTHING"]}),
+                collate_config=CollateConfig(modalities={"events": ["run_number"]}),
+            )
+
+        assert result is None
 
 
 # ---------------------------------------------------------------------------
@@ -688,3 +749,447 @@ class TestEndToEndHdf5:
         assert not (cov_a & cov_b)
         # Local entry totals must add up to the global
         assert len(cov_a) + len(cov_b) == total_a
+
+
+# ---------------------------------------------------------------------------
+# H. Precomputed DDP batch-count equalization (build-time, no real dist needed)
+# ---------------------------------------------------------------------------
+
+_HDF5_COLLATE = CollateConfig(modalities={"events": ["run_number"]}, combine_varlen_objects=False)
+
+
+class TestPrecomputedBatchCounts:
+    """The precomputed per-worker batch count must NEVER over-estimate the number
+    of batches the iterator actually yields (an over-estimate would re-introduce
+    the DDP deadlock). It must be exact for the deterministic paths."""
+
+    @pytest.mark.parametrize("step_size_split", [False, True])
+    @pytest.mark.parametrize("step_size", [2**10, 3000, 2**12])
+    def test_root_nonpartitioned_exact(
+        self, simple_ntuples: FileDataset, step_size: int, step_size_split: bool
+    ) -> None:
+        with _ddp_env(0, 1):
+            result = get_root_dataloader(
+                simple_ntuples.name,
+                files=simple_ntuples.files,
+                key=simple_ntuples.key,
+                step_size=step_size,
+                num_workers=0,
+                filter_name=_filter_pt,
+                step_size_split=step_size_split,
+            )
+            assert result is not None
+            dl, _, df = result
+            actual = sum(1 for _ in dl)
+
+        predicted = int(_root_worker_batch_counts(df, 1).sum())
+        assert predicted == actual
+
+    @pytest.mark.parametrize("drop_last", [False, True])
+    @pytest.mark.parametrize("batch_size", [None, 128, 1000])
+    def test_hdf5_exact(self, ddp_padded_hdf5_files: list[str], batch_size: int | None, drop_last: bool) -> None:
+        with _ddp_env(0, 1):
+            dl, _ = get_hdf5_dataloader(
+                name="t",
+                files=ddp_padded_hdf5_files,
+                collate_config=_HDF5_COLLATE,
+                num_workers=0,
+                batch_size=batch_size,
+                step_size=512,
+                drop_last=drop_last,
+            )
+            df = dl.dataset.worker_iterators_df
+            actual = sum(1 for _ in dl)
+
+        predicted = int(_hdf5_worker_batch_counts(df, 1, batch_size, drop_last).sum())
+        assert predicted == actual
+
+    @pytest.mark.parametrize("partition_batch_size", [None, 1000])
+    @pytest.mark.parametrize("partition_mode", ["min_size", "max_size", "max_size_cycle"])
+    def test_partitioned_never_overestimates(
+        self, simple_ntuples: FileDataset, partition_mode: str, partition_batch_size: int | None
+    ) -> None:
+        partitions = {"small": [r"part[01]\."], "big": [r"part[2-9]\."]}
+        df = UprootIteratorsDfMaker(
+            simple_ntuples.name,
+            sorted(simple_ntuples.files),
+            simple_ntuples.key,
+            step_size=2**12,
+            num_workers=1,
+            step_size_split=True,
+            partitions=partitions,
+        ).make()
+
+        cfg = PartitionedRootConfig(
+            partitions=partitions,
+            partition_mode=partition_mode,  # type: ignore[arg-type]
+            shuffle_partitions=False,
+            partition_batch_size=partition_batch_size,
+        )
+        it = PartitionedRootLoaderIterator(simple_ntuples.name, df, partitioned_config=cfg, filter_name=_filter_pt)
+        actual = sum(1 for _ in it)
+
+        predicted = int(_partitioned_root_worker_batch_counts(df, 1, cfg).sum())
+        assert predicted <= actual, f"{partition_mode}/{partition_batch_size}: predicted {predicted} > actual {actual}"
+
+        # Exact where order-independent: any mode with no batch size, and max_size.
+        if partition_batch_size is None or partition_mode == "max_size":
+            assert predicted == actual
+
+
+class TestCrossRankEqualization:
+    """After the per-worker MIN cap, every rank yields the same number of batches."""
+
+    @pytest.mark.parametrize("world_size", [2, 3, 4])
+    def test_hdf5_equal_batches_after_cap(self, ddp_padded_hdf5_files: list[str], world_size: int) -> None:
+        batch_size, step_size = 128, 512
+        vecs, dls = [], []
+        for r in range(world_size):
+            with _ddp_env(r, world_size):
+                dl, _ = get_hdf5_dataloader(
+                    name="t",
+                    files=ddp_padded_hdf5_files,
+                    collate_config=_HDF5_COLLATE,
+                    num_workers=0,
+                    batch_size=batch_size,
+                    step_size=step_size,
+                )
+            df = dl.dataset.worker_iterators_df
+            vecs.append(_hdf5_worker_batch_counts(df, dl.dataset.num_workers, batch_size, False))
+            dls.append(dl)
+
+        # simulate the all_reduce(MIN) the build-time collective performs under real DDP
+        capped = np.min(np.stack(vecs), axis=0)
+        assert int(capped.sum()) > 0
+
+        counts = []
+        for r in range(world_size):
+            dls[r].dataset.worker_max_batches = capped
+            with _ddp_env(r, world_size):
+                counts.append(sum(1 for _ in dls[r]))
+
+        assert len(set(counts)) == 1, f"per-rank batch counts diverged: {counts}"
+        assert counts[0] == int(capped.sum())
+
+    @pytest.mark.parametrize("world_size", [2, 3])
+    def test_root_equal_batches_after_cap(self, simple_ntuples: FileDataset, world_size: int) -> None:
+        step_size = 2**10
+        vecs, dls = [], []
+        for r in range(world_size):
+            with _ddp_env(r, world_size):
+                result = get_root_dataloader(
+                    simple_ntuples.name,
+                    files=simple_ntuples.files,
+                    key=simple_ntuples.key,
+                    step_size=step_size,
+                    num_workers=0,
+                    filter_name=_filter_pt,
+                )
+                assert result is not None
+                dl, _, df = result
+            vecs.append(_root_worker_batch_counts(df, 1))
+            dls.append(dl)
+
+        capped = np.min(np.stack(vecs), axis=0)
+        counts = []
+        for r in range(world_size):
+            dls[r].dataset.worker_max_batches = capped
+            with _ddp_env(r, world_size):
+                counts.append(sum(1 for _ in dls[r]))
+
+        assert len(set(counts)) == 1, f"per-rank batch counts diverged: {counts}"
+
+
+class TestResolveNumWorkers:
+    def test_minus_one_divides_by_local_world_size(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("LOCAL_WORLD_SIZE", "4")
+        monkeypatch.setattr("f9columnar.utils.helpers.os.cpu_count", lambda: 32)
+        # world_size==1 -> no collective, just the division
+        assert resolve_num_workers(-1, world_size=1) == 8
+
+    def test_minus_one_floor_at_one(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("LOCAL_WORLD_SIZE", "64")
+        monkeypatch.setattr("f9columnar.utils.helpers.os.cpu_count", lambda: 8)
+        assert resolve_num_workers(-1, world_size=1) == 1
+
+    def test_local_world_size_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for key in ("LOCAL_WORLD_SIZE", "SLURM_NTASKS_PER_NODE", "SLURM_GPUS_ON_NODE"):
+            monkeypatch.delenv(key, raising=False)
+        assert _local_world_size() == 1
+
+    def test_concrete_passthrough(self) -> None:
+        assert resolve_num_workers(3, world_size=1) == 3
+        assert resolve_num_workers(0, world_size=1) == 0
+        assert resolve_num_workers(None, world_size=1) == 0
+
+
+class TestImbalancedSamplerForbiddenUnderDdp:
+    def test_raises_under_ddp(self) -> None:
+        with _ddp_env(0, 2):
+            with pytest.raises(RuntimeError, match="imbalanced_sampler is not supported under DDP"):
+                get_hdf5_dataloader(
+                    name="t",
+                    files=["/tmp/does_not_matter.hdf5"],
+                    collate_config=_HDF5_COLLATE,
+                    num_workers=0,
+                    batch_size=128,
+                    imbalanced_sampler=Mock(),
+                )
+
+    def test_allowed_world_size_1(self, ddp_padded_hdf5_files: list[str]) -> None:
+        with _ddp_env(0, 1):
+            # building (not iterating) must not raise for a single process
+            dl, _ = get_hdf5_dataloader(
+                name="t",
+                files=ddp_padded_hdf5_files,
+                collate_config=_HDF5_COLLATE,
+                num_workers=0,
+                batch_size=128,
+                imbalanced_sampler=Mock(),
+            )
+        assert dl is not None
+
+
+# ---------------------------------------------------------------------------
+# I. Real multi-process gloo collectives (no-deadlock regression)
+# ---------------------------------------------------------------------------
+
+
+def _free_port() -> int:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return int(port)
+
+
+def _spawn_with_timeout(fn, args: tuple, nprocs: int, timeout: float = 120.0) -> None:
+    """Spawn `nprocs` processes and fail (rather than hang) if they do not finish.
+
+    A pre-fix dataloader would deadlock on the gradient all-reduce / collective;
+    here the timeout converts that hang into a test failure.
+    """
+    ctx = torch_mp.spawn(fn, args=args, nprocs=nprocs, join=False)
+    deadline = time.monotonic() + timeout
+    while True:
+        if ctx.join(timeout=2.0):
+            return
+        if time.monotonic() > deadline:
+            for p in ctx.processes:
+                if p.is_alive():
+                    p.terminate()
+            pytest.fail(f"gloo workers did not finish within {timeout}s (possible DDP deadlock)")
+
+
+def _gloo_equalize_worker(rank: int, world_size: int, port: int, ret: dict) -> None:
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    dist.init_process_group(backend="gloo", rank=rank, world_size=world_size)
+    try:
+        local = np.array([5, 3], dtype=np.int64) if rank == 0 else np.array([2, 9], dtype=np.int64)
+        out = equalize_worker_batch_counts(local, world_size=world_size)
+        ret[rank] = list(int(x) for x in out)
+    finally:
+        dist.destroy_process_group()
+
+
+def _gloo_dataloader_worker(rank: int, world_size: int, port: int, files: list[str], ret: dict) -> None:
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    dist.init_process_group(backend="gloo", rank=rank, world_size=world_size)
+    try:
+        batch_size = 128
+        collate = CollateConfig(modalities={"events": ["run_number"]}, combine_varlen_objects=False)
+        dl, _ = get_hdf5_dataloader(
+            name="t", files=files, collate_config=collate, num_workers=0, batch_size=batch_size, step_size=512
+        )
+        df = dl.dataset.worker_iterators_df
+        raw = int(_hdf5_worker_batch_counts(df, dl.dataset.num_workers, batch_size, False).sum())
+        actual = sum(1 for _ in dl)
+        ret[rank] = (raw, actual)
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.skipif(not dist.is_available(), reason="torch.distributed not available")
+class TestGlooCollectives:
+    def test_equalize_worker_batch_counts(self) -> None:
+        manager = torch_mp.Manager()
+        ret = manager.dict()
+        _spawn_with_timeout(_gloo_equalize_worker, (2, _free_port(), ret), nprocs=2, timeout=60.0)
+        assert ret[0] == ret[1] == [2, 3]  # element-wise MIN of [5,3] and [2,9]
+
+    def test_dataloader_no_deadlock_equal_batches(self, ddp_padded_hdf5_files: list[str]) -> None:
+        manager = torch_mp.Manager()
+        ret = manager.dict()
+        _spawn_with_timeout(
+            _gloo_dataloader_worker, (2, _free_port(), ddp_padded_hdf5_files, ret), nprocs=2, timeout=120.0
+        )
+        raw0, actual0 = ret[0]
+        raw1, actual1 = ret[1]
+        # The fix: both ranks yield the SAME number of batches (no all-reduce deadlock)...
+        assert actual0 == actual1, f"ranks yielded different batch counts: {actual0} vs {actual1}"
+        # ...equal to the global minimum of the uncapped per-rank counts.
+        assert actual0 == min(raw0, raw1)
+
+
+# ---------------------------------------------------------------------------
+# J. File-handle leak fixes (early stop / partial iteration / DDP cap)
+# ---------------------------------------------------------------------------
+
+
+def _open_data_fds(paths: list[str]) -> int:
+    """Count this process's open file descriptors pointing at `paths` (Linux)."""
+    targets = {os.path.realpath(p) for p in paths}
+    fd_dir = f"/proc/{os.getpid()}/fd"
+    n = 0
+    for fd in os.listdir(fd_dir):
+        try:
+            tgt = os.path.realpath(os.path.join(fd_dir, fd))
+        except OSError:
+            continue
+        if tgt in targets:
+            n += 1
+    return n
+
+
+class TestHandleLeaks:
+    def test_root_cap_closes_tree(self, simple_ntuples: FileDataset) -> None:
+        df = UprootIteratorsDfMaker(
+            simple_ntuples.name,
+            sorted(simple_ntuples.files),
+            simple_ntuples.key,
+            step_size=2**10,
+            num_workers=1,
+        ).make()
+        it = RootLoaderIterator(simple_ntuples.name, df, filter_name=_filter_pt, cache_factor=0.0, max_batches=1)
+        next(it)
+        assert it.tree is not None  # handle open mid-iteration
+        with pytest.raises(StopIteration):
+            next(it)  # DDP cap fires
+        assert it.tree is None  # closed on cap
+
+    def test_root_explicit_close_is_idempotent(self, simple_ntuples: FileDataset) -> None:
+        df = UprootIteratorsDfMaker(
+            simple_ntuples.name, sorted(simple_ntuples.files), simple_ntuples.key, step_size=2**10, num_workers=1
+        ).make()
+        it = RootLoaderIterator(simple_ntuples.name, df, filter_name=_filter_pt, cache_factor=0.0)
+        next(it)
+        it.close()
+        it.close()  # second call must not raise
+        assert it.tree is None
+
+    def test_partitioned_close_closes_all_sub_iterators(self, simple_ntuples: FileDataset) -> None:
+        partitions = {"small": [r"part[01]\."], "big": [r"part[2-9]\."]}
+        df = UprootIteratorsDfMaker(
+            simple_ntuples.name,
+            sorted(simple_ntuples.files),
+            simple_ntuples.key,
+            step_size=2**10,
+            num_workers=1,
+            step_size_split=True,
+            partitions=partitions,
+        ).make()
+        cfg = PartitionedRootConfig(partitions=partitions, partition_mode="max_size", shuffle_partitions=False)
+        it = PartitionedRootLoaderIterator(simple_ntuples.name, df, partitioned_config=cfg, filter_name=_filter_pt)
+        next(it)  # opens one tree per partition
+        assert any(sub.tree is not None for sub in it._sub_iterators.values())
+        it.close()
+        assert all(sub.tree is None for sub in it._sub_iterators.values())
+
+    def test_hdf5_cap_closes_handle(self, ddp_padded_hdf5_files: list[str]) -> None:
+        with _ddp_env(0, 1):
+            dl, _ = get_hdf5_dataloader(
+                name="t",
+                files=ddp_padded_hdf5_files,
+                collate_config=_HDF5_COLLATE,
+                num_workers=0,
+                batch_size=None,
+                step_size=512,
+            )
+        ds = dl.dataset
+        ds.worker_max_batches = np.array([1], dtype=np.int64)  # cap worker 0 to one batch
+        it = ds.__iter__()
+        next(it)
+        assert it._iterator is not None  # handle open mid-iteration
+        with pytest.raises(StopIteration):
+            next(it)  # DDP cap fires
+        assert it._iterator is None  # closed on cap
+
+    @pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc fd introspection")
+    def test_hdf5_no_fd_leak_on_partial_iteration(self, ddp_padded_hdf5_files: list[str]) -> None:
+        import gc
+
+        base = _open_data_fds(ddp_padded_hdf5_files)
+        with _ddp_env(0, 1):
+            dl, _ = get_hdf5_dataloader(
+                name="t",
+                files=ddp_padded_hdf5_files,
+                collate_config=_HDF5_COLLATE,
+                num_workers=0,
+                batch_size=128,
+                step_size=512,
+            )
+            it = iter(dl)
+            next(it)
+            assert _open_data_fds(ddp_padded_hdf5_files) > base  # open mid-iteration
+            del it
+        gc.collect()
+        assert _open_data_fds(ddp_padded_hdf5_files) == base  # released after abandoning the iterator
+
+
+# ---------------------------------------------------------------------------
+# K. set_epoch reaches persistent workers (shared-memory epoch)
+# ---------------------------------------------------------------------------
+
+
+def _empty_root_dataset() -> RootIterableDataset:
+    empty_df = pd.DataFrame({"worker_id": [], "file": [], "start": [], "stop": [], "step_size": [], "partition": []})
+    return RootIterableDataset("t", empty_df, base_seed=42)
+
+
+def _mocked_hdf5_dataset() -> Hdf5IterableDataset:
+    empty_df = pd.DataFrame({"worker_id": [], "file": [], "start": [], "stop": [], "step_size": []})
+    with (
+        patch.object(Hdf5IterableDataset, "_setup_piles", lambda self: {}),
+        patch.object(Hdf5IterableDataset, "_get_total_shape", lambda self: (0,)),
+        patch.object(Hdf5IterableDataset, "_get_df_iterators", lambda self: empty_df),
+        patch("f9columnar.hdf5_dataloader.get_hdf5_metadata", lambda f: {"varlen": False}),
+    ):
+        return Hdf5IterableDataset("t", files=["/tmp/x.h5"], modalities={}, step_size=10, num_workers=1, base_seed=42)
+
+
+def _epoch_probe_child(ds, forked_evt, updated_evt, ret) -> None:
+    # Simulates a persistent DataLoader worker: forked once (at epoch 0), reused.
+    forked_evt.set()
+    updated_evt.wait(timeout=30)
+    ret.value = int(ds._resolve_epoch())
+
+
+@pytest.mark.skipif("fork" not in torch_mp.get_all_start_methods(), reason="needs fork start method")
+class TestSetEpochReachesPersistentWorkers:
+    def _run(self, ds) -> int:
+        assert ds._epoch_shared.is_shared()  # epoch lives in shared memory
+        ctx = torch_mp.get_context("fork")
+        forked, updated, ret = ctx.Event(), ctx.Event(), ctx.Value("l", -1)
+
+        ds.set_epoch(0)  # dataset is at epoch 0 when the worker forks
+        proc = ctx.Process(target=_epoch_probe_child, args=(ds, forked, updated, ret))
+        proc.start()
+        try:
+            assert forked.wait(timeout=30), "child never forked"
+            ds.set_epoch(7)  # parent advances the epoch AFTER the worker was forked
+            updated.set()
+            proc.join(timeout=30)
+        finally:
+            if proc.is_alive():
+                proc.terminate()
+        assert proc.exitcode == 0
+        return int(ret.value)
+
+    def test_root(self) -> None:
+        # Without the shared-memory epoch this returns 0 (stale); the fix returns 7.
+        assert self._run(_empty_root_dataset()) == 7
+
+    def test_hdf5(self) -> None:
+        assert self._run(_mocked_hdf5_dataset()) == 7

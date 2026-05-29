@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import logging
 import math
+import multiprocessing as mp
 import os
 import re
 from concurrent.futures import ProcessPoolExecutor
@@ -17,13 +18,18 @@ import uproot
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
-from torch import multiprocessing
 from torch.utils.data import DataLoader, IterableDataset
 from uproot.exceptions import KeyInFileError
 
 from f9columnar.ak_collate_fn import CollateConfig
 from f9columnar.processors import ProcessorsGraph
-from f9columnar.utils.helpers import dataloader_worker_init_fn, get_file_size, resolve_ddp_context
+from f9columnar.utils.helpers import (
+    dataloader_worker_init_fn,
+    equalize_worker_batch_counts,
+    get_file_size,
+    resolve_ddp_context,
+    resolve_num_workers,
+)
 
 ReportsDict = dict[str, Any]
 RootProcessorsType = list[Callable[[ak.Array, ReportsDict], tuple[ak.Array, ReportsDict]]] | ProcessorsGraph
@@ -284,7 +290,13 @@ class UprootIteratorsDfMaker:
             ]
         else:
             logging.info(f"Using {self.prepare_num_workers} workers for parallel preparation of ROOT files.")
-            with ProcessPoolExecutor(max_workers=self.prepare_num_workers) as executor:
+
+            try:
+                pool_ctx: Any = mp.get_context("forkserver")
+            except ValueError:  # forkserver unavailable on this platform
+                pool_ctx = mp.get_context()
+
+            with ProcessPoolExecutor(max_workers=self.prepare_num_workers, mp_context=pool_ctx) as executor:
                 futures = []
                 for job_idx in jobs_idx_split:
                     files_lst = [self.files[i] for i in job_idx]
@@ -483,7 +495,7 @@ class UprootIteratorsDfMaker:
         if self.world_size == 1:
             return df
 
-        if self.equalize_partition_chunks:
+        if self.partitions is not None:
             global_partitions = set(df["partition"].dropna().unique().tolist())
         else:
             global_partitions = None
@@ -497,10 +509,16 @@ class UprootIteratorsDfMaker:
             local_partitions = set(df["partition"].dropna().unique().tolist())
             missing = global_partitions - local_partitions
             if missing:
+                if self.equalize_partition_chunks:
+                    raise RuntimeError(
+                        f"Rank {self.rank}/{self.world_size}: equalize_partition_chunks=True "
+                        f"produced zero chunks for partition(s) {sorted(missing)}. "
+                        f"Decrease step_size or world_size so every rank receives >=1 chunk per partition."
+                    )
                 raise RuntimeError(
-                    f"Rank {self.rank}/{self.world_size}: equalize_partition_chunks=True "
-                    f"produced zero chunks for partition(s) {sorted(missing)}. "
-                    f"Decrease step_size or world_size so every rank receives >=1 chunk per partition."
+                    f"Rank {self.rank}/{self.world_size}: no chunks for partition(s) {sorted(missing)} "
+                    f"-> rank would train on a subset of classes. Use step_size_split=True, or decrease "
+                    f"step_size/world_size."
                 )
 
         return df
@@ -523,6 +541,7 @@ class RootLoaderIterator:
         filter_name: Callable[[str], bool] | None = None,
         root_files_desc_dct: dict[str, dict[str, Any]] | None = None,
         cache_factor: float = 1.0,
+        max_batches: int | None = None,
     ) -> None:
         self.name = name
         self.iterators_df = iterators_df
@@ -531,11 +550,13 @@ class RootLoaderIterator:
         self.root_files_desc_dct = root_files_desc_dct
 
         self.cache_factor = cache_factor
+        self.max_batches = max_batches
 
-        self.iterator: Iterator
-        self.tree: uproot.TTree
+        self.iterator: Iterator | None = None
+        self.tree: uproot.TTree | None = None
 
         self.current_df_idx, self.current_iterator_idx = 0, 0
+        self._n_returned = 0
 
     def _make_uproot_iterator(self, df: pd.Series) -> tuple[Iterator, uproot.TTree]:
         if self.cache_factor <= 0:
@@ -592,9 +613,31 @@ class RootLoaderIterator:
 
         if self.root_files_desc_dct is not None:
             base_root_file = file_name.replace(".tree.root", "").replace(".tree_metadata.root", "")
-            reports = reports | self.root_files_desc_dct[base_root_file]
+            desc = self.root_files_desc_dct.get(base_root_file)
+            if desc is None:
+                desc = self.root_files_desc_dct.get(file_name)
+
+            if desc is None:
+                logging.warning(
+                    f"No file description found for {file_name!r} (tried keys {base_root_file!r} and "
+                    f"{file_name!r}): skipping description merge for this batch."
+                )
+                desc = {}
+            reports = reports | desc
 
         return reports
+
+    def close(self) -> None:
+        tree = getattr(self, "tree", None)
+        if tree is not None:
+            try:
+                tree.close()
+            except Exception:  # noqa: BLE001 - best-effort handle release
+                pass
+            self.tree = None
+
+    def __del__(self) -> None:
+        self.close()
 
     def __iter__(self) -> RootLoaderIterator:
         return self
@@ -603,14 +646,26 @@ class RootLoaderIterator:
         if len(self.iterators_df) == 0:
             raise StopIteration
 
+        if self.current_iterator_idx >= len(self.iterators_df):
+            self.close()
+            raise StopIteration
+
+        # DDP batch-count cap: stop at the global-minimum number of batches
+        if self.max_batches is not None and self._n_returned >= self.max_batches:
+            self.close()
+            raise StopIteration
+
         try:
             if self.current_df_idx == self.current_iterator_idx:
                 self._iterate_df()
 
+            if self.iterator is None:
+                raise RuntimeError("Iterator is not initialized.")
+
             arrays, reports = next(self.iterator)
 
         except StopIteration:
-            self.tree.close()
+            self.close()
             self.current_iterator_idx += 1
 
             if self.current_iterator_idx == len(self.iterators_df):
@@ -619,12 +674,16 @@ class RootLoaderIterator:
             if self.current_df_idx == self.current_iterator_idx:
                 self._iterate_df()
 
+            if self.iterator is None:
+                raise RuntimeError("Iterator is not initialized.")
+
             arrays, reports = next(self.iterator)
 
         reports = self._make_report(reports)
 
         processors_return = self._run_processors(arrays, reports)
 
+        self._n_returned += 1
         return processors_return
 
 
@@ -638,6 +697,8 @@ class PartitionedRootLoaderIterator:
         filter_name: Callable[[str], bool] | None = None,
         root_files_desc_dct: dict[str, dict[str, Any]] | None = None,
         cache_factor: float = 1.0,
+        max_batches: int | None = None,
+        shuffle_seed: int | None = None,
     ) -> None:
         self.name = name
         self.iterators_df = iterators_df
@@ -646,11 +707,17 @@ class PartitionedRootLoaderIterator:
         self.root_files_desc_dct = root_files_desc_dct
         self.partitioned_config = partitioned_config
         self.cache_factor = cache_factor
+        self.max_batches = max_batches
+        self._n_returned = 0
+
+        self._rng: np.random.Generator | None = (
+            np.random.default_rng(shuffle_seed) if shuffle_seed is not None else None
+        )
 
         available_partitions = self.iterators_df["partition"].dropna().unique().tolist()
 
-        self._partition_lengths: dict[str, int] = {
-            p: int((self.iterators_df["partition"] == p).sum()) for p in available_partitions
+        self._partition_chunk_counts: dict[str, int] = {
+            p: self._count_partition_chunks(p) for p in available_partitions
         }
         self._sub_iterators: dict[str, RootLoaderIterator] = {
             p: self._make_sub_iterator(p) for p in available_partitions
@@ -660,7 +727,9 @@ class PartitionedRootLoaderIterator:
         self._dropped_partial_events: int = 0
 
         if available_partitions:
-            self._longest_partition: str | None = max(self._partition_lengths, key=lambda p: self._partition_lengths[p])
+            self._longest_partition: str | None = max(
+                self._partition_chunk_counts, key=lambda p: self._partition_chunk_counts[p]
+            )
         else:
             self._longest_partition = None
 
@@ -672,11 +741,21 @@ class PartitionedRootLoaderIterator:
         self._buffer_arrays: ak.Array | None = None
         self._buffer_reports: list[dict[str, ReportsDict]] = []
 
+    def _count_partition_chunks(self, partition_name: str) -> int:
+        partition_df = self.iterators_df[self.iterators_df["partition"] == partition_name]
+        return int(
+            sum(len(_row_chunk_sizes(r["start"], r["stop"], r["step_size"])) for _, r in partition_df.iterrows())
+        )
+
     def _make_sub_iterator(self, partition_name: str) -> RootLoaderIterator:
         partition_df = self.iterators_df[self.iterators_df["partition"] == partition_name]
 
         if self.partitioned_config.shuffle_partitions:
-            partition_df = partition_df.sample(frac=1.0).reset_index(drop=True)
+            if self._rng is not None:
+                perm = self._rng.permutation(len(partition_df))
+                partition_df = partition_df.iloc[perm].reset_index(drop=True)
+            else:
+                partition_df = partition_df.sample(frac=1.0).reset_index(drop=True)
         else:
             partition_df = partition_df.reset_index(drop=True)
 
@@ -692,6 +771,13 @@ class PartitionedRootLoaderIterator:
     def __iter__(self) -> PartitionedRootLoaderIterator:
         return self
 
+    def close(self) -> None:
+        for sub in getattr(self, "_sub_iterators", {}).values():
+            sub.close()
+
+    def __del__(self) -> None:
+        self.close()
+
     def _next_concat_round(self) -> tuple[ak.Array, dict[str, ReportsDict]]:
         if not self._partition_order:
             raise StopIteration
@@ -699,7 +785,7 @@ class PartitionedRootLoaderIterator:
         if (
             self.partitioned_config.partition_mode == "max_size_cycle"
             and self._longest_partition is not None
-            and self._yielded_counts[self._longest_partition] >= self._partition_lengths[self._longest_partition]
+            and self._yielded_counts[self._longest_partition] >= self._partition_chunk_counts[self._longest_partition]
         ):
             raise StopIteration
 
@@ -749,10 +835,21 @@ class PartitionedRootLoaderIterator:
         return concatenated, reports_dct
 
     def __next__(self) -> tuple[ak.Array, dict[str, ReportsDict]]:
+        # DDP batch-count cap: stop at the global-minimum number of batches
+        if self.max_batches is not None and self._n_returned >= self.max_batches:
+            self.close()
+            raise StopIteration
+
         partition_batch_size = self.partitioned_config.partition_batch_size
 
         if partition_batch_size is None:
-            out_arrays, no_batch_out_reports = self._next_concat_round()
+            try:
+                out_arrays, no_batch_out_reports = self._next_concat_round()
+            except StopIteration:
+                self.close()
+                raise StopIteration
+
+            self._n_returned += 1
             return out_arrays, no_batch_out_reports
 
         while self._buffer_arrays is None or len(self._buffer_arrays) < partition_batch_size:
@@ -762,7 +859,10 @@ class PartitionedRootLoaderIterator:
                 break
 
             if self.partitioned_config.shuffle_batch_partitions:
-                indices = np.random.permutation(len(arrays))
+                if self._rng is not None:
+                    indices = self._rng.permutation(len(arrays))
+                else:
+                    indices = np.random.permutation(len(arrays))
                 arrays = arrays[indices]
 
             if self._buffer_arrays is None:
@@ -773,12 +873,14 @@ class PartitionedRootLoaderIterator:
             self._buffer_reports.append(reports_dct)
 
         if self._buffer_arrays is None or len(self._buffer_arrays) == 0:
+            self.close()
             raise StopIteration
 
         if self.partitioned_config.partition_drop_last_batch and len(self._buffer_arrays) < partition_batch_size:
             self._dropped_partial_events += int(len(self._buffer_arrays))
             self._buffer_arrays = None
             self._buffer_reports = []
+            self.close()
             raise StopIteration
 
         take = min(partition_batch_size, len(self._buffer_arrays))
@@ -792,6 +894,7 @@ class PartitionedRootLoaderIterator:
         # collapse list of step-reports into a single report (carry the latest step's metadata)
         merged_report = out_reports[-1] if out_reports else {}
 
+        self._n_returned += 1
         return out_arrays, merged_report
 
 
@@ -806,6 +909,7 @@ class RootIterableDataset(IterableDataset):
         partitioned_config: PartitionedRootConfig | None = None,
         cache_factor: float = 1.0,
         base_seed: int | None = None,
+        worker_max_batches: np.ndarray | None = None,
     ) -> None:
         self.name = name
         self.worker_iterators_df = worker_iterators_df
@@ -815,16 +919,23 @@ class RootIterableDataset(IterableDataset):
         self.partitioned_config = partitioned_config
         self.cache_factor = cache_factor
         self.base_seed = base_seed
+
+        # per-local-worker DDP batch-count cap (None -> no cap, single-process)
+        self.worker_max_batches = worker_max_batches
+
+        # shuffle epoch lives in shared memory
+        self._epoch_shared = torch.zeros((), dtype=torch.long).share_memory_()
+        self._epoch_is_external = torch.zeros((), dtype=torch.bool).share_memory_()
         self._epoch_counter: int = 0
-        self._epoch_external: int | None = None
 
     def set_epoch(self, epoch: int) -> None:
-        """Pin the next iteration's shuffle epoch."""
-        self._epoch_external = int(epoch)
+        """Pin the shuffle epoch for the next iteration (reaches persistent workers)."""
+        self._epoch_shared.fill_(int(epoch))
+        self._epoch_is_external.fill_(True)
 
     def _resolve_epoch(self) -> int:
-        if self._epoch_external is not None:
-            return self._epoch_external
+        if bool(self._epoch_is_external.item()):
+            return int(self._epoch_shared.item())
 
         epoch = self._epoch_counter
         self._epoch_counter += 1
@@ -850,11 +961,19 @@ class RootIterableDataset(IterableDataset):
         shuffle_per_epoch = self.partitioned_config is not None and getattr(
             self.partitioned_config, "shuffle_partitions", False
         )
-        if shuffle_per_epoch and len(iterators_df) > 1:
+        partition_shuffle_seed: int | None = None
+        if shuffle_per_epoch:
             epoch = self._resolve_epoch()
-            rng = np.random.default_rng(self._shuffle_seed(worker_id, epoch))
-            perm = rng.permutation(len(iterators_df))
-            iterators_df = iterators_df.iloc[perm].reset_index(drop=True)
+            partition_shuffle_seed = self._shuffle_seed(worker_id, epoch)
+            if len(iterators_df) > 1:
+                rng = np.random.default_rng(partition_shuffle_seed)
+                perm = rng.permutation(len(iterators_df))
+                iterators_df = iterators_df.iloc[perm].reset_index(drop=True)
+
+        if self.worker_max_batches is not None and worker_id < len(self.worker_max_batches):
+            max_batches: int | None = int(self.worker_max_batches[worker_id])
+        else:
+            max_batches = None
 
         if self.partitioned_config is None:
             return RootLoaderIterator(
@@ -864,6 +983,7 @@ class RootIterableDataset(IterableDataset):
                 filter_name=self.filter_name,
                 root_files_desc_dct=self.root_files_desc_dct,
                 cache_factor=self.cache_factor,
+                max_batches=max_batches,
             )
 
         return PartitionedRootLoaderIterator(
@@ -874,6 +994,8 @@ class RootIterableDataset(IterableDataset):
             filter_name=self.filter_name,
             root_files_desc_dct=self.root_files_desc_dct,
             cache_factor=self.cache_factor,
+            max_batches=max_batches,
+            shuffle_seed=partition_shuffle_seed,
         )
 
 
@@ -944,6 +1066,9 @@ class PartitionedRootConfig:
             )
 
     def resolve_partitions(self, files: list[str]) -> dict[str, list[str]]:
+        if not files:
+            return {}
+
         # user provided explicit partitioning
         if isinstance(self.partitions, dict):
             return self.partitions
@@ -970,6 +1095,101 @@ class PartitionedRootConfig:
             partitions[f"partition_{i}"] = [f"^{re.escape(os.path.basename(f))}$" for f in group]
 
         return partitions
+
+
+def _row_chunk_sizes(start: Any, stop: Any, step_size: Any) -> list[int]:
+    """Event sizes of the uproot steps a single df row yields (full steps + remainder)."""
+    n = int(stop) - int(start)
+    if n <= 0:
+        return []
+    step = int(step_size) if int(step_size) > 0 else n
+    full, rem = divmod(n, step)
+    sizes = [step] * full
+    if rem:
+        sizes.append(rem)
+    return sizes
+
+
+def _root_worker_batch_counts(df: pd.DataFrame, local_num_workers: int) -> np.ndarray:
+    """Per-local-worker batch count for the non-partitioned ROOT path."""
+    counts = np.zeros(int(local_num_workers), dtype=np.int64)
+    if len(df) == 0:
+        return counts
+
+    for _, row in df.iterrows():
+        wid = int(row["worker_id"])
+        if 0 <= wid < len(counts):
+            counts[wid] += len(_row_chunk_sizes(row["start"], row["stop"], row["step_size"]))
+
+    return counts
+
+
+def _partitioned_root_worker_batch_counts(
+    df: pd.DataFrame, local_num_workers: int, cfg: PartitionedRootConfig
+) -> np.ndarray:
+    """Per-local-worker batch count for the partitioned ROOT path."""
+    counts = np.zeros(int(local_num_workers), dtype=np.int64)
+    if len(df) == 0:
+        return counts
+
+    pbs = cfg.partition_batch_size
+    drop_last = cfg.partition_drop_last_batch
+    mode = cfg.partition_mode
+
+    for wid in range(int(local_num_workers)):
+        wdf = df[df["worker_id"] == wid]
+        if len(wdf) == 0:
+            continue
+
+        # per-partition chunk event sizes (NaN partitions are skipped by
+        # PartitionedRootLoaderIterator, so skip them here too)
+        sizes_by_p: dict[Any, list[int]] = {}
+        for _, row in wdf.iterrows():
+            p = row["partition"]
+            if p is None or pd.isna(p):
+                continue
+
+            sizes_by_p.setdefault(p, [])
+            sizes_by_p[p].extend(_row_chunk_sizes(row["start"], row["stop"], row["step_size"]))
+
+        sizes_by_p = {p: s for p, s in sizes_by_p.items() if s}
+        if not sizes_by_p:
+            continue
+
+        chunks = {p: len(s) for p, s in sizes_by_p.items()}
+        events = {p: int(sum(s)) for p, s in sizes_by_p.items()}
+
+        if mode == "min_size":
+            rounds = min(chunks.values())
+        elif mode == "max_size":
+            rounds = max(chunks.values())
+        else:  # max_size_cycle: controlling partition is the longest by chunk count
+            rounds = max(chunks.values())
+
+        if pbs is None:
+            counts[wid] = int(rounds)
+            continue
+
+        if mode == "max_size":
+            total_events = sum(events.values())  # every partition fully drains -> exact
+        elif mode == "min_size":
+            # each partition emits its first `rounds` chunks; smallest -> lower bound
+            total_events = sum(int(sum(sorted(s)[:rounds])) for s in sizes_by_p.values())
+        else:  # max_size_cycle: full passes are exact, partial-cycle remainder lower-bounded
+            total_events = 0
+            for p, sizes in sizes_by_p.items():
+                cp = chunks[p]
+                full, rem = divmod(rounds, cp)
+                total_events += full * events[p]
+                if rem:
+                    total_events += int(sum(sorted(sizes)[:rem]))
+
+        if drop_last:
+            counts[wid] = total_events // pbs
+        elif total_events > 0:
+            counts[wid] = int(math.ceil(total_events / pbs))
+
+    return counts
 
 
 def get_root_dataloader(
@@ -1079,6 +1299,9 @@ def get_root_dataloader(
       `persistent_workers=True` without workers).
 
     """
+    if step_size <= 0:
+        raise ValueError(f"step_size must be a positive integer, got {step_size}.")
+
     partitions = partitioned_config.resolve_partitions(files) if partitioned_config is not None else None
 
     collate_fn = collate_config.resolved_collate_fn() if collate_config is not None else None
@@ -1089,8 +1312,8 @@ def get_root_dataloader(
     if partitioned_config is not None and collate_fn is None:
         raise ValueError("Collate function must be provided in collate_config when using partitioned_config!")
 
-    if num_workers == -1:
-        num_workers = multiprocessing.cpu_count()
+    _, world_size = resolve_ddp_context()
+    num_workers = resolve_num_workers(num_workers, world_size=world_size)
 
     if num_workers == 0:
         single_threaded = True
@@ -1120,6 +1343,27 @@ def get_root_dataloader(
         logging.warning(f"No valid ROOT files with entries found for dataset {name}. Returning None.")
         return None
 
+    # DDP: precompute each rank's per-local-worker batch count and MIN-reduce it
+    # across ranks, so every rank yields the same number of batches
+    if df_maker.world_size > 1:
+        if partitioned_config is None:
+            local_counts = _root_worker_batch_counts(worker_iterators_df, df_maker.local_num_workers)
+        else:
+            local_counts = _partitioned_root_worker_batch_counts(
+                worker_iterators_df, df_maker.local_num_workers, partitioned_config
+            )
+        worker_max_batches: np.ndarray | None = equalize_worker_batch_counts(
+            local_counts, world_size=df_maker.world_size
+        )
+        if int(np.asarray(worker_max_batches).sum()) == 0:
+            raise RuntimeError(
+                f"DDP dataset {name!r}: a rank produces zero batches for world_size={df_maker.world_size}, "
+                f"num_workers={df_maker.local_num_workers}. The shard is too small - decrease num_workers "
+                "or world_size so every rank receives at least one batch."
+            )
+    else:
+        worker_max_batches = None
+
     total_num_entries = df_maker.total_num_entries
 
     root_iterable_dataset = RootIterableDataset(
@@ -1130,10 +1374,10 @@ def get_root_dataloader(
         root_files_desc_dct=root_files_desc_dct,
         partitioned_config=partitioned_config,
         cache_factor=cache_factor,
+        worker_max_batches=worker_max_batches,
     )
 
-    if dataloader_kwargs is None:
-        dataloader_kwargs = {}
+    dataloader_kwargs = dict(dataloader_kwargs) if dataloader_kwargs is not None else {}
 
     if single_threaded:
         num_workers = 0
