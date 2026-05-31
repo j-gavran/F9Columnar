@@ -195,6 +195,7 @@ from torch.utils.data import DataLoader
 from f9columnar.ak_collate_fn import CollateConfig
 from f9columnar.analysis.analysis_builder import AnalysisBuilder
 from f9columnar.hdf5_dataloader import get_hdf5_dataloader
+from f9columnar.ml.ddp_combined_loader import DDPEqualizedCombinedLoader
 from f9columnar.ml.imbalanced_sampler import ImbalancedSampler
 from f9columnar.processors import Processor, ProcessorsGraph
 from f9columnar.root_dataloader import PartitionedRootConfig, get_root_dataloader
@@ -897,7 +898,7 @@ class CombinedSourcesBuilder:
             f"'{strategy}' (combined_mode '{self.config.mixing.combined_mode}').[/green]"
         )
 
-        return CombinedLoader(self._dataloaders, mode=self.config.mixing.combined_mode)
+        return DDPEqualizedCombinedLoader(self._dataloaders, mode=self.config.mixing.combined_mode)
 
     def _resolve_user_specified_or_default(self) -> dict[str, int]:
         """For 'proportional_to_size': pick a provisional batch_size per source for the first build."""

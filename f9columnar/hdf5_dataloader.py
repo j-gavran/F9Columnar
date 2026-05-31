@@ -3,7 +3,6 @@ from __future__ import annotations
 import copy
 import glob
 import logging
-import math
 import os
 from itertools import product
 from typing import Any, Callable
@@ -26,7 +25,6 @@ from f9columnar.processors import ProcessorsGraph
 from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_metadata
 from f9columnar.utils.helpers import (
     dataloader_worker_init_fn,
-    equalize_worker_batch_counts,
     get_file_size,
     resolve_ddp_context,
     resolve_num_workers,
@@ -398,7 +396,6 @@ class Hdf5LoaderIterator:
         drop_last: bool = False,
         imbalanced_sampler: ImbalancedSampler | None = None,
         shuffle_seed: int | None = None,
-        max_batches: int | None = None,
     ) -> None:
         self.name = name
         self.modalities = modalities
@@ -411,8 +408,6 @@ class Hdf5LoaderIterator:
         self.batch_size = batch_size
         self.drop_last = drop_last
         self.imbalanced_sampler = imbalanced_sampler
-        self.max_batches = max_batches
-        self._n_returned = 0
         self._rng = np.random.default_rng(shuffle_seed)
 
         if shuffle_files:
@@ -491,11 +486,6 @@ class Hdf5LoaderIterator:
         return self
 
     def __next__(self) -> tuple[ak.Array, ReportsDict] | dict[str, Any]:
-        # DDP batch-count cap: stop at the global-minimum number of batches.
-        if self.max_batches is not None and self._n_returned >= self.max_batches:
-            self.close()
-            raise StopIteration
-
         if self.batch_size is None:
             try:
                 result = self._next_step()
@@ -503,7 +493,6 @@ class Hdf5LoaderIterator:
                 self.close()
                 raise StopIteration
 
-            self._n_returned += 1
             return result
 
         while self._buffer_arrays is None or len(self._buffer_arrays) < self.batch_size:
@@ -556,7 +545,6 @@ class Hdf5LoaderIterator:
         # collapse list of step-reports into a single report (carry the latest step's metadata)
         merged_report = out_reports[-1] if out_reports else {}
 
-        self._n_returned += 1
         return out_arrays, merged_report
 
 
@@ -638,22 +626,6 @@ class Hdf5IterableDataset(IterableDataset):
         self.shape = self._get_total_shape()
 
         self.worker_iterators_df = self._get_df_iterators()
-
-        # DDP: precompute each rank's per-local-worker batch count and MIN-reduce it
-        # across ranks, so every rank yields the same number of batches
-        _, world_size = resolve_ddp_context()
-        self.worker_max_batches: np.ndarray | None = None
-        if world_size > 1:
-            local_counts = _hdf5_worker_batch_counts(
-                self.worker_iterators_df, self.num_workers, self.batch_size, self.drop_last
-            )
-            self.worker_max_batches = equalize_worker_batch_counts(local_counts, world_size=world_size)
-            if int(np.asarray(self.worker_max_batches).sum()) == 0:
-                raise RuntimeError(
-                    f"DDP dataset {self.name!r}: a rank produces zero batches for world_size={world_size}, "
-                    f"num_workers={self.num_workers}. The shard is too small - decrease num_workers or "
-                    "world_size so every rank receives at least one batch."
-                )
 
     def _get_stage_split_piles_from_lst(
         self, stage_split_piles: dict[str, list[int]], stage: str
@@ -782,11 +754,6 @@ class Hdf5IterableDataset(IterableDataset):
         else:
             shuffle_seed = None
 
-        if self.worker_max_batches is not None and worker_id < len(self.worker_max_batches):
-            max_batches: int | None = int(self.worker_max_batches[worker_id])
-        else:
-            max_batches = None
-
         return Hdf5LoaderIterator(
             name=self.name,
             modalities=self.modalities,
@@ -801,7 +768,6 @@ class Hdf5IterableDataset(IterableDataset):
             drop_last=self.drop_last,
             imbalanced_sampler=self.imbalanced_sampler,
             shuffle_seed=shuffle_seed,
-            max_batches=max_batches,
         )
 
 
@@ -825,37 +791,6 @@ def _merge_modalities(
                     merged[k].append(f)
 
     return merged
-
-
-def _hdf5_worker_batch_counts(
-    df: pd.DataFrame, local_num_workers: int, batch_size: int | None, drop_last: bool
-) -> np.ndarray:
-    """Per-local-worker batch count for the HDF5 path."""
-    counts = np.zeros(int(local_num_workers), dtype=np.int64)
-    if len(df) == 0:
-        return counts
-
-    for wid in range(int(local_num_workers)):
-        wdf = df[df["worker_id"] == wid]
-        if len(wdf) == 0:
-            continue
-
-        if batch_size is None:
-            total = 0
-            for _, row in wdf.iterrows():
-                n = int(row["stop"]) - int(row["start"])
-                step = int(row["step_size"]) if int(row["step_size"]) > 0 else n
-                if n > 0:
-                    total += int(math.ceil(n / step))
-            counts[wid] = total
-        else:
-            total_events = int((wdf["stop"] - wdf["start"]).sum())
-            if drop_last:
-                counts[wid] = total_events // batch_size
-            elif total_events > 0:
-                counts[wid] = int(math.ceil(total_events / batch_size))
-
-    return counts
 
 
 def get_hdf5_dataloader(

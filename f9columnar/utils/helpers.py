@@ -485,25 +485,3 @@ def resolve_num_workers(num_workers: int | None, *, world_size: int, group: Any 
             )
 
     return int(num_workers)
-
-
-def equalize_worker_batch_counts(local_counts: np.ndarray, *, world_size: int, group: Any = None) -> np.ndarray:
-    """Element-wise MIN-reduce the per-local-worker batch-count vector across DDP ranks.
-
-    `local_counts[w]` is the number of batches local worker slot `w` will yield on
-    this rank. Reducing with MIN and capping every rank's worker `w` to
-    `min_r local_counts_r[w]` makes the per-rank total (`sum_w`) identical across
-    ranks, so the gradient all-reduce never deadlocks on uneven batch counts.
-
-    No-op (returns the input unchanged) for single-process runs and for the
-    env-var-simulated DDP used in tests (no real process group).
-    """
-    if world_size <= 1 or not (dist.is_available() and dist.is_initialized()):
-        return local_counts
-
-    capped = torch.as_tensor(np.asarray(local_counts), dtype=torch.int64)
-    if torch.cuda.is_available() and dist.get_backend(group) == "nccl":
-        capped = capped.cuda()
-
-    dist.all_reduce(capped, op=dist.ReduceOp.MIN, group=group)
-    return capped.cpu().numpy()

@@ -20,6 +20,7 @@ from f9columnar.ml.sources import (
 )
 from f9columnar.processors import Processor
 from f9columnar.root_dataloader import PartitionedRootConfig, RootProcessorsType, get_root_dataloader
+from f9columnar.utils.helpers import resolve_ddp_context
 
 Stage = Literal["train", "val", "test"]
 StageSourcesConfig = SourcesConfig | dict[str, Any] | str | Path
@@ -62,6 +63,13 @@ class BaseLightningDataModule(L.LightningDataModule):
                 logging.info(f"Disabling shuffling for stage '{stage}'.")
             return False
         return self.shuffle
+
+    def _reject_ddp(self) -> None:
+        _, world_size = resolve_ddp_context()
+        if world_size > 1:
+            raise RuntimeError(
+                f"{type(self).__name__}({self.dl_name!r}): single-source datamodules are not supported under DDP!"
+            )
 
     @abstractmethod
     def _build_dataloader(self, stage: Stage) -> DataLoader:
@@ -134,6 +142,7 @@ class LightningRootDataModule(BaseLightningDataModule):
         )
 
     def _build_dataloader(self, stage: Stage) -> DataLoader:
+        self._reject_ddp()
         dl_kwargs = self._stage_dataloader_kwargs(stage)
 
         result = get_root_dataloader(
@@ -191,6 +200,7 @@ class LightningHdf5DataModule(BaseLightningDataModule):
         self.processors = processors
 
     def _build_dataloader(self, stage: Stage) -> DataLoader:
+        self._reject_ddp()
         is_train = stage == "train"
 
         if not is_train and (self.shuffle_files or self.shuffle_batch):
