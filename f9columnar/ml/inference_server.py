@@ -82,8 +82,14 @@ def _server_loop(
     device: str,
     to_numpy: bool,
     autocast_dtype: torch.dtype | None,
+    sharing_strategy: str | None,
 ) -> None:
     """Main loop running in the GPU server process."""
+    # Each process owns its own global tensor-sharing strategy, so the server
+    # child re-applies it here rather than inheriting the owner's setting.
+    if sharing_strategy is not None:
+        mp.set_sharing_strategy(sharing_strategy)
+
     # Receive models through the connection (avoids forkserver fd limit)
     models: dict[str, torch.nn.Module] = model_conn.recv()
     model_conn.close()
@@ -149,6 +155,14 @@ def _server_loop(
                 except Exception:
                     logging.exception("Failed to send exception back to caller.")
 
+    # Release the feeder threads on the queues this process puts onto so the
+    # server child can exit without blocking on a feeder-thread join.
+    for q_ in (*response_queues.values(), default_response_queue):
+        try:
+            q_.cancel_join_thread()
+        except Exception:
+            pass
+
     logging.info(f"Inference server on {device} shut down.")
 
 
@@ -162,6 +176,7 @@ class InferenceServer:
         server_id: str = "default",
         multiprocessing_context: str | None = None,
         autocast_dtype: torch.dtype | None = None,
+        sharing_strategy: str | None = None,
     ) -> None:
         """GPU inference server for multiprocessing environments.
 
@@ -209,6 +224,12 @@ class InferenceServer:
             `torch.autocast(device_type="cuda", dtype=autocast_dtype)`. Default
             `None` runs inference at the checkpoint's native dtype, opt in for
             throughput.
+        sharing_strategy : str or None, optional
+            torch.multiprocessing CPU-tensor sharing strategy applied in the
+            owner and server processes (e.g. `"file_system"`). Default `None`
+            leaves torch's default (`"file_descriptor"`). Set `"file_system"` if
+            you hit "Too many open files" when many tensors flow through the
+            queues at high `num_workers`.
         """
         ctx: Any = mp.get_context(multiprocessing_context)
 
@@ -223,22 +244,27 @@ class InferenceServer:
         self._num_workers = num_workers
         self._to_numpy = to_numpy
         self._autocast_dtype = autocast_dtype
+        self._sharing_strategy = sharing_strategy
         self._server_id = server_id
         self._owner_pid = os.getpid()
 
-        # Manager-backed queues are pickle-safe across fork/forkserver contexts
-        # *and* across re-pickling via intermediate queues (which raw mp.Queue is not)
+        # Raw torch.multiprocessing queues (not Manager-backed). The InferenceServer
+        # is only ever pickled inside an active process spawn — the DataLoader worker
+        # spawn and the server-process spawn — where assert_spawning passes.
+        # ProcessorsGraph.fit() no longer returns the graph, so these queues are never
+        # re-pickled on a queue feeder thread outside a spawn. Because
+        # torch.multiprocessing is imported, CPU tensors put here are passed via
+        # shared memory rather than deep-copied.
         self._ctx = ctx
-        self._manager = ctx.Manager()
 
         queues = {
-            "request": self._manager.Queue(),
-            "responses": {i: self._manager.Queue() for i in range(num_workers)},
-            "default_response": self._manager.Queue(),
+            "request": ctx.Queue(),
+            "responses": {i: ctx.Queue() for i in range(num_workers)},
+            "default_response": ctx.Queue(),
         }
 
         _registries[server_id] = queues
-        self._queues_ref = queues
+        self._queues_ref: dict[str, Any] | None = queues
 
         # Per-process request-id generator (thread-safe within one process)
         self._request_counter = itertools.count(1)
@@ -249,7 +275,7 @@ class InferenceServer:
     @property
     def _queues(self) -> dict:
         if self._server_id not in _registries:
-            if getattr(self, "_queues_ref", None) is not None:
+            if self._queues_ref is not None:
                 _registries[self._server_id] = self._queues_ref
             else:
                 raise KeyError(f"Inference server registry '{self._server_id}' is not available in this process.")
@@ -258,6 +284,9 @@ class InferenceServer:
 
     def start(self) -> None:
         """Start the GPU server process."""
+        if self._sharing_strategy is not None:
+            mp.set_sharing_strategy(self._sharing_strategy)
+
         queues = self._queues
         # Use a Pipe to send models after process start, avoiding the forkserver
         # fd limit (MAXFDS_TO_SEND) that would be hit by large model state dicts
@@ -272,6 +301,7 @@ class InferenceServer:
                 self._device,
                 self._to_numpy,
                 self._autocast_dtype,
+                self._sharing_strategy,
             ),
             daemon=True,
         )
@@ -389,9 +419,12 @@ class InferenceServer:
         if os.getpid() != getattr(self, "_owner_pid", os.getpid()):
             return
 
+        queues = _registries.get(self._server_id)
+
         if self._process is not None and self._process.is_alive():
             try:
-                self._queues["request"].put(_SHUTDOWN)
+                if queues is not None:
+                    queues["request"].put(_SHUTDOWN)
             except Exception:
                 logging.exception("Failed to send shutdown signal to inference server.")
             self._process.join(timeout=10)
@@ -404,12 +437,33 @@ class InferenceServer:
             self._process = None
             logging.info(f"Inference server '{self._server_id}' shut down.")
 
-        if getattr(self, "_manager", None) is not None:
+        # Raw mp.Queue runs a background feeder thread. Without cancel_join_thread
+        # the owner can deadlock on the feeder-thread join here. Drain the response
+        # queues first so any held shared-memory fds are released.
+        if queues is not None:
+            req = queues["request"]
             try:
-                self._manager.shutdown()
+                req.cancel_join_thread()
+                req.close()
             except Exception:
                 pass
-            self._manager = None  # type: ignore[assignment]
+
+            for resp in (*queues["responses"].values(), queues["default_response"]):
+                try:
+                    while True:
+                        resp.get_nowait()
+                except queue_module.Empty:
+                    pass
+                except Exception:
+                    pass
+                try:
+                    resp.cancel_join_thread()
+                    resp.close()
+                except Exception:
+                    pass
+
+            _registries.pop(self._server_id, None)
+            self._queues_ref = None
 
     def __getstate__(self) -> dict:
         """Pickle-safe state for fork/forkserver/spawn contexts via queue proxies."""
@@ -418,6 +472,7 @@ class InferenceServer:
             "_queues_ref": self._queues_ref,
             "_owner_pid": self._owner_pid,
             "_to_numpy": self._to_numpy,
+            "_sharing_strategy": self._sharing_strategy,
         }
 
     def __setstate__(self, state: dict) -> None:
@@ -426,13 +481,13 @@ class InferenceServer:
         self._queues_ref = state.get("_queues_ref", None)
         self._owner_pid = state.get("_owner_pid", None)
         self._to_numpy = state.get("_to_numpy", True)
+        self._sharing_strategy = state.get("_sharing_strategy", None)
 
         if self._queues_ref is not None and self._server_id not in _registries:
             _registries[self._server_id] = self._queues_ref
 
-        # Children never own the server process, manager, or models.
+        # Children never own the server process or models.
         self._process = None
-        self._manager = None  # type: ignore[assignment]
         self._models = None  # type: ignore[assignment]
         self._device = None  # type: ignore[assignment]
         self._num_workers = 0
