@@ -72,8 +72,8 @@ url = "https://download.pytorch.org/whl/cu128"
 explicit = true
 
 [project.optional-dependencies]
-torch-cpu = ["torch>=2.9.0,<2.12"]
-torch-cuda = ["torch>=2.9.0,<2.12"]
+torch-cpu = ["torch>=2.9.0,<2.13"]
+torch-cuda = ["torch>=2.9.0,<2.13"]
 
 [dependency-groups]
 dev = [
