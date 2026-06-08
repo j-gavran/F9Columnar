@@ -13,7 +13,7 @@ from f9columnar.analysis.merge_hists import MergedHistsBuilder
 from f9columnar.analysis.plotting.labels import switch_on_label
 from f9columnar.analysis.plotting.variables import switch_on_variable
 from f9columnar.analysis.significance import Significance
-from f9columnar.histograms import rebin_axis, rebin_min_neff
+from f9columnar.histograms import rebin_axis, rebin_min_stats
 from f9columnar.utils.loggers import get_progress
 
 ZMode = Literal["integrated", "per_bin"]
@@ -154,6 +154,7 @@ class MergedHistsPlotter:
         z_yscale: str = "log",
         scale_z: float | None = None,
         neff_threshold: float | None = None,
+        sb_threshold: float | None = None,
         save_path: str | None = None,
     ) -> tuple[plt.Figure, plt.Axes, plt.Axes | None, str | None]:
         if plot_config is None:
@@ -210,8 +211,9 @@ class MergedHistsPlotter:
             mc_names, mc_hists = [], []
             signals_hists.clear()
 
-        # background n_eff rebinning
-        if neff_threshold is not None and len(mc_hists) > 0:
+        # minimum-statistics rebinning: N_eff on the summed background and/or
+        # a minimum signal+background yield per bin
+        if (neff_threshold is not None or sb_threshold is not None) and len(mc_hists) > 0:
             bkg_sum = mc_hists[0].copy()
             for h in mc_hists[1:]:
                 bkg_sum += h
@@ -224,7 +226,20 @@ class MergedHistsPlotter:
             except (AttributeError, TypeError):
                 b_vars = np.maximum(b_vals, 0.0)
 
-            _, _, new_edges = rebin_min_neff(b_vals, b_vars, old_edges, threshold=neff_threshold)
+            sb_vals = None
+            if sb_threshold is not None:
+                sb_vals = b_vals.copy()
+                for sh in signals_hists.values():
+                    sb_vals = sb_vals + np.asarray(sh.values(), dtype=float)
+
+            _, _, new_edges = rebin_min_stats(
+                b_vals,
+                b_vars,
+                old_edges,
+                sb_values=sb_vals,
+                neff_threshold=neff_threshold,
+                sb_threshold=sb_threshold,
+            )
 
             if len(new_edges) != len(old_edges) or not np.allclose(new_edges, old_edges):
                 for key in list(data_hists.keys()):
@@ -681,6 +696,7 @@ class MergedHistsPlotter:
         z_yscale: str = "log",
         scale_z: float | None = None,
         neff_threshold: float | None = None,
+        sb_threshold: float | None = None,
         save_path: str | None = None,
     ) -> str:
         """Plot multiple variables with their respective configurations.
@@ -706,9 +722,24 @@ class MergedHistsPlotter:
             Whether to include the S/B ratio panel.
         plot_z : bool, default=True
             Whether to include the Asimov Z significance panel.
-        neff_threshold : float | None, default=10.0
-            If not None, rebin histograms to ensure every bin of the summed MC has N
-            eff >= this threshold, to mitigate issues with low-stat bins.
+        z_mode : {"per_bin", "integrated"}, default="per_bin"
+            Asimov Z mode. "per_bin" reports sqrt(sum_i Z_i^2) over local per-bin
+            Z, "integrated" reports the max of the forward-cumulative Z curve.
+        sb_yscale : str, default="log"
+            y-axis scale of the S/B panel.
+        z_yscale : str, default="log"
+            y-axis scale of the Asimov Z panel.
+        scale_z : float | None, optional
+            If not None, divide the displayed Z (and scale mu_95 accordingly) by
+            this factor, e.g. to rescale to a different integrated luminosity.
+        neff_threshold : float | None, default=None
+            If not None, rebin histograms so every bin of the summed background
+            has N_eff = (sum w)^2 / sum w^2 >= this threshold, to mitigate
+            issues with low-stat bins.
+        sb_threshold : float | None, default=None
+            If not None, rebin histograms so every bin has a summed
+            signal+background yield >= this threshold (e.g. 2 events/bin). When
+            combined with neff_threshold, bins are merged until both hold.
         save_path : str | None, optional
             Path to save PDF file with all plots. If None, plots are not saved.
         """
@@ -758,6 +789,7 @@ class MergedHistsPlotter:
                         z_yscale=z_yscale,
                         scale_z=scale_z,
                         neff_threshold=neff_threshold,
+                        sb_threshold=sb_threshold,
                     )
 
                     pdf.savefig(fig)

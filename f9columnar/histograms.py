@@ -834,26 +834,45 @@ def slice_axis(h: Hist, axis_name: str, low: float, high: float) -> Hist:
     return Hist(h[{axis_name: slice(loc(low), loc(high))}])  # type: ignore[arg-type]
 
 
-def rebin_min_neff(
+def rebin_min_stats(
     values: np.ndarray,
     variances: np.ndarray,
     edges: np.ndarray,
-    threshold: float = 10.0,
+    sb_values: np.ndarray | None = None,
+    neff_threshold: float | None = None,
+    sb_threshold: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Merge adjacent bins right-to-left until each output bin satisfies
-    `N_eff = (sum w)^2 / sum w^2 >= threshold`.
+    """Merge adjacent bins right-to-left until each output bin satisfies every
+    requested minimum-statistics criterion:
+
+    - `N_eff = (sum w)^2 / sum w^2 >= neff_threshold` evaluated on
+      `values`/`variances` (typically the summed background).
+    - `S+B yield = sum of sb_values >= sb_threshold` evaluated on the summed
+      signal+background yield per bin.
+
+    A bin is closed only when *all* active criteria hold, so passing both
+    thresholds merges until both are satisfied simultaneously. When neither
+    threshold is given the input is returned unchanged.
 
     Only the contiguous range from the first to the last populated bin (where
-    `values > 0` or `variances > 0`) participates in the merging. Empty bins
-    on the outside of that range are emitted unchanged so the axis extent is
-    preserved. The trailing accumulator at the left edge of the populated
-    range is folded into the last closed bin if one exists.
+    `values`, `variances`, or `sb_values` is non-zero) participates in the
+    merging. Empty bins on the outside of that range are emitted unchanged so
+    the axis extent is preserved. The trailing accumulator at the left edge of
+    the populated range is folded into the last closed bin if one exists.
     """
     values = np.asarray(values, dtype=float)
     variances = np.asarray(variances, dtype=float)
     edges = np.asarray(edges, dtype=float)
 
+    if sb_values is not None:
+        sb_values = np.asarray(sb_values, dtype=float)
+
+    if neff_threshold is None and sb_threshold is None:
+        return values.copy(), variances.copy(), edges.copy()
+
     populated = (values > 0.0) | (variances > 0.0)
+    if sb_values is not None:
+        populated = populated | (sb_values > 0.0)
     if not np.any(populated):
         return values.copy(), variances.copy(), edges.copy()
 
@@ -862,26 +881,39 @@ def rebin_min_neff(
 
     core_vals = values[i_lo : i_hi + 1]
     core_vars = variances[i_lo : i_hi + 1]
+    core_sb = sb_values[i_lo : i_hi + 1] if sb_values is not None else None
     core_edges = edges[i_lo : i_hi + 2]
+
+    def _bin_ok(acc_v: float, acc_var: float, acc_sb: float) -> bool:
+        if neff_threshold is not None:
+            n_eff = acc_v * acc_v / acc_var if acc_var > 0.0 else 0.0
+            if n_eff < neff_threshold:
+                return False
+        if sb_threshold is not None and acc_sb < sb_threshold:
+            return False
+        return True
 
     new_v: list[float] = []
     new_var: list[float] = []
     right_edges: list[float] = [float(core_edges[-1])]
-    acc_v = acc_var = 0.0
+    acc_v = acc_var = acc_sb = 0.0
+    pending = False
 
     for i in range(len(core_vals) - 1, -1, -1):
         acc_v += float(core_vals[i])
         acc_var += float(core_vars[i])
+        if core_sb is not None:
+            acc_sb += float(core_sb[i])
+        pending = True
 
-        n_eff = acc_v * acc_v / acc_var if acc_var > 0.0 else 0.0
-
-        if n_eff >= threshold:
+        if _bin_ok(acc_v, acc_var, acc_sb):
             new_v.append(acc_v)
             new_var.append(acc_var)
             right_edges.append(float(core_edges[i]))
-            acc_v = acc_var = 0.0
+            acc_v = acc_var = acc_sb = 0.0
+            pending = False
 
-    if acc_var > 0.0:
+    if pending:
         if new_v:
             new_v[-1] += acc_v
             new_var[-1] += acc_var
