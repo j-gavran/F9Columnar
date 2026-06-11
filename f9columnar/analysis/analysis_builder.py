@@ -1078,7 +1078,11 @@ class PreselectionPhysicsAnalysis:
         return self
 
     def initialize(
-        self, ntuple_location: str | None = None, draw_graph: bool = True, n_debug: int | None = None
+        self,
+        ntuple_location: str | None = None,
+        draw_graph: bool = True,
+        n_debug: int | None = None,
+        keep_datasets: set[str] | None = None,
     ) -> PreselectionPhysicsAnalysis:
         if self.analysis_config is None:
             raise ValueError("Analysis config must be built before initialization!")
@@ -1095,6 +1099,16 @@ class PreselectionPhysicsAnalysis:
                 raise ValueError("Ntuple location not specified! Set it in submit config or user_config.")
 
         mc_datasets, data_datasets = self._setup_local_inputs(ntuple_location, n_debug=n_debug)
+
+        # drop datasets the caller didn't ask for before any dataloader prep, so we don't read their ROOT files
+        if keep_datasets is not None:
+            keep = set(keep_datasets)
+            skipped = [ds.name for ds in mc_datasets + data_datasets if ds.name not in keep]
+            if skipped:
+                logging.info(f"Skipping datasets not in keep_datasets: {sorted(skipped)}")
+
+            mc_datasets = [ds for ds in mc_datasets if ds.name in keep]
+            data_datasets = [ds for ds in data_datasets if ds.name in keep]
 
         if draw_graph:
             self.processors_graph.draw(f"{self.analysis_config.common.results_path}/{self.config_name}_graph.svg")
