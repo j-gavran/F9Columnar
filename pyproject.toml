@@ -1,6 +1,6 @@
 [project]
 name = "f9columnar"
-version = "0.5.0"
+version = "0.6.0"
 description = "Columnar analysis utils for high-energy physics data analysis."
 authors = [{ name = "Jan Gavranovic", email = "jan.gavranovic@cern.ch" }]
 readme = "README.md"
