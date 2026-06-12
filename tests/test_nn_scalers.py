@@ -442,7 +442,7 @@ class TestDatasetScaler:
         ds.feature_scale()
 
         # categorical scaler categories list length matches number of categ columns (1)
-        categ = ds.scalers["jets"]["categ"]
+        categ = ds.categ_scalers["jets"]
         assert isinstance(categ, CategoricalFeatureScaler)
         assert len(categ.categories) == 1
 
@@ -459,8 +459,8 @@ class TestDatasetScaler:
         )
         ds.feature_scale()
 
-        assert ds.scalers["events"]["numer"] is None
-        assert ds.scalers["events"]["categ"] is not None
+        assert ds.numer_scalers["events"] is None
+        assert ds.categ_scalers["events"] is not None
 
         # only categorical pickle present
         names = [p.name for p in tmp_path.iterdir()]
@@ -486,10 +486,67 @@ class TestDatasetScaler:
         )
         ds.feature_scale()
 
-        numer = ds.scalers["events"]["numer"]
+        numer = ds.numer_scalers["events"]
         assert isinstance(numer, NumericalFeatureScaler)
         assert numer.is_fitted
         assert numer.n_total <= 200  # may have processed up to 2 batches (100 events each)
+
+    def test_n_max_counts_events_not_objects_padded(self, tmp_path: Path) -> None:
+        # padded 'jets': 50 events/batch, 4 jets each (all valid) -> 200 objects/batch.
+        # n_max=120 EVENTS must run ~3 batches (150 events >= 120), NOT stop after the
+        # first batch (which already holds 200 objects). Guards the object-vs-event regression.
+        batches: list[dict[str, tuple]] = []
+        for _ in range(5):
+            cols, layout = _padded_modality(B=50, N=4)  # all valid
+            batches.append({"jets": (cols, layout, {})})
+
+        loader = _StubLoader(batches)
+
+        ds = DatasetScaler(
+            dataloader=loader,  # type: ignore[arg-type]
+            modalities={"jets": ["jet_pt"]},
+            numer_scaler_type="standard",
+            categ_scaler_type=None,
+            scaler_save_path=str(tmp_path),
+            n_max=120,
+        )
+        ds.feature_scale()
+
+        numer = ds.numer_scalers["jets"]
+        assert isinstance(numer, NumericalFeatureScaler)
+        assert numer.is_fitted
+        # event-based: crossed 120 at batch 3 (150 events). Object count would be 600.
+        assert numer.n_total == 150
+
+    def test_n_max_per_modality_event_aligned(self, tmp_path: Path) -> None:
+        # Two modalities with different object density: 'jets' (4/event), 'leps' (1/event).
+        # Both see the same 40 events/batch. With event-based counting they reach n_max
+        # together and both end up fitted on the SAME number of events - not truncated by
+        # the densest modality (old behaviour: a global break the moment 'jets' filled up).
+        batches: list[dict[str, tuple]] = []
+        for _ in range(5):
+            jcols, jlay = _padded_modality(B=40, N=4)
+            lcols, llay = _padded_modality(B=40, N=1)
+            batches.append({"jets": (jcols, jlay, {}), "leps": (lcols, llay, {})})
+
+        loader = _StubLoader(batches)
+
+        ds = DatasetScaler(
+            dataloader=loader,  # type: ignore[arg-type]
+            modalities={"jets": ["jet_pt"], "leps": ["jet_pt"]},
+            numer_scaler_type="standard",
+            categ_scaler_type=None,
+            scaler_save_path=str(tmp_path),
+            n_max=100,
+        )
+        ds.feature_scale()
+
+        jets = ds.numer_scalers["jets"]
+        leps = ds.numer_scalers["leps"]
+        assert isinstance(jets, NumericalFeatureScaler) and isinstance(leps, NumericalFeatureScaler)
+        assert jets.is_fitted and leps.is_fitted
+        # both counted EVENTS, so identical totals despite 4x vs 1x object density
+        assert jets.n_total == leps.n_total == 120  # 40 * 3 = 120 >= 100 at batch 3
 
     def test_round_trip_via_loaded_pickle(self, tmp_path: Path) -> None:
         """Sanity: the saved standard-scaler pickle contains a fitted sklearn StandardScaler."""

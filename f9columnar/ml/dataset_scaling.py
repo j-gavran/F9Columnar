@@ -8,7 +8,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from f9columnar.ml.scalers import CategoricalFeatureScaler, FeatureScaler, NumericalFeatureScaler
+from f9columnar.ml.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 from f9columnar.ml.sources import SourcesConfig, StaticCombinedSourcesBuilder
 from f9columnar.utils.loggers import get_batch_progress
 
@@ -112,7 +112,8 @@ class DatasetScaler:
 
         self.numer_fields: dict[str, list[str]] = {}
         self.categ_fields: dict[str, list[str]] = {}
-        self.scalers: dict[str, dict[str, FeatureScaler | None]] = {}
+        self.numer_scalers: dict[str, NumericalFeatureScaler | None] = {}
+        self.categ_scalers: dict[str, CategoricalFeatureScaler | None] = {}
 
         logging.info(f"DatasetScaler: saving scalers to {self.scaler_save_path}.")
 
@@ -131,18 +132,20 @@ class DatasetScaler:
         return numer_all, categ_all
 
     def _ensure_modality_state(self, modality: str, cols: dict[str, torch.Tensor]) -> None:
-        if modality in self.scalers:
+        if modality in self.numer_scalers:
             return None
 
         numer_all, categ_all = self._classify_modality(modality, cols)
 
-        numer_scaler: FeatureScaler | None = None
-        categ_scaler: FeatureScaler | None = None
+        numer_scaler: NumericalFeatureScaler | None = None
+        categ_scaler: CategoricalFeatureScaler | None = None
 
         if numer_all and not self.disable_numer_scaling:
+            # `n_max` is enforced per-modality (in event units) by `feature_scale`,
+            # so the scaler itself runs uncapped here
             numer_scaler = NumericalFeatureScaler(
                 self.numer_scaler_type,
-                n_max=self.n_max,
+                n_max=None,
                 save_path=self.scaler_save_path,
                 **self.scaler_kwargs,
             )
@@ -153,35 +156,58 @@ class DatasetScaler:
                 self.scaler_save_path,
             )
 
-        self.scalers[modality] = {"numer": numer_scaler, "categ": categ_scaler}
+        self.numer_scalers[modality] = numer_scaler
+        self.categ_scalers[modality] = categ_scaler
+
+    @staticmethod
+    def _layout_n_events(cols: dict[str, torch.Tensor], layout: dict[str, Any]) -> int:
+        """Number of events represented by this modality batch."""
+        valid = layout.get("valid")
+        if valid is not None:
+            return int(valid.shape[0])
+
+        cu_seqlens = layout.get("cu_seqlens")
+        if cu_seqlens is not None:
+            return max(0, int(cu_seqlens.shape[0]) - 1)
+
+        for tensor in cols.values():
+            return int(tensor.shape[0])
+
+        return 0
 
     def _fit_modality(
         self,
         modality: str,
         cols: dict[str, torch.Tensor],
         layout: dict[str, Any],
-    ) -> bool:
-        """Fit scalers for one modality on this batch. Returns True when n_max is reached."""
+        n_events: int,
+    ) -> None:
+        """Feed one batch of a modality into its scalers.
+
+        The `n_max` cap is owned by `feature_scale` (which counts events per
+        modality), so this method only feeds data. `n_events` is forwarded to
+        the numerical scaler so its internal `n_total` is event-based rather
+        than object-based.
+        """
         self._ensure_modality_state(modality, cols)
 
-        scalers = self.scalers[modality]
-        break_fit = False
-
-        numer = scalers["numer"]
+        numer = self.numer_scalers[modality]
         if numer is not None:
             X = _flatten_modality_fields(cols, layout, self.numer_fields[modality])
             if X.shape[0] > 0:
-                if numer.fit(X) is None:
-                    break_fit = True
+                numer.fit(X, n_events=n_events)
 
-        categ = scalers["categ"]
+        categ = self.categ_scalers[modality]
         if categ is not None:
             X = _flatten_modality_fields(cols, layout, self.categ_fields[modality])
             if X.shape[0] > 0:
-                if categ.fit(X) is None:
-                    break_fit = True
+                categ.fit(X)
 
-        return break_fit
+    def _finalize_modality(self, modality: str) -> None:
+        """Finalize a modality's scalers once it reaches `n_max`."""
+        numer = self.numer_scalers.get(modality)
+        if numer is not None and not numer.is_fitted and numer.cat_X is not None:
+            numer.force_fit()
 
     def _modality_postfix(self, modality: str) -> str:
         return f"{self.postfix_prefix}_{modality}" if self.postfix_prefix else modality
@@ -194,6 +220,11 @@ class DatasetScaler:
             total=None,
         )
 
+        n_max = float(self.n_max) if self.n_max is not None else float("inf")
+        targets = list(self.modalities.keys())
+        n_seen: dict[str, int] = {modality: 0 for modality in targets}
+        done: set[str] = set()
+
         for batch in self.dataloader:
             if not isinstance(batch, tuple) or len(batch) != 2:
                 raise RuntimeError(
@@ -202,20 +233,26 @@ class DatasetScaler:
                 )
 
             mods_dict, _ = batch
-            break_fit = False
 
-            for modality in self.modalities.keys():
-                if modality not in mods_dict:
+            for modality in targets:
+                if modality in done or modality not in mods_dict:
                     continue
 
                 cols, layout, _ = mods_dict[modality]
-                if self._fit_modality(modality, cols, layout):
-                    break_fit = True
+                n_events = self._layout_n_events(cols, layout)
+
+                self._fit_modality(modality, cols, layout, n_events)
+                n_seen[modality] += n_events
+
+                if n_seen[modality] >= n_max:
+                    self._finalize_modality(modality)
+                    done.add(modality)
+                    logging.info(f"Modality {modality!r}: reached n_max ({n_seen[modality]}/{self.n_max} events).")
 
             progress.update(bar, advance=1)
 
-            if break_fit:
-                logging.info("Reached n_max, stopping scaler fit early.")
+            if targets and len(done) == len(targets):
+                logging.info("All modalities reached n_max, stopping scaler fit early.")
                 break
 
         progress.stop()
@@ -223,10 +260,10 @@ class DatasetScaler:
         self._save_all()
 
     def _save_all(self) -> None:
-        for modality, scalers in self.scalers.items():
+        for modality in self.numer_scalers:
             postfix = self._modality_postfix(modality)
-            numer = scalers["numer"]
-            categ = scalers["categ"]
+            numer = self.numer_scalers[modality]
+            categ = self.categ_scalers[modality]
 
             if numer is not None:
                 if not numer.is_fitted:

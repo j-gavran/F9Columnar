@@ -209,16 +209,19 @@ class NumericalFeatureScaler(FeatureScaler):
         else:
             raise ValueError(f"Invalid scale type: {self.scaler_type}!")
 
-    def fit(self, X: np.ndarray) -> NumericalFeatureScaler | None:
+    def fit(self, X: np.ndarray, n_events: int | None = None) -> NumericalFeatureScaler | None:
         if X.shape[0] == 0:
             return self
 
-        if self.partial_fit:
-            return self._partial_fit(X)
-        else:
-            return self._accumulated_fit(X)
+        if n_events is None:
+            n_events = X.shape[0]
 
-    def _partial_fit(self, X: np.ndarray) -> NumericalFeatureScaler | None:
+        if self.partial_fit:
+            return self._partial_fit(X, n_events)
+        else:
+            return self._accumulated_fit(X, n_events)
+
+    def _partial_fit(self, X: np.ndarray, n_events: int) -> NumericalFeatureScaler | None:
         valid_mask = np.all(np.isfinite(X), axis=1)
         X_valid = X[valid_mask]
 
@@ -228,7 +231,7 @@ class NumericalFeatureScaler(FeatureScaler):
             else:
                 self.scaler.partial_fit(X_valid)
 
-        self.n_total += X.shape[0]
+        self.n_total += n_events
         self.is_fitted = True
 
         if self.n_total >= self.n_max:
@@ -246,7 +249,10 @@ class NumericalFeatureScaler(FeatureScaler):
             if hasattr(step, "transform"):
                 X_intermediate = step.transform(X_intermediate)
 
-    def _accumulated_fit(self, X: np.ndarray) -> NumericalFeatureScaler | None:
+    def _accumulated_fit(self, X: np.ndarray, n_events: int) -> NumericalFeatureScaler | None:
+        if self.is_fitted:
+            return None
+
         valid_mask = np.all(np.isfinite(X), axis=1)
         X_valid = X[valid_mask]
 
@@ -255,7 +261,7 @@ class NumericalFeatureScaler(FeatureScaler):
         else:
             self.cat_X = np.concatenate([self.cat_X, X_valid])
 
-        self.n_total += X.shape[0]
+        self.n_total += n_events
 
         if self.n_total >= self.n_max:
             logging.info(f"Reached maximum number of events: {self.n_total}/{self.n_max}!")

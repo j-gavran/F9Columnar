@@ -333,7 +333,20 @@ class LightningCombinedSourcesDataModule(BaseLightningDataModule):
         builder = CombinedSourcesBuilder(raw, extra_processors=self.extra_processors)
         loader = builder.build()
         self._builders[stage] = builder
+
+        trainer = getattr(self, "trainer", None)
+        if trainer is not None:
+            self._set_epoch_on_stage(stage, self._upcoming_fit_epoch(trainer))
+
         return loader
+
+    @staticmethod
+    def _upcoming_fit_epoch(trainer: L.Trainer) -> int:
+        """Index of the fit epoch about to run, valid at dataloader-build time."""
+        fit_loop = getattr(trainer, "fit_loop", None)
+        if fit_loop is not None:
+            return int(fit_loop.epoch_progress.current.processed)
+        return int(trainer.current_epoch)
 
     def builder(self, stage: Stage) -> CombinedSourcesBuilder:
         """Return the :class:`CombinedSourcesBuilder` instance built for `stage`."""
@@ -354,6 +367,9 @@ class LightningCombinedSourcesDataModule(BaseLightningDataModule):
 
         return None
 
+    # Lightning does NOT dispatch epoch hooks to DataModules (only to callbacks and the
+    # LightningModule), so these two hooks are only reached when forwarded by
+    # `f9columnar.ml.callbacks.DataModuleEpochHooks` attached to the Trainer
     def on_train_epoch_start(self) -> None:
         trainer = getattr(self, "trainer", None)
         if trainer is not None:
