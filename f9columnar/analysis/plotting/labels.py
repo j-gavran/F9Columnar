@@ -334,6 +334,13 @@ def switch_on_label(key: str) -> Label:
                 r"$\mathrm{t\bar{t}} + \mathrm{light}$",
                 color=get_color("MicroCvdGray2").hex,
             )
+        case "dijet_bb":
+            return Label(
+                key,
+                "QCD",
+                "QCD",
+                color=get_color("MicroCvdGray3").hex,
+            )
         case "ttbar_dilepton":
             return Label(
                 key,
