@@ -117,7 +117,10 @@ class Significance:
             if sum_bkg <= 0:
                 return 0.0
 
-            return math.sqrt(2.0 * (((sum_sig + sum_bkg) * math.log((sum_sig / sum_bkg) + 1.0)) - sum_sig))
+            # The argument is mathematically >= 0, but floating-point rounding can make
+            # it a tiny negative (~ -1e-12) when sum_sig << sum_bkg; clamp to avoid a
+            # ValueError from math.sqrt.
+            return math.sqrt(max(0.0, 2.0 * (((sum_sig + sum_bkg) * math.log((sum_sig / sum_bkg) + 1.0)) - sum_sig)))
 
         raise ValueError(f"Unknown significance_type: {significance_type!r}")
 
