@@ -984,6 +984,10 @@ class StaticCombinedSourcesBuilder:
         batch_size = source.sampling.batch_size
 
         if source.data.reader == "hdf5":
+            dl_kwargs = dict(source.data.extra_dataloader_kwargs)
+            if source.data.prefetch_factor is not None and source.data.num_workers > 0:
+                dl_kwargs.setdefault("prefetch_factor", source.data.prefetch_factor)
+
             dl, _ = get_hdf5_dataloader(
                 name=f"perSource-{source.name}",
                 files=source.data.paths,
@@ -995,7 +999,7 @@ class StaticCombinedSourcesBuilder:
                 shuffle_batch=False,
                 batch_size=batch_size,
                 drop_last=False,
-                dataloader_kwargs=dict(source.data.extra_dataloader_kwargs),
+                dataloader_kwargs=dl_kwargs,
             )
             return dl
 
@@ -1014,10 +1018,15 @@ class StaticCombinedSourcesBuilder:
                 partition_batch_size=batch_size,
                 shuffle_batch_partitions=False,
                 partition_drop_last_batch=False,
+                equalize_partition_chunks=False,
             )
 
             if source.data.step_size is None:
                 raise ValueError(f"Source {source.name!r}: source must specify `data.step_size`!")
+
+            dl_kwargs = dict(source.data.extra_dataloader_kwargs)
+            if source.data.prefetch_factor is not None and source.data.num_workers > 0:
+                dl_kwargs.setdefault("prefetch_factor", source.data.prefetch_factor)
 
             result = get_root_dataloader(
                 name=f"perSource-{source.name}",
@@ -1026,11 +1035,11 @@ class StaticCombinedSourcesBuilder:
                 step_size=source.data.step_size,
                 num_workers=source.data.num_workers,
                 processors=self._sources_builder._build_processors_graph(source),
-                step_size_split=False,
+                step_size_split=True,
                 partitioned_config=partitioned,
                 collate_config=source.collate_config,
                 cache_factor=0.0,
-                dataloader_kwargs=dict(source.data.extra_dataloader_kwargs),
+                dataloader_kwargs=dl_kwargs,
             )
             if result is None:
                 raise RuntimeError(f"Source {source.name!r}: get_root_dataloader returned None for per-source loader.")
