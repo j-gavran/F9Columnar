@@ -21,7 +21,6 @@ import torch.distributed as dist
 import torch.utils.data as torch_data
 import uproot
 import yaml
-from lightning.fabric.utilities.seed import pl_worker_init_function
 from matplotlib import rc
 from tqdm import tqdm
 from uncertainties import unumpy
@@ -421,6 +420,8 @@ def dataloader_worker_init_fn(worker_id: int) -> None:
     """
     seeded = False
     if os.environ.get("PL_SEED_WORKERS", "0") == "1":
+        from lightning.fabric.utilities.seed import pl_worker_init_function
+
         pl_worker_init_function(worker_id)
         seeded = True
 
