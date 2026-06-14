@@ -387,10 +387,7 @@ class InferenceServer:
             try:
                 got_id, status, payload = response_q.get(timeout=poll_interval)
             except queue_module.Empty:
-                # Server-liveness check is only meaningful in the owner process, where
-                # we still hold the Process handle. In workers, self._process is None
-                # after unpickling — we fall back to the timeout alone
-                if self._process is not None and not self._process.is_alive():
+                if self._owner_pid == os.getpid() and self._process is not None and not self._process.is_alive():
                     raise RuntimeError(f"Inference server process died while waiting for request {request_id}.")
                 if timeout is not None:
                     waited += poll_interval
