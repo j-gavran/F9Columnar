@@ -78,6 +78,7 @@ def _server_loop(
     request_queue: mp.Queue,
     response_queues: dict[int, mp.Queue],
     default_response_queue: mp.Queue,
+    models: dict[str, torch.nn.Module] | None,
     model_conn: Any,
     device: str,
     to_numpy: bool,
@@ -90,9 +91,12 @@ def _server_loop(
     if sharing_strategy is not None:
         mp.set_sharing_strategy(sharing_strategy)
 
-    # Receive models through the connection (avoids forkserver fd limit)
-    models: dict[str, torch.nn.Module] = model_conn.recv()
-    model_conn.close()
+    if model_conn is not None:
+        models = model_conn.recv()
+        model_conn.close()
+
+    if models is None:
+        raise RuntimeError("Inference server received no models (neither a process arg nor a Pipe).")
 
     use_cuda = device.startswith("cuda")
 
@@ -288,15 +292,18 @@ class InferenceServer:
             mp.set_sharing_strategy(self._sharing_strategy)
 
         queues = self._queues
-        # Use a Pipe to send models after process start, avoiding the forkserver
-        # fd limit (MAXFDS_TO_SEND) that would be hit by large model state dicts
-        parent_conn, child_conn = self._ctx.Pipe()
+
+        is_fork = self._ctx.get_start_method() == "fork"
+        models_arg = self._models if is_fork else None
+        parent_conn, child_conn = (None, None) if is_fork else self._ctx.Pipe()
+
         self._process = self._ctx.Process(
             target=_server_loop,
             args=(
                 queues["request"],
                 queues["responses"],
                 queues["default_response"],
+                models_arg,
                 child_conn,
                 self._device,
                 self._to_numpy,
@@ -307,10 +314,12 @@ class InferenceServer:
         )
         self._process.start()
 
-        child_conn.close()
+        if child_conn is not None:
+            child_conn.close()
 
-        parent_conn.send(self._models)
-        parent_conn.close()
+        if parent_conn is not None:
+            parent_conn.send(self._models)
+            parent_conn.close()
 
         logging.info(f"Inference server '{self._server_id}' started (pid={self._process.pid}, device={self._device}).")
 
