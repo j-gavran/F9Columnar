@@ -337,8 +337,8 @@ def switch_on_label(key: str) -> Label:
         case "dijet_bb":
             return Label(
                 key,
-                "QCD",
-                "QCD",
+                "QCD multijet",
+                "QCD multijet",
                 color=get_color("MicroCvdGray3").hex,
             )
         case "ttbar_dilepton":
