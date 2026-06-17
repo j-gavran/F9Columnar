@@ -27,6 +27,7 @@ test:
         - tests/test_augmentation.py
         - tests/test_significance.py
         - tests/test_dataloader_ddp.py
+        - tests/test_ml_score_discriminants.py
   rules:
     - if: '$CI_COMMIT_BRANCH'
   artifacts:

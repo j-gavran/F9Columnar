@@ -11,12 +11,19 @@ from f9columnar.processors import Processor
 
 @dataclass(frozen=True)
 class DiscriminantConfig:
-    """Public configuration for one discriminant entry."""
+    """Public configuration for one discriminant entry.
+
+    `name` is the unique output-array key for this entry. `kind` is the registered
+    discriminant type to compute; it defaults to `name`, so single-instance configs are
+    unchanged. Set `kind` to run several entries of the same type under distinct names
+    (e.g. one prior-corrected ratio per signal, each with its own signal_classes).
+    """
 
     name: str
     class_name: str | None = None
     signal_classes: list[str] | None = None
     background_classes: list[str] | None = None
+    kind: str | None = None
 
 
 @dataclass
@@ -482,11 +489,22 @@ class MLDiscriminants:
         instances: dict[str, DiscriminantBase] = {}
         for public_config in discriminants:
             config = self._to_internal_config(public_config, label_parser)
-            disc = config.name
-            if disc not in self.DISCRIMINANTS:
-                raise ValueError(f"Invalid discriminant '{disc}'! Valid options are: {set(self.DISCRIMINANTS)}")
 
-            discr_cls = self.DISCRIMINANTS[disc]
+            # `name` is the unique output key for this entry; `kind` is the discriminant
+            # type to look up (defaults to `name`). Separating them lets several entries
+            # run the same type with different kwargs under distinct output names.
+            kind = public_config.kind or public_config.name
+            out_key = public_config.name
+
+            if kind not in self.DISCRIMINANTS:
+                raise ValueError(
+                    f"Invalid discriminant kind '{kind}' (entry '{out_key}')! "
+                    f"Valid options are: {set(self.DISCRIMINANTS)}"
+                )
+            if out_key in instances:
+                raise ValueError(f"Duplicate discriminant name '{out_key}'! Each entry needs a unique name.")
+
+            discr_cls = self.DISCRIMINANTS[kind]
             required = [
                 fld.name
                 for fld in fields(discr_cls)
@@ -496,10 +514,10 @@ class MLDiscriminants:
             config_kwargs = self._resolve_discriminant_kwargs(config, label_parser, weights_parser)
             missing = [k for k in required if k not in config_kwargs]
             if len(missing) > 0:
-                raise ValueError(f"Missing required kwargs for discriminant '{disc}': {missing}! Required: {required}.")
+                raise ValueError(f"Missing required kwargs for discriminant '{kind}': {missing}! Required: {required}.")
 
             discr_kwargs = {name: config_kwargs[name] for name in required}
-            instances[disc] = discr_cls(epsilon=self.epsilon, **discr_kwargs)
+            instances[out_key] = discr_cls(epsilon=self.epsilon, **discr_kwargs)
 
         return instances
 
