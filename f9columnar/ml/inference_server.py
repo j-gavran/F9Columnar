@@ -175,6 +175,7 @@ class InferenceServer:
         self,
         models: dict[str, torch.nn.Module],
         device: str = "cuda:0",
+        devices: list[str] | None = None,
         num_workers: int = 0,
         to_numpy: bool = False,
         server_id: str = "default",
@@ -184,10 +185,15 @@ class InferenceServer:
     ) -> None:
         """GPU inference server for multiprocessing environments.
 
-        Provides a dedicated GPU process that serves model inference requests from
-        DataLoader workers (fork or forkserver) via multiprocessing queues. Workers
-        never touch CUDA directly — they send torch tensors and receive numpy arrays
-        or CPU tensors.
+        Provides one or more dedicated GPU processes that serve model inference
+        requests from DataLoader workers (fork or forkserver) via multiprocessing
+        queues. Workers never touch CUDA directly - they send torch tensors and
+        receive numpy arrays or CPU tensors.
+
+        Multi-GPU is a dynamic shared-queue design: when *devices* lists more than
+        one device, one server process is spawned per device and they all consume
+        the same request queue, so whichever device is free serves the next request
+        (work-stealing). The model is replicated to each device.
 
         Usage
         -----
@@ -208,9 +214,15 @@ class InferenceServer:
         Parameters
         ----------
         models : dict[str, torch.nn.Module]
-            Models to serve, keyed by name. Moved to *device* automatically in the server process.
+            Models to serve, keyed by name. Moved to each device automatically in
+            the server process(es). The models must be on CPU at construction.
         device : str
-            Device string, e.g. `"cuda:0"` or `"cpu"`.
+            Single device string, e.g. `"cuda:0"` or `"cpu"`. Used when *devices*
+            is not given.
+        devices : list[str] or None, optional
+            List of device strings, e.g. `["cuda:0", "cuda:1"]`. When given (and
+            longer than one entry), one server process is spawned per device and
+            they share the request queue. Defaults to `[device]`.
         num_workers : int
             Number of DataLoader workers that will send requests.
             If set to -1, it is expanded to `os.cpu_count()` (minimum 1).
@@ -243,22 +255,19 @@ class InferenceServer:
         if num_workers < -1:
             raise ValueError(f"num_workers must be >= -1, got {num_workers}.")
 
+        resolved_devices = list(devices) if devices else [device]
+        if not resolved_devices:
+            raise ValueError("InferenceServer requires at least one device.")
+
         self._models = models
         self._device = device
+        self._devices = resolved_devices
         self._num_workers = num_workers
         self._to_numpy = to_numpy
         self._autocast_dtype = autocast_dtype
         self._sharing_strategy = sharing_strategy
         self._server_id = server_id
         self._owner_pid = os.getpid()
-
-        # Raw torch.multiprocessing queues (not Manager-backed). The InferenceServer
-        # is only ever pickled inside an active process spawn — the DataLoader worker
-        # spawn and the server-process spawn — where assert_spawning passes.
-        # ProcessorsGraph.fit() no longer returns the graph, so these queues are never
-        # re-pickled on a queue feeder thread outside a spawn. Because
-        # torch.multiprocessing is imported, CPU tensors put here are passed via
-        # shared memory rather than deep-copied.
         self._ctx = ctx
 
         queues = {
@@ -274,7 +283,9 @@ class InferenceServer:
         self._request_counter = itertools.count(1)
         self._counter_lock = threading.Lock()
 
-        self._process: Any = None
+        # One server process per device. All processes share the single request
+        # queue above, so requests are dynamically load-balanced across devices.
+        self._processes: list[Any] = []
 
     @property
     def _queues(self) -> dict:
@@ -287,41 +298,65 @@ class InferenceServer:
         return _registries[self._server_id]
 
     def start(self) -> None:
-        """Start the GPU server process."""
+        """Start one server process per device.
+
+        All processes share the single request queue, so requests are dynamically
+        load-balanced across devices (whichever device is free serves the next one).
+        """
         if self._sharing_strategy is not None:
             mp.set_sharing_strategy(self._sharing_strategy)
 
         queues = self._queues
 
         is_fork = self._ctx.get_start_method() == "fork"
+
+        # The models must be on CPU before dispatch
+        for key, model in self._models.items():
+            non_cpu = [p.device for p in model.parameters() if p.device.type != "cpu"]
+            if non_cpu:
+                raise ValueError(
+                    f"Model '{key}' has parameters on {non_cpu[0]} - move all models to CPU before calling start()."
+                )
         models_arg = self._models if is_fork else None
-        parent_conn, child_conn = (None, None) if is_fork else self._ctx.Pipe()
 
-        self._process = self._ctx.Process(
-            target=_server_loop,
-            args=(
-                queues["request"],
-                queues["responses"],
-                queues["default_response"],
-                models_arg,
-                child_conn,
-                self._device,
-                self._to_numpy,
-                self._autocast_dtype,
-                self._sharing_strategy,
-            ),
-            daemon=True,
-        )
-        self._process.start()
+        try:
+            for device in self._devices:
+                parent_conn, child_conn = (None, None) if is_fork else self._ctx.Pipe()
 
-        if child_conn is not None:
-            child_conn.close()
+                process = self._ctx.Process(
+                    target=_server_loop,
+                    args=(
+                        queues["request"],
+                        queues["responses"],
+                        queues["default_response"],
+                        models_arg,
+                        child_conn,
+                        device,
+                        self._to_numpy,
+                        self._autocast_dtype,
+                        self._sharing_strategy,
+                    ),
+                    daemon=True,
+                )
+                process.start()
+                self._processes.append(process)
 
-        if parent_conn is not None:
-            parent_conn.send(self._models)
-            parent_conn.close()
+                # Close the child end in the parent immediately so only the child
+                # holds it. Leaving it open leaks a fd per (device x worker) pair
+                # and can hit "Too many open files" at high num_workers.
+                if child_conn is not None:
+                    child_conn.close()
 
-        logging.info(f"Inference server '{self._server_id}' started (pid={self._process.pid}, device={self._device}).")
+                if parent_conn is not None:
+                    parent_conn.send(self._models)
+                    parent_conn.close()
+        except Exception:
+            # Tear down any processes we already started before propagating.
+            self.shutdown()
+            raise
+
+        pids = [p.pid for p in self._processes]
+        logging.info(f"Inference server '{self._server_id}' started (pids={pids}, devices={self._devices}).")
 
     @staticmethod
     def _get_worker_id() -> int | None:
@@ -347,7 +382,7 @@ class InferenceServer:
         ----------
         model_args : Any
             Positional inputs forwarded to the model. The server pickles and
-            forwards whatever is provided — tensors, lists/tuples/dicts of
+            forwards whatever is provided - tensors, lists/tuples/dicts of
             tensors, or layout metadata dicts (e.g. the per-modality batch dict
             consumed by stream-based models).
         model_key : str
@@ -396,7 +431,13 @@ class InferenceServer:
             try:
                 got_id, status, payload = response_q.get(timeout=poll_interval)
             except queue_module.Empty:
-                if self._owner_pid == os.getpid() and self._process is not None and not self._process.is_alive():
+                # Fail fast if any server died: with a shared request queue, a server
+                # that died mid-request orphans the worker waiting on its response.
+                if (
+                    self._owner_pid == os.getpid()
+                    and self._processes
+                    and any(not p.is_alive() for p in self._processes)
+                ):
                     raise RuntimeError(f"Inference server process died while waiting for request {request_id}.")
                 if timeout is not None:
                     waited += poll_interval
@@ -417,7 +458,7 @@ class InferenceServer:
             raise RuntimeError(f"Inference server raised an exception for request {request_id}:\n{payload}")
 
     def shutdown(self) -> None:
-        """Send shutdown signal and wait for the server process to exit.
+        """Send shutdown signals and wait for every server process to exit.
 
         No-op from any process other than the one that constructed the server
         (prevents fork-children from tearing down parent-owned resources).
@@ -427,20 +468,23 @@ class InferenceServer:
 
         queues = _registries.get(self._server_id)
 
-        if self._process is not None and self._process.is_alive():
+        if self._processes:
+            n_alive = sum(1 for p in self._processes if p.is_alive())
             try:
                 if queues is not None:
-                    queues["request"].put(_SHUTDOWN)
+                    for _ in range(n_alive):
+                        queues["request"].put(_SHUTDOWN)
             except Exception:
                 logging.exception("Failed to send shutdown signal to inference server.")
-            self._process.join(timeout=10)
 
-            if self._process.is_alive():
-                logging.warning("Inference server did not exit cleanly, terminating.")
-                self._process.terminate()
-                self._process.join(timeout=5)
+            for process in self._processes:
+                process.join(timeout=10)
+                if process.is_alive():
+                    logging.warning("Inference server did not exit cleanly, terminating.")
+                    process.terminate()
+                    process.join(timeout=5)
 
-            self._process = None
+            self._processes = []
             logging.info(f"Inference server '{self._server_id}' shut down.")
 
         # Raw mp.Queue runs a background feeder thread. Without cancel_join_thread
@@ -492,10 +536,11 @@ class InferenceServer:
         if self._queues_ref is not None and self._server_id not in _registries:
             _registries[self._server_id] = self._queues_ref
 
-        # Children never own the server process or models.
-        self._process = None
+        # Children never own the server processes or models.
+        self._processes = []
         self._models = None  # type: ignore[assignment]
         self._device = None  # type: ignore[assignment]
+        self._devices = None  # type: ignore[assignment]
         self._num_workers = 0
 
         # Per-process request-id generator + lock.
