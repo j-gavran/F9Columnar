@@ -84,6 +84,7 @@ def _server_loop(
     to_numpy: bool,
     autocast_dtype: torch.dtype | None,
     sharing_strategy: str | None,
+    compile_kwargs: dict[str, Any] | None,
 ) -> None:
     """Main loop running in the GPU server process."""
     # Each process owns its own global tensor-sharing strategy, so the server
@@ -107,6 +108,12 @@ def _server_loop(
 
     for key, model in models.items():
         models[key] = model.to(device).eval()
+
+    if compile_kwargs is not None:
+        for key in list(models):
+            models[key] = torch.compile(models[key], **compile_kwargs)
+
+        logging.info(f"Inference server compiled {len(models)} model(s) on {device}.")
 
     if use_autocast:
         logging.info(f"Inference server starting on {device} (autocast={autocast_dtype}).")
@@ -182,6 +189,7 @@ class InferenceServer:
         multiprocessing_context: str | None = None,
         autocast_dtype: torch.dtype | None = None,
         sharing_strategy: str | None = None,
+        compile_kwargs: dict[str, Any] | None = None,
     ) -> None:
         """GPU inference server for multiprocessing environments.
 
@@ -246,6 +254,12 @@ class InferenceServer:
             leaves torch's default (`"file_descriptor"`). Set `"file_system"` if
             you hit "Too many open files" when many tensors flow through the
             queues at high `num_workers`.
+        compile_kwargs : dict or None
+            If not None, wrap each served model in `torch.compile(model, **compile_kwargs)`
+            inside the server process, after it is moved to the device, so compilation targets
+            the inference device. Pass `{}` to compile with defaults, or e.g.
+            `{"fullgraph": True, "dynamic": True}`. The graph is built lazily on the first
+            forward. Default None (no compilation).
         """
         ctx: Any = mp.get_context(multiprocessing_context)
 
@@ -266,6 +280,7 @@ class InferenceServer:
         self._to_numpy = to_numpy
         self._autocast_dtype = autocast_dtype
         self._sharing_strategy = sharing_strategy
+        self._compile_kwargs = compile_kwargs
         self._server_id = server_id
         self._owner_pid = os.getpid()
         self._ctx = ctx
@@ -335,6 +350,7 @@ class InferenceServer:
                         self._to_numpy,
                         self._autocast_dtype,
                         self._sharing_strategy,
+                        self._compile_kwargs,
                     ),
                     daemon=True,
                 )
