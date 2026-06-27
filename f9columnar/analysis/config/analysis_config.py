@@ -310,8 +310,8 @@ class PlotConfig(BaseConfig):
     hist_bins: int | None = None
     hist_range: tuple[float, float] | None = None
     hist_edges: list[float] | np.ndarray | None = None
-    underflow: bool = True
-    overflow: bool = True
+    underflow: bool = False
+    overflow: bool = False
     xlabel: str | None = None
     ylabel: str | None = None
     title: str | None = None

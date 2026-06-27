@@ -137,6 +137,38 @@ class MergedHistsPlotter:
 
         return new_h
 
+    @staticmethod
+    def _fold_flow_into_edges(h: hist.Hist, fold_under: bool, fold_over: bool) -> None:
+        """Fold under/overflow content into the first/last visible bin in-place."""
+        if not hasattr(h, "axes") or len(h.axes) != 1:
+            return
+
+        axis = h.axes[0]
+        fold_under = fold_under and axis.traits.underflow
+        fold_over = fold_over and axis.traits.overflow
+        if not (fold_under or fold_over):
+            return
+
+        view = h.view(flow=True)
+        if len(view) <= 2:
+            return
+
+        field_names = view.dtype.names
+
+        def _add(src: int, dst: int) -> None:
+            if field_names is None:
+                view[dst] += view[src]
+                view[src] = 0
+            else:
+                for field in field_names:
+                    view[field][dst] += view[field][src]
+                    view[field][src] = 0
+
+        if fold_under:
+            _add(0, 1)
+        if fold_over:
+            _add(-1, -2)
+
     def plot(
         self,
         variable: str,
@@ -210,6 +242,17 @@ class MergedHistsPlotter:
         if plot_config.data_only:
             mc_names, mc_hists = [], []
             signals_hists.clear()
+
+        # fold out-of-range content into the first/last visible bin
+        fold_under = not plot_config.underflow
+        fold_over = not plot_config.overflow
+        if fold_under or fold_over:
+            for hists_dict in (data_hists, signals_hists):
+                for key in hists_dict:
+                    self._fold_flow_into_edges(hists_dict[key], fold_under, fold_over)
+
+            for mc_hist in mc_hists:
+                self._fold_flow_into_edges(mc_hist, fold_under, fold_over)
 
         # minimum-statistics rebinning: N_eff on the summed background and/or
         # a minimum signal+background yield per bin
@@ -358,10 +401,15 @@ class MergedHistsPlotter:
                     histtype="step",
                 )
 
-        # overlay underflow/overflow flow-bin contents on the main panel
+        # overlay the under/overflow as a separate bin just outside the axis
         ref_hist = mc_hists[0] if has_mc else (data_hists["data"] if has_data else None)
-        if ref_hist is not None:
-            main_axis_edges = np.asarray(ref_hist.axes[0].edges, dtype=float)
+        ref_axis = ref_hist.axes[0] if ref_hist is not None else None
+
+        show_under = plot_config.underflow and ref_axis is not None and ref_axis.traits.underflow
+        show_over = plot_config.overflow and ref_axis is not None and ref_axis.traits.overflow
+
+        if ref_axis is not None and (show_under or show_over):
+            main_axis_edges = np.asarray(ref_axis.edges, dtype=float)
             main_left_extend = main_axis_edges[1] - main_axis_edges[0]
             main_right_extend = main_axis_edges[-1] - main_axis_edges[-2]
             main_under_x = main_axis_edges[0] - main_left_extend
@@ -373,7 +421,8 @@ class MergedHistsPlotter:
                     vals_full = np.asarray(h.values(flow=True), dtype=float)
                     under_val = float(vals_full[0])
                     over_val = float(vals_full[-1])
-                    if under_val != 0.0:
+
+                    if show_under and under_val != 0.0:
                         ax.bar(
                             main_under_x,
                             under_val,
@@ -385,7 +434,7 @@ class MergedHistsPlotter:
                             linewidth=0.3,
                             zorder=2,
                         )
-                    if over_val != 0.0:
+                    if show_over and over_val != 0.0:
                         ax.bar(
                             main_over_x,
                             over_val,
@@ -406,7 +455,7 @@ class MergedHistsPlotter:
                     sig_under = float(sig_vals_full[0])
                     sig_over = float(sig_vals_full[-1])
                     sig_col = signal_colors[sig_name]
-                    if sig_under != 0.0:
+                    if show_under and sig_under != 0.0:
                         ax.bar(
                             main_under_x,
                             sig_under,
@@ -417,7 +466,7 @@ class MergedHistsPlotter:
                             linewidth=1.2,
                             zorder=3,
                         )
-                    if sig_over != 0.0:
+                    if show_over and sig_over != 0.0:
                         ax.bar(
                             main_over_x,
                             sig_over,
@@ -437,10 +486,13 @@ class MergedHistsPlotter:
                 except (AttributeError, TypeError):
                     data_var_full = np.maximum(data_vals_full, 0.0)
 
-                for flow_idx, x_left, x_width in (
-                    (0, main_under_x, main_left_extend),
-                    (-1, main_over_x, main_right_extend),
-                ):
+                flow_specs: list[tuple[int, float, float]] = []
+                if show_under:
+                    flow_specs.append((0, main_under_x, main_left_extend))
+                if show_over:
+                    flow_specs.append((-1, main_over_x, main_right_extend))
+
+                for flow_idx, x_left, x_width in flow_specs:
                     val = float(data_vals_full[flow_idx])
                     if val == 0.0:
                         continue
@@ -455,9 +507,11 @@ class MergedHistsPlotter:
                         zorder=4,
                     )
 
-            # extend the main panel so the flow-bin overlays stay in view
-            # (user-supplied `plot_config.xlim` below still overrides this)
-            ax.set_xlim(main_under_x, main_over_x + main_right_extend)
+            # extend the main panel so the visible flow-bin overlays stay in view, only on
+            # the sides actually drawn (user-supplied `plot_config.xlim` below still wins)
+            left_xlim = main_under_x if show_under else main_axis_edges[0]
+            right_xlim = (main_over_x + main_right_extend) if show_over else main_axis_edges[-1]
+            ax.set_xlim(left_xlim, right_xlim)
 
         legend_fontsize = float(ax.yaxis.label.get_size()) * 0.39
         ax.legend(loc="upper right", ncol=2, fontsize=legend_fontsize)

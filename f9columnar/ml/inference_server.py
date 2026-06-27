@@ -103,6 +103,10 @@ def _server_loop(
 
     if use_cuda:
         torch.cuda.set_device(device)
+        # set_float32_matmul_precision is a process-global, and a forkserver/spawn
+        # server child does not inherit it from the parent, so re-apply it here to
+        # let float32 matmuls use TF32 tensor cores (faster, silences the inductor warning).
+        torch.set_float32_matmul_precision("high")
 
     use_autocast = use_cuda and autocast_dtype is not None
 
@@ -112,13 +116,6 @@ def _server_loop(
     if compile_kwargs is not None:
         for key in list(models):
             models[key] = torch.compile(models[key], **compile_kwargs)
-
-        logging.info(f"Inference server compiled {len(models)} model(s) on {device}.")
-
-    if use_autocast:
-        logging.info(f"Inference server starting on {device} (autocast={autocast_dtype}).")
-    else:
-        logging.info(f"Inference server starting on {device} (autocast disabled).")
 
     def _resolve_response_queue(worker_id: int | None) -> mp.Queue:
         if worker_id is not None and worker_id in response_queues:
@@ -173,8 +170,6 @@ def _server_loop(
             q_.cancel_join_thread()
         except Exception:
             pass
-
-    logging.info(f"Inference server on {device} shut down.")
 
 
 class InferenceServer:
@@ -373,6 +368,9 @@ class InferenceServer:
 
         pids = [p.pid for p in self._processes]
         logging.info(f"Inference server '{self._server_id}' started (pids={pids}, devices={self._devices}).")
+
+        if self._compile_kwargs is not None:
+            logging.info(f"Inference server '{self._server_id}' will torch.compile models with {self._compile_kwargs}.")
 
     @staticmethod
     def _get_worker_id() -> int | None:
