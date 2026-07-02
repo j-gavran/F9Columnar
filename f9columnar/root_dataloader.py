@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import copy
 import logging
-import math
 import multiprocessing as mp
 import os
 import re
@@ -423,34 +422,132 @@ class UprootIteratorsDfMaker:
 
         return pd.DataFrame(worker_df)
 
-    def _resolve_per_partition_step_size(self, root_files: RootFiles) -> dict[str, int] | None:
-        """Per-partition step_size that yields equal chunk count across partitions."""
-        if not self.equalize_partition_chunks or self.partitions is None:
-            return None
+    def _equalize_target_chunks(self, partition_events: dict[str, int], partition_file_counts: dict[str, int]) -> int:
+        """Number of chunks every partition is split into so `max_size` never skips."""
+        min_events = min(partition_events.values())
+        max_files = max(partition_file_counts.values())
+        target = max(max(1, min_events // max(self.step_size, 1)), max_files, self.num_workers)
 
+        if target > min_events:
+            raise ValueError(
+                "equalize_partition_chunks: cannot split the smallest partition "
+                f"({min_events} events) into {target} non-empty chunks. "
+                "Use fewer files per partition, fewer workers/ranks, or a smaller step_size."
+            )
+
+        return target
+
+    @staticmethod
+    def _distribute_chunk_counts(file_events: list[int], target: int) -> list[int]:
+        if target < len(file_events):
+            raise RuntimeError(
+                f"equalize_partition_chunks: chunk distribution infeasible "
+                f"(target={target} < files={len(file_events)})."
+            )
+        counts = [1] * len(file_events)
+        for _ in range(target - len(file_events)):
+            best_idx, best_avg = -1, -1.0
+            for i, events in enumerate(file_events):
+                if counts[i] >= events:  # one chunk per event already: cannot split this file further
+                    continue
+
+                avg = events / counts[i]
+                if avg > best_avg:
+                    best_avg, best_idx = avg, i
+            if best_idx < 0:
+                raise RuntimeError("equalize_partition_chunks: chunk distribution infeasible.")
+
+            counts[best_idx] += 1
+
+        return counts
+
+    @staticmethod
+    def _split_range(start: int, stop: int, count: int) -> list[tuple[int, int]]:
+        """Split [start, stop) into `count` contiguous, near-equal, non-empty chunks (the
+        first `remainder` chunks are one event larger). Requires 1 <= count <= stop - start;
+        a larger count would yield empty chunks, so it raises instead."""
+        if not 1 <= count <= stop - start:
+            raise RuntimeError(
+                f"equalize_partition_chunks: cannot split [{start}, {stop}) into {count} non-empty chunks."
+            )
+        base, remainder = divmod(stop - start, count)
+        chunks: list[tuple[int, int]] = []
+        edge = start
+        for i in range(count):
+            size = base + (1 if i < remainder else 0)
+            chunks.append((edge, edge + size))
+            edge += size
+        return chunks
+
+    def _make_equalized_split(self, root_files: RootFiles) -> pd.DataFrame:
+        """`step_size_split` for equalize_partition_chunks=True."""
+        partition_files: dict[str, list[str]] = {}
         partition_events: dict[str, int] = {}
-        for root_file, num_entries in root_files.num_entries_dct.items():
-            partition = root_files.partition_dct.get(root_file)
+
+        for root_file in root_files.num_entries_dct:
+            partition = self.partition_dct.get(root_file)
             if partition is None:
                 continue
+            start, stop = self.entry_ranges_dct[root_file]
+            partition_files.setdefault(partition, []).append(root_file)
+            partition_events[partition] = partition_events.get(partition, 0) + (stop - start)
 
-            partition_events[partition] = partition_events.get(partition, 0) + int(num_entries)
+        worker_df: dict[str, list] = {
+            "worker_id": [],
+            "file": [],
+            "start": [],
+            "stop": [],
+            "step_size": [],
+            "partition": [],
+        }
 
         if not partition_events:
-            return None
+            return pd.DataFrame(worker_df)  # nothing matched -> downstream returns None
 
-        min_events = min(partition_events.values())
-        target_chunks = max(1, min_events // max(self.step_size, 1))
+        if isinstance(self.partitions, dict):
+            missing = set(self.partitions) - set(partition_events)
+            if missing:
+                raise ValueError(
+                    f"equalize_partition_chunks: declared partition(s) {sorted(missing)} matched no surviving files"
+                )
 
-        per_partition_step_size: dict[str, int] = {}
-        for partition, events in partition_events.items():
-            per_partition_step_size[partition] = max(1, math.ceil(events / target_chunks))
+        partition_file_counts = {p: len(files) for p, files in partition_files.items()}
+        target = self._equalize_target_chunks(partition_events, partition_file_counts)
 
-        return per_partition_step_size
+        check_total = 0
+        for partition, files in partition_files.items():
+            file_events = [self.entry_ranges_dct[f][1] - self.entry_ranges_dct[f][0] for f in files]
+            counts = self._distribute_chunk_counts(file_events, target)
+
+            chunk_idx = 0  # reset per partition -> identical worker distribution for every partition
+            for root_file, count in zip(files, counts):
+                range_start, range_stop = self.entry_ranges_dct[root_file]
+                for start, stop in self._split_range(range_start, range_stop, count):
+                    worker_df["worker_id"].append(chunk_idx % self.num_workers)
+                    worker_df["file"].append(f"{root_file}:{self.key}")
+                    worker_df["start"].append(start)
+                    worker_df["stop"].append(stop)
+                    worker_df["step_size"].append(stop - start)
+                    worker_df["partition"].append(partition)
+                    check_total += stop - start
+                    chunk_idx += 1
+
+            if chunk_idx != target:
+                raise ValueError(
+                    f"equalize_partition_chunks: partition {partition!r} produced {chunk_idx} "
+                    f"chunks, expected {target}."
+                )
+
+        if check_total != self.total_num_entries:
+            raise ValueError("Total number of entries does not match.")
+
+        return pd.DataFrame(worker_df)
 
     def _make_step_size_split(self) -> pd.DataFrame:
         root_files = self._prepare_root_files()
-        partition_step_size = self._resolve_per_partition_step_size(root_files)
+
+        if self.equalize_partition_chunks and self.partitions is not None:
+            return self._make_equalized_split(root_files)
 
         worker_df: dict[str, list] = {
             "worker_id": [],
@@ -465,16 +562,9 @@ class UprootIteratorsDfMaker:
         for root_file in root_files.num_entries_dct:
             range_start, range_stop = self.entry_ranges_dct[root_file]
 
-            partition = self.partition_dct.get(root_file)
-            file_step_size = (
-                partition_step_size[partition]
-                if partition_step_size is not None and partition in partition_step_size
-                else self.step_size
-            )
-
             start = range_start
             while start < range_stop:
-                stop = min(start + file_step_size, range_stop)
+                stop = min(start + self.step_size, range_stop)
                 worker_df["worker_id"].append(chunk_idx % self.num_workers)
                 worker_df["file"].append(f"{root_file}:{self.key}")
                 worker_df["start"].append(start)
@@ -523,6 +613,9 @@ class UprootIteratorsDfMaker:
         return df
 
     def make(self) -> pd.DataFrame:
+        if self.equalize_partition_chunks and not self.step_size_split:
+            raise ValueError("equalize_partition_chunks=True requires step_size_split=True.")
+
         if self.step_size_split:
             df = self._make_step_size_split()
         else:
@@ -1014,18 +1107,20 @@ class PartitionedRootConfig:
     partition_drop_last_batch : bool, default False
         Whether to drop the last batch if it is smaller than the specified batch size.
     equalize_partition_chunks : bool, default False
-        If True, derive a per-partition `step_size` so that every partition
-        produces ~the same number of chunks: the smallest partition keeps
-        the configured `step_size` and larger partitions use proportionally
-        larger step_sizes. Requires `partition_mode='max_size'` (raises
-        otherwise): every partition exhausts on the same round, so every
-        batch contains every class for the entire epoch with no event
-        repetition. Per-partition chunks return events proportional to the
-        partition's natural size, so per-batch class proportions match the
-        natural distribution - a loss-side `class_weights` term then
-        compensates correctly. The other two `partition_mode` values are
-        rejected because equalization neutralizes their distinguishing
-        behavior (cycling never triggers, min_size never stops early). Only
+        If True, split every partition into exactly the same number of chunks
+        (`target = max(max(1, min_events // max(step_size, 1)), max_files_in_any_partition,
+        num_workers)`, capped at the smallest partition's event count) and assign
+        chunks to workers with a per-partition round robin, so within every (rank, worker)
+        slice all partitions have equal chunk counts. Requires
+        `partition_mode='max_size'` (raises otherwise): every partition then
+        exhausts on the same round, so every batch contains every class for the
+        entire epoch with no imbalanced tail and no event repetition. Chunk event
+        counts stay proportional to each partition's natural size, so per-batch
+        class proportions match the natural distribution - a loss-side
+        `class_weights` term then compensates correctly. The other two
+        `partition_mode` values are rejected because equalization neutralizes
+        their distinguishing behavior (with equal counts cycling never triggers
+        and min_size never stops early - all three modes become identical). Only
         used on the `step_size_split=True` path.
     """
 

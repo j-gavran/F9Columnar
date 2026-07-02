@@ -291,39 +291,53 @@ class TestRootSharding:
         assert _covered_entries(df2a) | _covered_entries(df2b) == baseline
         assert not (_covered_entries(df2a) & _covered_entries(df2b))
 
-    def test_equalize_partition_empty_guard_raises(self) -> None:
-        """A partition smaller than step_size produces 1 chunk total - under
-        world_size=2 one rank gets it, the other gets zero of that partition.
-        The guard must fire."""
+    def test_equalize_num_workers_floor_prevents_rank_starvation(self) -> None:
+        """The equalize target is floored at num_workers (= local * world_size), so every DDP
+        rank gets >=1 chunk of every partition instead of a low rank hoarding all chunks and
+        starving a high rank (a silent DDP hang). A config that used to starve now builds
+        symmetrically on all ranks; a genuinely infeasible one (a partition with fewer events
+        than num_workers) fails COLLECTIVELY with the same clear ValueError on every rank."""
+        # (A) tiny partition (10 events) that previously yielded a single chunk -> now split
+        #     into num_workers(=2) chunks, so BOTH ranks see BOTH partitions (no starvation).
         file_sizes = [("/tmp/big.root", 1000), ("/tmp/tiny.root", 10)]
         partition_dct = {"/tmp/big.root": "big", "/tmp/tiny.root": "tiny"}
         partitions = {"big": [r"^big\.root$"], "tiny": [r"^tiny\.root$"]}
 
         with _patch_prepare(file_sizes, partition_dct=partition_dct):
-            failed = []
             for rank in (0, 1):
-                try:
+                df = _make_root_maker(
+                    file_sizes,
+                    rank=rank,
+                    world_size=2,
+                    step_size=50,
+                    num_workers=1,
+                    step_size_split=True,
+                    partitions=partitions,
+                    equalize_partition_chunks=True,
+                ).make()
+                assert set(df["partition"].dropna().unique()) == {"big", "tiny"}, (
+                    f"rank {rank} missing a partition: {sorted(df['partition'].dropna().unique())}"
+                )
+
+        # (B) a partition with fewer events (1) than num_workers (2) cannot be split into
+        #     num_workers non-empty chunks -> a rank-independent ValueError on EVERY rank.
+        file_sizes_b = [("/tmp/big.root", 1000), ("/tmp/one.root", 1)]
+        partition_dct_b = {"/tmp/big.root": "big", "/tmp/one.root": "one"}
+        partitions_b = {"big": [r"^big\.root$"], "one": [r"^one\.root$"]}
+
+        with _patch_prepare(file_sizes_b, partition_dct=partition_dct_b):
+            for rank in (0, 1):
+                with pytest.raises(ValueError, match="cannot split the smallest partition"):
                     _make_root_maker(
-                        file_sizes,
+                        file_sizes_b,
                         rank=rank,
                         world_size=2,
                         step_size=50,
                         num_workers=1,
                         step_size_split=True,
-                        partitions=partitions,
+                        partitions=partitions_b,
                         equalize_partition_chunks=True,
                     ).make()
-                except RuntimeError as e:
-                    failed.append((rank, str(e)))
-
-        # At least one rank must raise (the one that lost the tiny partition's only chunk
-        # gets a different empty set than the one that lost big - both scenarios are
-        # acceptable, but the guard must catch at least one).
-        assert failed, "guard did not fire on any rank"
-        for rank, msg in failed:
-            assert "equalize_partition_chunks=True" in msg
-            assert f"Rank {rank}/2" in msg
-            assert "zero chunks for partition" in msg
 
     def test_missing_partition_guard_fires_without_equalize(self) -> None:
         """step_size_split=False clusters whole partitions onto separate global

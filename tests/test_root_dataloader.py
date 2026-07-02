@@ -1,7 +1,9 @@
 import os
 import re
+from unittest.mock import patch
 
 import awkward as ak
+import pandas as pd
 import pytest
 from f9columnar.ak_collate_fn import CollateConfig
 from f9columnar.dataset_builder import RootPhysicsDataset
@@ -10,6 +12,7 @@ from f9columnar.processors_collection import ProcessorsCollection, decorate_bran
 from f9columnar.root_dataloader import (
     PartitionedRootConfig,
     PartitionedRootLoaderIterator,
+    RootFiles,
     RootLoaderIterator,
     UprootIteratorsDfMaker,
     get_root_dataloader,
@@ -690,3 +693,563 @@ def test_max_size_cycle_yields_all_events_of_chunk_longest_partition(simple_ntup
 
     # the chunk-longest partition does exactly one full pass: all its events, once
     assert it._yielded_events[longest] == int(events_by_p[longest])
+
+
+# ---------------------------------------------------------------------------
+# equalize_partition_chunks: exact-equal chunk counts -> max_size has no
+# imbalanced tail. Fix for the per-epoch grad spike caused by max_size skipping
+# partitions that exhaust a chunk early (ceil-rounding + uneven worker split).
+# ---------------------------------------------------------------------------
+
+DfMaker = UprootIteratorsDfMaker
+
+
+def _build_equalize_spec(
+    partition_events_map: dict[str, list[int]],
+) -> tuple[list[tuple[str, int]], dict[str, str], dict[str, list[str]]]:
+    """From {partition: [events_per_file, ...]} build (file_sizes, partition_dct, partitions)
+    with basenames that the partition regexes match exactly."""
+    file_sizes: list[tuple[str, int]] = []
+    partition_dct: dict[str, str] = {}
+    partitions: dict[str, list[str]] = {}
+    for pname, sizes in partition_events_map.items():
+        patterns: list[str] = []
+        for i, n in enumerate(sizes):
+            fname = f"/tmp/{pname}__{i}.root"
+            file_sizes.append((fname, n))
+            partition_dct[fname] = pname
+            patterns.append(rf"^{pname}__{i}\.root$")
+        partitions[pname] = patterns
+    return file_sizes, partition_dct, partitions
+
+
+def _patch_equalize_prepare(file_sizes: list[tuple[str, int]], partition_dct: dict[str, str]):
+    """Stub `_prepare_root_files` with synthetic metadata (no real ROOT I/O), mirroring
+    the real method's side-effects (same pattern as tests/test_dataloader_ddp.py)."""
+    total = sum(n for _, n in file_sizes)
+
+    def stub(self: UprootIteratorsDfMaker) -> RootFiles:
+        rf = RootFiles(file_names=[f for f, _ in file_sizes], key="tree")
+        rf.num_entries_dct = dict(file_sizes)
+        rf.entry_ranges_dct = {f: (0, n) for f, n in file_sizes}
+        rf.partition_dct = dict(partition_dct)
+        rf.total_num_entries = total
+        self.total_num_entries = total
+        self.entry_ranges_dct = rf.entry_ranges_dct
+        self.all_num_entries_dct = rf.num_entries_dct
+        self.partition_dct = rf.partition_dct
+        return rf
+
+    return patch.object(UprootIteratorsDfMaker, "_prepare_root_files", stub)
+
+
+def _equalize_df(
+    file_sizes: list[tuple[str, int]],
+    partition_dct: dict[str, str],
+    partitions: dict[str, list[str]],
+    step_size: int,
+    num_workers: int,
+    rank: int = 0,
+    world_size: int = 1,
+) -> pd.DataFrame:
+    with _patch_equalize_prepare(file_sizes, partition_dct):
+        maker = UprootIteratorsDfMaker(
+            "test",
+            [f for f, _ in file_sizes],
+            "tree",
+            step_size=step_size,
+            num_workers=num_workers,
+            step_size_split=True,
+            partitions=partitions,
+            equalize_partition_chunks=True,
+            rank=rank,
+            world_size=world_size,
+        )
+        return maker.make()
+
+
+def _assert_no_tail(df: pd.DataFrame, num_workers: int, all_partitions: set[str]) -> None:
+    """The no-tail invariant: within EVERY (non-empty) worker slice, all partitions are
+    present with the SAME chunk count. max_size then never skips -> no imbalanced tail."""
+    for w in range(num_workers):
+        wdf = df[df["worker_id"] == w]
+        if len(wdf) == 0:
+            continue
+        counts = wdf.groupby("partition").size().to_dict()
+        assert set(counts) == all_partitions, f"worker {w}: missing partitions, got {counts}"
+        assert len(set(counts.values())) == 1, f"worker {w}: unequal partition chunk counts {counts}"
+
+
+def _assert_full_coverage(df: pd.DataFrame, file_sizes: list[tuple[str, int]]) -> None:
+    """Every event of every file is read exactly once (no loss, no duplication)."""
+    covered: set[tuple[str, int]] = set()
+    for _, r in df.iterrows():
+        f = str(r["file"]).rsplit(":", 1)[0]
+        for e in range(int(r["start"]), int(r["stop"])):
+            key = (f, e)
+            assert key not in covered, f"duplicate coverage of {key}"
+            covered.add(key)
+    assert len(covered) == sum(n for _, n in file_sizes)
+
+
+# ---- pure allocator unit tests --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "file_events,target",
+    [
+        ([100], 1),
+        ([100], 5),
+        ([100], 100),
+        ([10, 20, 30], 3),
+        ([10, 20, 30], 10),
+        ([10, 20, 30], 60),
+        ([1, 1, 1, 1], 4),
+        ([5, 5], 7),
+        ([1000, 10, 10], 8),
+        ([10000] * 8, 8),
+        ([10000] * 8, 39),
+        ([20000, 20000], 8),
+        ([3, 7, 1000], 3),
+        ([3, 7, 1000], 1010),
+    ],
+)
+def test_distribute_chunk_counts_invariants(file_events: list[int], target: int) -> None:
+    counts = DfMaker._distribute_chunk_counts(file_events, target)
+    assert len(counts) == len(file_events)
+    assert sum(counts) == target
+    assert all(1 <= c <= e for c, e in zip(counts, file_events))
+
+
+@pytest.mark.parametrize(
+    "start,stop,count",
+    [(0, 100, 1), (0, 100, 7), (0, 100, 100), (5, 17, 4), (0, 10, 3), (100, 200, 6), (0, 1, 1)],
+)
+def test_split_range_invariants(start: int, stop: int, count: int) -> None:
+    chunks = DfMaker._split_range(start, stop, count)
+    assert len(chunks) == count
+    assert chunks[0][0] == start
+    assert chunks[-1][1] == stop
+    for i in range(1, len(chunks)):
+        assert chunks[i][0] == chunks[i - 1][1]  # contiguous
+    sizes = [b - a for a, b in chunks]
+    assert all(s >= 1 for s in sizes)  # non-empty
+    assert max(sizes) - min(sizes) <= 1  # near-equal
+
+
+def test_equalize_raises_when_partition_has_more_files_than_smallest_events() -> None:
+    # smallest partition has 5 events but another spans 20 files -> needs >=20 chunks,
+    # which the 5-event partition cannot match. Must fail loudly, not silently truncate.
+    file_sizes, partition_dct, partitions = _build_equalize_spec({"small": [5], "big": [10] * 20})
+    with pytest.raises(ValueError, match="cannot split the smallest partition"):
+        _equalize_df(file_sizes, partition_dct, partitions, step_size=50, num_workers=1)
+
+
+# ---- df-construction invariants across many layouts & worker counts --------
+
+_EQ_SPECS = [
+    {"data": [4200], "mc1": [1400], "mc2": [1600], "mc3": [2000]},  # single-file, unequal (nnsf-like)
+    {"small": [10000, 10000], "big": [10000] * 8},  # multi-file, target driven by file count
+    {"a": [1000], "b": [1000], "c": [1000]},  # equal single-file
+    {"a": [333], "b": [777], "c": [1000, 500]},  # uneven multi-file
+    {"solo": [12345]},  # single partition
+    {"x": [512, 512, 512], "y": [1500]},  # multi vs single file, similar totals
+]
+
+
+@pytest.mark.parametrize("num_workers", [1, 2, 3, 4, 6])
+@pytest.mark.parametrize("spec", _EQ_SPECS)
+def test_equalize_equal_counts_coverage_and_ratio(spec: dict[str, list[int]], num_workers: int) -> None:
+    file_sizes, partition_dct, partitions = _build_equalize_spec(spec)
+    step_size = 512
+    df = _equalize_df(file_sizes, partition_dct, partitions, step_size=step_size, num_workers=num_workers)
+
+    # (1) every partition has EXACTLY the same number of chunks == the expected target
+    #     (target is floored at min_events//step_size, max_files, AND num_workers)
+    min_events = min(sum(sizes) for sizes in spec.values())
+    max_files = max(len(sizes) for sizes in spec.values())
+    expected_target = max(max(1, min_events // step_size), max_files, num_workers)
+    counts_total = df.groupby("partition").size()
+    assert set(counts_total.index) == set(spec)
+    assert counts_total.nunique() == 1, f"unequal total chunk counts: {counts_total.to_dict()}"
+    assert int(counts_total.iloc[0]) == expected_target
+
+    # (2) no imbalanced tail: within every worker, all partitions have equal counts
+    _assert_no_tail(df, num_workers, set(spec))
+
+    # (3) all events read exactly once
+    _assert_full_coverage(df, file_sizes)
+
+    # (4) per-partition total events unchanged -> natural class proportions preserved
+    per_p = df.groupby("partition")["step_size"].sum().to_dict()
+    for p, sizes in spec.items():
+        assert per_p[p] == sum(sizes)
+
+
+@pytest.mark.parametrize("world_size", [2, 3])
+def test_equalize_ddp_shards_equal_per_worker_and_cover(world_size: int) -> None:
+    spec = {"data": [4200], "mc1": [1400], "mc2": [1600], "mc3": [2000], "mc4": [1800]}
+    file_sizes, partition_dct, partitions = _build_equalize_spec(spec)
+    num_workers = 2  # local workers per rank
+
+    shard_dfs = [
+        _equalize_df(
+            file_sizes, partition_dct, partitions, step_size=128, num_workers=num_workers, rank=r, world_size=world_size
+        )
+        for r in range(world_size)
+    ]
+
+    # union of ranks covers everything exactly once (disjoint + complete)
+    covered: set[tuple[str, int]] = set()
+    for df in shard_dfs:
+        for _, r in df.iterrows():
+            f = str(r["file"]).rsplit(":", 1)[0]
+            for e in range(int(r["start"]), int(r["stop"])):
+                assert (f, e) not in covered, "ranks overlap"
+                covered.add((f, e))
+    assert len(covered) == sum(n for _, n in file_sizes)
+
+    # within each rank's local workers, all partitions still have equal counts (no per-rank tail)
+    for df in shard_dfs:
+        assert df["worker_id"].max() < num_workers  # remapped to local range
+        _assert_no_tail(df, num_workers, set(spec))
+
+
+# ---- real-file ITERATION: max_size produces NO imbalanced round ------------
+
+
+def _make_equalized_worker_df(
+    simple_ntuples: FileDataset, partitions: dict[str, list[str]], step_size: int, num_workers: int = 1
+):
+    ordered_files, _ = _split_files_for_partitions(simple_ntuples.files)
+    df_maker = UprootIteratorsDfMaker(
+        name=simple_ntuples.name,
+        files=ordered_files,
+        key=simple_ntuples.key,
+        step_size=step_size,
+        num_workers=num_workers,
+        step_size_split=True,
+        partitions=partitions,
+        equalize_partition_chunks=True,
+    )
+    return df_maker.make()
+
+
+def test_equalize_max_size_every_round_has_all_partitions(simple_ntuples: FileDataset) -> None:
+    # THE tail fix: with equalize+max_size every concat round contains EVERY partition
+    # for the whole epoch (contrast test_partitioned_iterator_max_size, where counts vary).
+    _, partitions = _split_files_for_partitions(simple_ntuples.files)
+    worker_df = _make_equalized_worker_df(simple_ntuples, partitions, step_size=2**12)
+
+    # equalize => every partition has the same chunk count in the (single-worker) df
+    counts = worker_df.groupby("partition").size()
+    assert counts.nunique() == 1
+
+    it = PartitionedRootLoaderIterator(
+        name=simple_ntuples.name,
+        iterators_df=worker_df,
+        partitioned_config=PartitionedRootConfig(
+            partitions=partitions,
+            partition_mode="max_size",
+            shuffle_partitions=False,
+        ),
+        filter_name=_filter_pt_branches,
+    )
+
+    round_partition_counts = [len(reports) for _, reports in it]
+    assert len(round_partition_counts) > 0
+    assert set(round_partition_counts) == {len(partitions)}  # NO round is missing a partition
+
+
+def test_equalize_max_size_no_tail_per_worker(simple_ntuples: FileDataset) -> None:
+    _, partitions = _split_files_for_partitions(simple_ntuples.files)
+    worker_df = _make_equalized_worker_df(simple_ntuples, partitions, step_size=2**12, num_workers=3)
+
+    for w in sorted(worker_df["worker_id"].unique()):
+        wdf = worker_df[worker_df["worker_id"] == w].reset_index(drop=True)
+        it = PartitionedRootLoaderIterator(
+            name=simple_ntuples.name,
+            iterators_df=wdf,
+            partitioned_config=PartitionedRootConfig(
+                partitions=partitions,
+                partition_mode="max_size",
+                shuffle_partitions=False,
+            ),
+            filter_name=_filter_pt_branches,
+        )
+        round_counts = [len(reports) for _, reports in it]
+        assert set(round_counts) == {len(partitions)}, f"worker {w} has an imbalanced round"
+
+
+def test_equalize_max_size_yields_each_event_once(simple_ntuples: FileDataset) -> None:
+    _, partitions = _split_files_for_partitions(simple_ntuples.files)
+    worker_df = _make_equalized_worker_df(simple_ntuples, partitions, step_size=2**12)
+    expected_total = int(worker_df["step_size"].sum())
+
+    it = PartitionedRootLoaderIterator(
+        name=simple_ntuples.name,
+        iterators_df=worker_df,
+        partitioned_config=PartitionedRootConfig(
+            partitions=partitions,
+            partition_mode="max_size",
+            shuffle_partitions=False,
+        ),
+        filter_name=_filter_pt_branches,
+    )
+
+    total_events = sum(len(arrays) for arrays, _ in it)
+    assert total_events == expected_total == simple_ntuples.total_events
+
+
+def test_equalize_round_event_proportions_are_stable(simple_ntuples: FileDataset) -> None:
+    # every round's per-partition event fraction stays ~the natural proportion for the whole
+    # epoch (this is what keeps the density-ratio classifier's batch data:MC ratio constant).
+    _, partitions = _split_files_for_partitions(simple_ntuples.files)
+    worker_df = _make_equalized_worker_df(simple_ntuples, partitions, step_size=2**12)
+
+    per_p_total = worker_df.groupby("partition")["step_size"].sum()
+    natural = {p: per_p_total[p] / per_p_total.sum() for p in per_p_total.index}
+
+    it = PartitionedRootLoaderIterator(
+        name=simple_ntuples.name,
+        iterators_df=worker_df,
+        partitioned_config=PartitionedRootConfig(
+            partitions=partitions,
+            partition_mode="max_size",
+            shuffle_partitions=False,
+        ),
+        filter_name=_filter_pt_branches,
+    )
+
+    for _, reports in it:
+        events = {p: reports[p]["stop"] - reports[p]["start"] for p in reports}
+        total = sum(events.values())
+        for p in events:
+            assert abs(events[p] / total - natural[p]) < 0.05
+
+
+def test_equalize_max_size_with_batches_no_tail(simple_ntuples: FileDataset) -> None:
+    # end-to-end with partition_batch_size + shuffle_batch_partitions (the nnsf setup):
+    # all events read once, every full batch is partition_batch_size, drop-last only trims
+    # a partial final batch. No imbalanced tail can arise because every round is complete.
+    _, partitions = _split_files_for_partitions(simple_ntuples.files)
+    worker_df = _make_equalized_worker_df(simple_ntuples, partitions, step_size=2**12)
+    expected_total = int(worker_df["step_size"].sum())
+    partition_batch_size = 2048
+
+    it = PartitionedRootLoaderIterator(
+        name=simple_ntuples.name,
+        iterators_df=worker_df,
+        partitioned_config=PartitionedRootConfig(
+            partitions=partitions,
+            partition_mode="max_size",
+            shuffle_partitions=True,
+            partition_batch_size=partition_batch_size,
+            shuffle_batch_partitions=True,
+            partition_drop_last_batch=False,
+        ),
+        filter_name=_filter_pt_branches,
+        shuffle_seed=7,
+    )
+
+    batch_sizes = [len(arrays) for arrays, _ in it]
+    assert sum(batch_sizes) == expected_total
+    assert all(b == partition_batch_size for b in batch_sizes[:-1])
+    assert batch_sizes[-1] <= partition_batch_size
+
+
+# ---- hardening: allocator guards, no-op guard, missing class, custom ranges ----
+
+
+def test_distribute_chunk_counts_raises_when_target_below_file_count() -> None:
+    # target < num files: an empty greedy loop would silently return sum != target -> must raise
+    with pytest.raises(RuntimeError, match="infeasible"):
+        DfMaker._distribute_chunk_counts([10, 20, 30], 2)
+
+
+def test_distribute_chunk_counts_raises_when_target_exceeds_total_events() -> None:
+    with pytest.raises(RuntimeError, match="infeasible"):
+        DfMaker._distribute_chunk_counts([2, 3], 10)
+
+
+@pytest.mark.parametrize("start,stop,count", [(0, 3, 5), (0, 10, 0), (5, 5, 1), (0, 10, -1)])
+def test_split_range_raises_on_bad_count(start: int, stop: int, count: int) -> None:
+    # count > events would yield empty chunks; count < 1 is nonsense -> both must raise
+    with pytest.raises(RuntimeError, match="cannot split"):
+        DfMaker._split_range(start, stop, count)
+
+
+def test_equalize_requires_step_size_split() -> None:
+    # equalize is only wired into the step_size_split path; the combination must fail loudly
+    # rather than silently no-op (which would reintroduce the imbalanced tail).
+    fs, pdct, parts = _build_equalize_spec({"a": [1000], "b": [1000]})
+    with _patch_equalize_prepare(fs, pdct):
+        maker = UprootIteratorsDfMaker(
+            "t",
+            [f for f, _ in fs],
+            "tree",
+            step_size=100,
+            num_workers=1,
+            step_size_split=False,
+            partitions=parts,
+            equalize_partition_chunks=True,
+        )
+        with pytest.raises(ValueError, match="requires step_size_split=True"):
+            maker.make()
+
+
+def test_equalize_raises_on_declared_partition_with_no_files() -> None:
+    # partition "b" is declared but matches no surviving file -> a whole class would silently
+    # vanish from every batch; must raise.
+    file_sizes = [("/tmp/a__0.root", 1000)]
+    partition_dct = {"/tmp/a__0.root": "a"}
+    partitions = {"a": [r"^a__0\.root$"], "b": [r"^b__0\.root$"]}
+    with pytest.raises(ValueError, match="matched no surviving files"):
+        _equalize_df(file_sizes, partition_dct, partitions, step_size=100, num_workers=1)
+
+
+def test_equalize_respects_custom_entry_ranges() -> None:
+    # nonzero-start sub-ranges (file_entry_ranges): chunks must stay inside each file's
+    # requested [start,stop) and cover exactly it, using the range width (not file totals).
+    entry_ranges = {"/tmp/a__0.root": (100, 600), "/tmp/b__0.root": (200, 900)}  # widths 500, 700
+    partition_dct = {"/tmp/a__0.root": "a", "/tmp/b__0.root": "b"}
+    partitions = {"a": [r"^a__0\.root$"], "b": [r"^b__0\.root$"]}
+    total = sum(hi - lo for lo, hi in entry_ranges.values())
+
+    def stub(self: UprootIteratorsDfMaker) -> RootFiles:
+        rf = RootFiles(file_names=list(entry_ranges), key="tree")
+        rf.num_entries_dct = {f: hi - lo for f, (lo, hi) in entry_ranges.items()}
+        rf.entry_ranges_dct = dict(entry_ranges)
+        rf.partition_dct = dict(partition_dct)
+        rf.total_num_entries = total
+        self.total_num_entries = total
+        self.entry_ranges_dct = rf.entry_ranges_dct
+        self.all_num_entries_dct = rf.num_entries_dct
+        self.partition_dct = rf.partition_dct
+        return rf
+
+    with patch.object(UprootIteratorsDfMaker, "_prepare_root_files", stub):
+        maker = UprootIteratorsDfMaker(
+            "t",
+            list(entry_ranges),
+            "tree",
+            step_size=100,
+            num_workers=2,
+            step_size_split=True,
+            partitions=partitions,
+            equalize_partition_chunks=True,
+        )
+        df = maker.make()
+
+    for _, r in df.iterrows():
+        f = str(r["file"]).rsplit(":", 1)[0]
+        lo, hi = entry_ranges[f]
+        assert lo <= int(r["start"]) < int(r["stop"]) <= hi  # within the requested sub-range
+    per_p = df.groupby("partition")["step_size"].sum().to_dict()
+    assert per_p["a"] == 500 and per_p["b"] == 700  # widths, not file totals
+    assert df.groupby("partition").size().nunique() == 1  # equal chunk counts
+    _assert_full_coverage(df, [(f, hi - lo) for f, (lo, hi) in entry_ranges.items()])
+
+
+def test_equalize_num_workers_floor_leaves_no_idle_worker() -> None:
+    # when the natural target would be < num_workers, the floor raises it so every worker gets
+    # >= 1 chunk of every partition (no idle worker; under DDP no starved rank).
+    fs, pdct, parts = _build_equalize_spec({"a": [1000], "b": [1000]})
+    num_workers = 4
+    df = _equalize_df(fs, pdct, parts, step_size=2000, num_workers=num_workers)  # base target would be 1
+    assert set(df["worker_id"].unique()) == set(range(num_workers))
+    assert int(df.groupby("partition").size().iloc[0]) >= num_workers
+    _assert_no_tail(df, num_workers, {"a", "b"})
+
+
+# ---- contrast: equalize FIXES a tail the non-equalize path actually has --------
+
+
+def test_equalize_fixes_tail_that_non_equalize_path_has(simple_ntuples: FileDataset) -> None:
+    _, partitions = _split_files_for_partitions(simple_ntuples.files)
+    ordered_files, _ = _split_files_for_partitions(simple_ntuples.files)
+
+    def round_partition_counts(equalize: bool) -> list[int]:
+        df = UprootIteratorsDfMaker(
+            name=simple_ntuples.name,
+            files=ordered_files,
+            key=simple_ntuples.key,
+            step_size=2**12,
+            num_workers=1,
+            step_size_split=True,
+            partitions=partitions,
+            equalize_partition_chunks=equalize,
+        ).make()
+        it = PartitionedRootLoaderIterator(
+            name=simple_ntuples.name,
+            iterators_df=df,
+            partitioned_config=PartitionedRootConfig(
+                partitions=partitions, partition_mode="max_size", shuffle_partitions=False
+            ),
+            filter_name=_filter_pt_branches,
+        )
+        return [len(reports) for _, reports in it]
+
+    off = round_partition_counts(False)
+    on = round_partition_counts(True)
+    assert min(off) < len(partitions)  # baseline genuinely HAS an imbalanced tail
+    assert set(on) == {len(partitions)}  # equalize removes it entirely
+
+
+# ---- integration: real per-worker filter + per-epoch reshuffle (no multiprocessing) ----
+
+
+def test_equalize_root_iterable_dataset_two_epochs_no_tail(simple_ntuples: FileDataset) -> None:
+    from f9columnar.root_dataloader import RootIterableDataset
+
+    _, partitions = _split_files_for_partitions(simple_ntuples.files)
+    worker_df = _make_equalized_worker_df(simple_ntuples, partitions, step_size=2**12, num_workers=1)
+    cfg = PartitionedRootConfig(partitions=partitions, partition_mode="max_size", shuffle_partitions=True)
+    ds = RootIterableDataset(
+        name=simple_ntuples.name,
+        worker_iterators_df=worker_df,
+        partitioned_config=cfg,
+        filter_name=_filter_pt_branches,
+        base_seed=0,
+    )
+    # worker_info is None here -> worker_id 0; _resolve_epoch advances each __iter__ (reshuffle)
+    for epoch in range(2):
+        it = iter(ds)
+        round_counts, total = [], 0
+        for arrays, reports in it:
+            round_counts.append(len(reports))
+            total += len(arrays)
+        assert set(round_counts) == {len(partitions)}, f"epoch {epoch}: imbalanced round"
+        assert total == simple_ntuples.total_events
+
+
+def test_equalize_root_iterable_dataset_per_worker_no_tail(simple_ntuples: FileDataset) -> None:
+    from unittest.mock import MagicMock
+
+    from f9columnar.root_dataloader import RootIterableDataset
+
+    _, partitions = _split_files_for_partitions(simple_ntuples.files)
+    num_workers = 3
+    worker_df = _make_equalized_worker_df(simple_ntuples, partitions, step_size=2**12, num_workers=num_workers)
+    cfg = PartitionedRootConfig(partitions=partitions, partition_mode="max_size", shuffle_partitions=True)
+    ds = RootIterableDataset(
+        name=simple_ntuples.name,
+        worker_iterators_df=worker_df,
+        partitioned_config=cfg,
+        filter_name=_filter_pt_branches,
+        base_seed=0,
+    )
+
+    total = 0
+    for wid in range(num_workers):
+        info = MagicMock()
+        info.id = wid
+        with patch("torch.utils.data.get_worker_info", return_value=info):
+            it = iter(ds)
+            round_counts = []
+            for arrays, reports in it:
+                round_counts.append(len(reports))
+                total += len(arrays)
+        # each worker's slice is internally balanced -> every round has all partitions
+        assert set(round_counts) == {len(partitions)}, f"worker {wid}: imbalanced round"
+    assert total == simple_ntuples.total_events  # union of workers == all events, once
