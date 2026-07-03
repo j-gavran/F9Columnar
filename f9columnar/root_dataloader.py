@@ -1034,8 +1034,10 @@ class RootIterableDataset(IterableDataset):
 
         if worker_info is None:
             worker_id = 0
+            processors = copy.deepcopy(self.processors) if self.processors is not None else None
         else:
             worker_id = worker_info.id
+            processors = self.processors  # already a per-worker pickled copy
 
         iterators_df = self.worker_iterators_df[self.worker_iterators_df["worker_id"] == worker_id].copy()
 
@@ -1056,7 +1058,7 @@ class RootIterableDataset(IterableDataset):
             return RootLoaderIterator(
                 self.name,
                 iterators_df,
-                processors=self.processors,
+                processors=processors,
                 filter_name=self.filter_name,
                 root_files_desc_dct=self.root_files_desc_dct,
                 cache_factor=self.cache_factor,
@@ -1066,7 +1068,7 @@ class RootIterableDataset(IterableDataset):
             self.name,
             iterators_df,
             partitioned_config=self.partitioned_config,
-            processors=self.processors,
+            processors=processors,
             filter_name=self.filter_name,
             root_files_desc_dct=self.root_files_desc_dct,
             cache_factor=self.cache_factor,
