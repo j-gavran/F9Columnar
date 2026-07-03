@@ -138,7 +138,7 @@ class LightningRootDataModule(BaseLightningDataModule):
             shuffle_partitions=False,
             partition_batch_size=cfg.partition_batch_size,
             shuffle_batch_partitions=False,
-            partition_drop_last_batch=cfg.partition_drop_last_batch,
+            partition_drop_last_batch=False,
         )
 
     def _build_dataloader(self, stage: Stage) -> DataLoader:
