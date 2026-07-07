@@ -644,18 +644,28 @@ class RootLoaderIterator:
 
         self.iterator: Iterator | None = None
         self.tree: uproot.TTree | None = None
+        self._current_file: str | None = None
 
         self.current_df_idx, self.current_iterator_idx = 0, 0
 
     def _make_uproot_iterator(self, df: pd.Series) -> tuple[Iterator, uproot.TTree]:
-        if self.cache_factor <= 0:
-            object_cache: int | None = None
-            array_cache: str | None = None
-        else:
-            object_cache = int(100 * self.cache_factor)
-            array_cache = f"{int(100 * self.cache_factor)} MB"
+        file_path = df["file"]
 
-        tree = uproot.open(df["file"], object_cache=object_cache, array_cache=array_cache)
+        # reuse the open handle instead of reopening (and re-reading TBasket headers) per chunk
+        if self.tree is not None and file_path == self._current_file:
+            tree = self.tree
+        else:
+            self.close()
+
+            if self.cache_factor <= 0:
+                object_cache: int | None = None
+                array_cache: str | None = None
+            else:
+                object_cache = int(100 * self.cache_factor)
+                array_cache = f"{int(100 * self.cache_factor)} MB"
+
+            tree = uproot.open(file_path, object_cache=object_cache, array_cache=array_cache)
+            self._current_file = file_path
 
         iterator = tree.iterate(
             library="ak",
@@ -723,7 +733,10 @@ class RootLoaderIterator:
                 tree.close()
             except Exception:  # noqa: BLE001 - best-effort handle release
                 pass
+
             self.tree = None
+
+        self._current_file = None
 
     def __del__(self) -> None:
         self.close()
@@ -749,10 +762,12 @@ class RootLoaderIterator:
             arrays, reports = next(self.iterator)
 
         except StopIteration:
-            self.close()
+            # do not close here: the next row may reuse this same file handle
+            # (_make_uproot_iterator closes it only when the file actually changes)
             self.current_iterator_idx += 1
 
             if self.current_iterator_idx == len(self.iterators_df):
+                self.close()
                 raise StopIteration
 
             if self.current_df_idx == self.current_iterator_idx:
