@@ -169,6 +169,98 @@ class MergedHistsPlotter:
         if fold_over:
             _add(-1, -2)
 
+    @staticmethod
+    def _format_yields(
+        variable: str,
+        data_hists: dict[str, hist.Hist],
+        mc_names: list[str],
+        mc_hists: list[hist.Hist],
+        signals_hists: dict[str, hist.Hist],
+        plot_config: PlotConfig,
+    ) -> str:
+        """Aligned text table of per-bin and total yields (value +- error) for
+        every MC process, their sum, overlaid signals, and data, at the binning
+        that is plotted. With `underflow`/`overflow` kept separate (flags true),
+        the flow content gets its own columns, mirroring the plot overlay."""
+
+        def _vals_vars(h: hist.Hist) -> tuple[np.ndarray, np.ndarray]:
+            values = np.asarray(h.values(flow=True), dtype=float)
+            try:
+                variances = np.asarray(h.variances(flow=True), dtype=float)
+            except (AttributeError, TypeError):
+                variances = np.maximum(values, 0.0)
+
+            return values, variances
+
+        rows: list[tuple[str, np.ndarray, np.ndarray]] = []
+        reference_hist: hist.Hist | None = None
+
+        if not plot_config.data_only:
+            mc_rows = [(name, *_vals_vars(h)) for name, h in zip(mc_names, mc_hists)]
+            rows += mc_rows
+
+            signal_rows = [(name, *_vals_vars(h)) for name, h in signals_hists.items()]
+            rows += signal_rows
+
+            # total over all simulated processes (MC stack + overlaid signals)
+            process_rows = mc_rows + signal_rows
+            if len(process_rows) > 1:
+                total_values = np.sum([values for _, values, _ in process_rows], axis=0)
+                total_variances = np.sum([variances for _, _, variances in process_rows], axis=0)
+                rows.append(("Total MC", total_values, total_variances))
+
+            if len(mc_hists) > 0:
+                reference_hist = mc_hists[0]
+            elif len(signals_hists) > 0:
+                reference_hist = next(iter(signals_hists.values()))
+
+        if not plot_config.mc_only:
+            rows += [(name, *_vals_vars(h)) for name, h in data_hists.items()]
+            if reference_hist is None and len(data_hists) > 0:
+                reference_hist = next(iter(data_hists.values()))
+
+        if reference_hist is None:
+            return f"Yields for {variable}: no histograms."
+
+        axis = reference_hist.axes[0]
+        edges = np.asarray(axis.edges, dtype=float)
+
+        # flow kept separate (flags true) is plotted outside the axis and gets its own
+        # columns, otherwise it was already folded into the edge bins (zeroing the flow)
+        show_under = plot_config.underflow and axis.traits.underflow
+        show_over = plot_config.overflow and axis.traits.overflow
+
+        # arrays from `values(flow=True)` carry flow entries only where the axis has
+        # them, trim the ones that are not shown
+        start = 1 if axis.traits.underflow and not show_under else 0
+        stop = -1 if axis.traits.overflow and not show_over else None
+        rows = [(name, values[start:stop], variances[start:stop]) for name, values, variances in rows]
+
+        # the last bin is closed only when overflow content is actually folded into it
+        fold_over = not plot_config.overflow and axis.traits.overflow
+        last_bracket = "]" if fold_over else ")"
+
+        bin_labels = [f"[{lo:g}, {hi:g})" for lo, hi in zip(edges[:-2], edges[1:-1])]
+        bin_labels.append(f"[{edges[-2]:g}, {edges[-1]:g}{last_bracket}")
+
+        if show_under:
+            bin_labels.insert(0, f"(-inf, {edges[0]:g})")
+        if show_over:
+            bin_labels.append(f"[{edges[-1]:g}, inf)")
+
+        header = ["process"] + bin_labels + ["total"]
+        table = [header]
+        for name, values, variances in rows:
+            errors = np.sqrt(np.maximum(variances, 0.0))
+            cells = [f"{v:.4g} +- {e:.4g}" for v, e in zip(values, errors)]
+            total = f"{values.sum():.4g} +- {np.sqrt(max(variances.sum(), 0.0)):.4g}"
+            table.append([name] + cells + [total])
+
+        widths = [max(len(row[i]) for row in table) for i in range(len(header))]
+        lines = ["  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in table]
+
+        return f"Yields for {variable}:\n\n" + "\n".join(lines)
+
     def plot(
         self,
         variable: str,
@@ -207,25 +299,6 @@ class MergedHistsPlotter:
         sorted_idx = np.argsort(mc_hists_sums)
 
         mc_names, mc_hists = [mc_names[i] for i in sorted_idx], [mc_hists[i] for i in sorted_idx]
-
-        if yields:
-            yields_str = "Yields:\n\n"
-
-            if not plot_config.mc_only:
-                for h_name, h_obj in data_hists.items():
-                    yields_str += f"{h_name}: \n"
-                    yields_str += f"Variable: {h_obj.name}\n"
-                    yields_str += f"Events: {h_obj.sum().value:.6f}\n"  # type: ignore[attr-defined]
-                    yields_str += h_obj.__str__() + "\n\n"
-
-            if not plot_config.data_only:
-                for h_name, h_obj in zip(mc_names, mc_hists):
-                    yields_str += f"{h_name}: \n"
-                    yields_str += f"Variable: {h_obj.name}\n"
-                    yields_str += f"Events: {h_obj.sum().value:.6f}\n"  # type: ignore[attr-defined]
-                    yields_str += h_obj.__str__() + "\n\n"
-        else:
-            yields_str = None
 
         self.builder.apply_hist_transformations(
             data_hists,
@@ -293,6 +366,11 @@ class MergedHistsPlotter:
 
                 for key in list(signals_hists.keys()):
                     signals_hists[key] = self._rebin_hist_keep_flow(signals_hists[key], new_edges)
+
+        if yields:
+            yields_str = self._format_yields(variable, data_hists, mc_names, mc_hists, signals_hists, plot_config)
+        else:
+            yields_str = None
 
         has_data = True if "data" in data_hists else False
         has_mc = True if len(mc_hists) > 0 else False
@@ -857,4 +935,5 @@ class MergedHistsPlotter:
 
         progress.stop()
 
-        return multi_yields_str
+        # blocks are joined with "\n\n" separators, leave exactly one final newline
+        return multi_yields_str.rstrip("\n") + "\n" if multi_yields_str else multi_yields_str
