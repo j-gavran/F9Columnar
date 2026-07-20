@@ -9,11 +9,16 @@ import pytest
 from f9columnar.ml.augmentation import (
     AngularSmearingSpec,
     AwkwardAugment,
+    BeamFlipSpec,
+    BinMigrationSpec,
     ConstituentDropoutSpec,
     FlipSignSpec,
+    MetPropagationSpec,
     ModalityAugmentationSpec,
     PhiRotationSpec,
     PtSmearingSpec,
+    ScaleSmearingSpec,
+    VectorSmearingSpec,
 )
 
 # ---------------------------------------------------------------------------
@@ -353,6 +358,94 @@ class TestFlipSign:
         out = aug(arrays)
         assert np.allclose(ak.to_numpy(out["meteta"]), -original)
 
+    def test_per_element_independence(self) -> None:
+        """Each element draws its own flip - events with mixed signs must appear."""
+        n = 2000
+        arrs = ak.Array({"el_charge": [[1.0, 1.0]] * n})
+        aug = AwkwardAugment(
+            per_modality_specs={"el": ModalityAugmentationSpec(flip_sign=FlipSignSpec(fields=["el_charge"], prob=0.5))},
+            modality_fields={},
+            rng=np.random.default_rng(0),
+        )
+        out = aug(arrs)
+        charges = ak.to_numpy(ak.flatten(out["el_charge"])).reshape(n, 2)
+        flipped = (charges < 0).mean()
+        assert 0.45 < flipped < 0.55
+        mixed = (charges[:, 0] != charges[:, 1]).mean()
+        assert 0.4 < mixed < 0.6
+
+
+# ---------------------------------------------------------------------------
+# Beam flip (global per-event eta/phi negation)
+# ---------------------------------------------------------------------------
+
+
+class TestBeamFlip:
+    def test_per_event_decision(self) -> None:
+        """Flips are drawn per event, not once per batch."""
+        n = 2000
+        arrs = ak.Array({"jet_eta": [[1.0, -0.5]] * n})
+        aug = AwkwardAugment(
+            per_modality_specs={"jet": ModalityAugmentationSpec(beam_flip=BeamFlipSpec(eta_fields=["jet_eta"]))},
+            modality_fields={},
+            rng=np.random.default_rng(0),
+        )
+        out = aug(arrs)
+        lead = ak.to_numpy(ak.flatten(out["jet_eta"])).reshape(n, 2)[:, 0]
+        flipped = (lead < 0).mean()
+        assert 0.45 < flipped < 0.55
+
+    def test_global_coherence_across_modalities(self) -> None:
+        """One shared per-event decision flips every listed field of every modality together."""
+        n = 500
+        arrs = ak.Array(
+            {
+                "jet_eta": [[1.0, 2.0]] * n,
+                "jet_phi": [[0.3, -0.7]] * n,
+                "el_eta": [[0.8]] * n,
+                "metphi": [1.2] * n,
+            }
+        )
+        aug = AwkwardAugment(
+            per_modality_specs={
+                "jet": ModalityAugmentationSpec(beam_flip=BeamFlipSpec(eta_fields=["jet_eta"], phi_fields=["jet_phi"])),
+                "el": ModalityAugmentationSpec(beam_flip=BeamFlipSpec(eta_fields=["el_eta"])),
+                "met": ModalityAugmentationSpec(beam_flip=BeamFlipSpec(phi_fields=["metphi"])),
+            },
+            modality_fields={},
+            rng=np.random.default_rng(0),
+        )
+        out = aug(arrs)
+        jet_eta = ak.to_numpy(ak.flatten(out["jet_eta"])).reshape(n, 2)
+        jet_phi = ak.to_numpy(ak.flatten(out["jet_phi"])).reshape(n, 2)
+        el_eta = ak.to_numpy(ak.flatten(out["el_eta"]))
+        metphi = ak.to_numpy(out["metphi"])
+
+        event_flipped = jet_eta[:, 0] < 0
+        assert event_flipped.any() and not event_flipped.all()
+        # every field agrees with the per-event decision
+        sign = np.where(event_flipped, -1.0, 1.0)
+        assert np.allclose(jet_eta, np.outer(sign, [1.0, 2.0]))
+        assert np.allclose(jet_phi, np.outer(sign, [0.3, -0.7]))
+        assert np.allclose(el_eta, sign * 0.8)
+        assert np.allclose(metphi, sign * 1.2)
+
+    def test_mismatched_probs_raise(self) -> None:
+        with pytest.raises(ValueError, match="same `prob`"):
+            AwkwardAugment(
+                per_modality_specs={
+                    "jet": ModalityAugmentationSpec(beam_flip=BeamFlipSpec(eta_fields=["jet_eta"], prob=0.5)),
+                    "el": ModalityAugmentationSpec(beam_flip=BeamFlipSpec(eta_fields=["el_eta"], prob=0.3)),
+                },
+                modality_fields={},
+            )
+
+    def test_from_dict_parses(self) -> None:
+        spec = ModalityAugmentationSpec.from_dict(
+            {"beam_flip": {"eta_fields": ["jet_eta"], "phi_fields": ["jet_phi"], "prob": 0.5}}
+        )
+        assert spec.beam_flip == BeamFlipSpec(eta_fields=["jet_eta"], phi_fields=["jet_phi"], prob=0.5)
+
 
 # ---------------------------------------------------------------------------
 # pT smearing (jagged + flat)
@@ -426,6 +519,46 @@ class TestPtSmearing:
         el_new = ak.to_numpy(ak.flatten(out["el_pt"]))
         assert el_new.std() > 1.0
 
+    def test_unit_factor_matches_gev_input(self) -> None:
+        """MeV values with unit_factor=1e-3 smear like the same values expressed in GeV."""
+        pt_gev = 60.0
+        n = 20000
+
+        def smear(pt: float, unit_factor: float) -> np.ndarray:
+            arrs = ak.Array({"jet_pt": [[pt]] * n})
+            aug = AwkwardAugment(
+                per_modality_specs={
+                    "jet": ModalityAugmentationSpec(
+                        pt_smearing=PtSmearingSpec(fields=["jet_pt"], a=0.1, b=0.0, unit_factor=unit_factor)
+                    )
+                },
+                modality_fields={},
+                rng=np.random.default_rng(0),
+            )
+            out = aug(arrs)
+            return ak.to_numpy(ak.flatten(out["jet_pt"])) / pt - 1.0
+
+        rel_mev = smear(pt_gev * 1000.0, unit_factor=1e-3)
+        rel_gev = smear(pt_gev, unit_factor=1.0)
+        # identical seeds => identical relative noise since sigma_rel matches
+        assert np.allclose(rel_mev, rel_gev, atol=1e-6)
+        # sanity: sigma_rel = 0.1/sqrt(61) ~ 1.3%, dead a-term would give ~0
+        assert 0.010 < rel_mev.std() < 0.016
+
+    def test_default_unit_factor_on_mev_a_term_is_dead(self) -> None:
+        """Documents the trap: MeV input with the default unit_factor collapses the a-term to ~0."""
+        arrs = ak.Array({"jet_pt": [[60000.0]] * 20000})
+        aug = AwkwardAugment(
+            per_modality_specs={
+                "jet": ModalityAugmentationSpec(pt_smearing=PtSmearingSpec(fields=["jet_pt"], a=0.1, b=0.0))
+            },
+            modality_fields={},
+            rng=np.random.default_rng(0),
+        )
+        out = aug(arrs)
+        rel = ak.to_numpy(ak.flatten(out["jet_pt"])) / 60000.0 - 1.0
+        assert rel.std() < 0.001
+
 
 # ---------------------------------------------------------------------------
 # Angular smearing (jagged + flat)
@@ -476,6 +609,234 @@ class TestAngularSmearing:
         out = aug(arrs)
         delta = ak.to_numpy(ak.flatten(out["jet_eta"])) - original
         assert delta.std() == pytest.approx(0.005, rel=0.5)
+
+
+# ---------------------------------------------------------------------------
+# MET propagation of jet scale smearing
+# ---------------------------------------------------------------------------
+
+
+class TestMetPropagation:
+    def _aug(self, propagate: bool) -> AwkwardAugment:
+        pm = (
+            MetPropagationSpec(phi_field="jet_phi", magnitude_field="met", met_phi_field="metphi", unit_factor=1e-3)
+            if propagate
+            else None
+        )
+        return AwkwardAugment(
+            per_modality_specs={
+                "jet": ModalityAugmentationSpec(
+                    scale_smearing=ScaleSmearingSpec(
+                        fields=["jet_pt", "jet_e"], a=0.1, b=0.02, unit_factor=1e-3, propagate_met=pm
+                    )
+                )
+            },
+            modality_fields={},
+            rng=np.random.default_rng(0),
+        )
+
+    @staticmethod
+    def _vector_sum(jet_pt: np.ndarray, jet_phi: np.ndarray, met: np.ndarray, metphi: np.ndarray) -> np.ndarray:
+        """Total transverse vector (jets in MeV -> GeV, plus MET) per event."""
+        px = (jet_pt * np.cos(jet_phi) * 1e-3).sum(axis=1) + met * np.cos(metphi)
+        py = (jet_pt * np.sin(jet_phi) * 1e-3).sum(axis=1) + met * np.sin(metphi)
+        return np.stack([px, py])
+
+    def test_exact_vector_conservation(self) -> None:
+        n = 2000
+        arrs = ak.Array(
+            {
+                "jet_pt": [[60000.0, 30000.0]] * n,
+                "jet_e": [[70000.0, 35000.0]] * n,
+                "jet_phi": [[0.5, -1.0]] * n,
+                "met": [40.0] * n,
+                "metphi": [0.2] * n,
+            }
+        )
+        before = self._vector_sum(
+            np.array([[60000.0, 30000.0]] * n), np.array([[0.5, -1.0]] * n), np.full(n, 40.0), np.full(n, 0.2)
+        )
+        out = self._aug(propagate=True)(arrs)
+        after = self._vector_sum(
+            ak.to_numpy(ak.flatten(out["jet_pt"])).reshape(n, 2),
+            ak.to_numpy(ak.flatten(out["jet_phi"])).reshape(n, 2),
+            ak.to_numpy(out["met"]),
+            ak.to_numpy(out["metphi"]),
+        )
+        # jets moved...
+        assert not np.allclose(ak.to_numpy(ak.flatten(out["jet_pt"])).reshape(n, 2)[:, 0], 60000.0)
+        # ...but the total transverse vector is exactly conserved
+        assert np.allclose(after, before, atol=1e-4)
+
+    def test_without_propagation_met_untouched_and_sum_broken(self) -> None:
+        n = 500
+        arrs = ak.Array(
+            {
+                "jet_pt": [[60000.0]] * n,
+                "jet_e": [[70000.0]] * n,
+                "jet_phi": [[0.5]] * n,
+                "met": [40.0] * n,
+                "metphi": [0.2] * n,
+            }
+        )
+        out = self._aug(propagate=False)(arrs)
+        assert np.allclose(ak.to_numpy(out["met"]), 40.0)
+        assert np.allclose(ak.to_numpy(out["metphi"]), 0.2)
+
+    def test_missing_met_fields_silently_skipped(self) -> None:
+        arrs = ak.Array({"jet_pt": [[60000.0]], "jet_e": [[70000.0]], "jet_phi": [[0.5]]})
+        out = self._aug(propagate=True)(arrs)
+        assert set(out.fields) == {"jet_pt", "jet_e", "jet_phi"}
+
+    def test_from_dict_parses_nested_spec(self) -> None:
+        spec = ModalityAugmentationSpec.from_dict(
+            {
+                "scale_smearing": {
+                    "fields": ["jet_pt", "jet_e"],
+                    "a": 0.1,
+                    "b": 0.02,
+                    "unit_factor": 1e-3,
+                    "propagate_met": {
+                        "phi_field": "jet_phi",
+                        "magnitude_field": "met",
+                        "met_phi_field": "metphi",
+                        "unit_factor": 1e-3,
+                    },
+                }
+            }
+        )
+        assert spec.scale_smearing is not None
+        pm = spec.scale_smearing.propagate_met
+        assert pm == MetPropagationSpec(
+            phi_field="jet_phi", magnitude_field="met", met_phi_field="metphi", unit_factor=1e-3
+        )
+
+
+# ---------------------------------------------------------------------------
+# Vector smearing (MET-style magnitude + phi)
+# ---------------------------------------------------------------------------
+
+
+class TestVectorSmearing:
+    def _aug(self, sigma: float, strength: float = 1.0) -> AwkwardAugment:
+        return AwkwardAugment(
+            per_modality_specs={
+                "met": ModalityAugmentationSpec(
+                    vector_smearing=VectorSmearingSpec(magnitude_field="met", phi_field="metphi", sigma=sigma)
+                )
+            },
+            modality_fields={},
+            strength=strength,
+            rng=np.random.default_rng(0),
+        )
+
+    def test_from_dict_parses(self) -> None:
+        spec = ModalityAugmentationSpec.from_dict(
+            {"vector_smearing": {"magnitude_field": "met", "phi_field": "metphi", "sigma": 5.0}}
+        )
+        assert spec.vector_smearing == VectorSmearingSpec(magnitude_field="met", phi_field="metphi", sigma=5.0)
+
+    def test_strength_zero_no_change(self, arrays: ak.Array) -> None:
+        original_met = ak.to_list(arrays["met"])
+        original_phi = ak.to_list(arrays["metphi"])
+        out = self._aug(sigma=5.0, strength=0.0)(arrays)
+        assert ak.to_list(out["met"]) == original_met
+        assert ak.to_list(out["metphi"]) == original_phi
+
+    def test_smears_coherently_with_expected_scale(self) -> None:
+        met0, phi0, sigma, n = 50.0, 0.3, 5.0, 20000
+        arrs = ak.Array({"met": [met0] * n, "metphi": [phi0] * n})
+        out = self._aug(sigma=sigma)(arrs)
+        new_met = ak.to_numpy(out["met"])
+        new_phi = ak.to_numpy(out["metphi"])
+
+        assert np.all(new_met >= 0)
+        assert np.all((new_phi >= -math.pi) & (new_phi < math.pi + 1e-12))
+        # isotropic component noise: magnitude std ~ sigma, direction std ~ sigma/|v|
+        assert abs(new_met.std() - sigma) / sigma < 0.05
+        dphi = (new_phi - phi0 + math.pi) % (2 * math.pi) - math.pi
+        assert abs(dphi.std() - sigma / met0) / (sigma / met0) < 0.05
+        # the x/y noise is shared, so magnitude and direction come from ONE draw:
+        # projecting back onto the original axis recovers the component noise
+        vx = new_met * np.cos(new_phi) - met0 * math.cos(phi0)
+        vy = new_met * np.sin(new_phi) - met0 * math.sin(phi0)
+        assert abs(vx.std() - sigma) / sigma < 0.05
+        assert abs(vy.std() - sigma) / sigma < 0.05
+
+    def test_missing_field_is_silently_skipped(self, rng: np.random.Generator) -> None:
+        arrs = ak.Array({"met": [40.0, 80.0]})
+        out = self._aug(sigma=5.0)(arrs)
+        assert ak.to_list(out["met"]) == [40.0, 80.0]
+
+
+# ---------------------------------------------------------------------------
+# Bin migration (ordinal categorical, e.g. ftag quantile)
+# ---------------------------------------------------------------------------
+
+
+class TestBinMigration:
+    def _aug(self, prob: float, strength: float = 1.0) -> AwkwardAugment:
+        return AwkwardAugment(
+            per_modality_specs={
+                "jet": ModalityAugmentationSpec(
+                    bin_migration=BinMigrationSpec(fields=["jet_ftag_quantile"], prob=prob, min_bin=0, max_bin=6)
+                )
+            },
+            modality_fields={},
+            strength=strength,
+            rng=np.random.default_rng(0),
+        )
+
+    def test_from_dict_parses(self) -> None:
+        spec = ModalityAugmentationSpec.from_dict(
+            {"bin_migration": {"fields": ["jet_ftag_quantile"], "prob": 0.03, "min_bin": 0, "max_bin": 6}}
+        )
+        assert spec.bin_migration == BinMigrationSpec(fields=["jet_ftag_quantile"], prob=0.03, min_bin=0, max_bin=6)
+
+    def test_strength_zero_no_change(self) -> None:
+        arrs = ak.Array({"jet_ftag_quantile": [[3, 6, -1, 0]] * 100})
+        out = self._aug(prob=0.5, strength=0.0)(arrs)
+        assert ak.to_list(out["jet_ftag_quantile"]) == [[3, 6, -1, 0]] * 100
+
+    def test_moves_are_adjacent_and_in_range(self) -> None:
+        n = 20000
+        arrs = ak.Array({"jet_ftag_quantile": np.tile(np.array([-1, 0, 3, 6], dtype=np.int32), (n, 1)).tolist()})
+        out = self._aug(prob=0.5)(arrs)
+        q = ak.to_numpy(ak.flatten(out["jet_ftag_quantile"])).reshape(n, 4)
+        orig = np.array([-1, 0, 3, 6])
+        # every value stays in the categorical set and moves at most one bin
+        assert set(np.unique(q)) <= set(range(-1, 7))
+        assert np.abs(q - orig).max() <= 1
+
+    def test_untagged_sentinel_never_migrates(self) -> None:
+        n = 20000
+        arrs = ak.Array({"jet_ftag_quantile": np.full((n, 2), -1, dtype=np.int32).tolist()})
+        out = self._aug(prob=1.0)(arrs)
+        assert np.all(ak.to_numpy(ak.flatten(out["jet_ftag_quantile"])) == -1)
+
+    def test_nothing_migrates_into_the_sentinel(self) -> None:
+        n = 20000
+        arrs = ak.Array({"jet_ftag_quantile": np.zeros((n, 1), dtype=np.int32).tolist()})
+        out = self._aug(prob=1.0)(arrs)
+        q = ak.to_numpy(ak.flatten(out["jet_ftag_quantile"]))
+        assert set(np.unique(q)) <= {0, 1}
+
+    def test_migration_rates(self) -> None:
+        """Interior bins migrate at ~prob, edge bins at ~prob/2."""
+        n, prob = 40000, 0.1
+        arrs = ak.Array({"jet_ftag_quantile": np.tile(np.array([3, 6], dtype=np.int32), (n, 1)).tolist()})
+        out = self._aug(prob=prob)(arrs)
+        q = ak.to_numpy(ak.flatten(out["jet_ftag_quantile"])).reshape(n, 2)
+        interior = (q[:, 0] != 3).mean()
+        edge = (q[:, 1] != 6).mean()
+        assert abs(interior - prob) < 0.01
+        assert abs(edge - prob / 2) < 0.01
+
+    def test_dtype_preserved(self) -> None:
+        arrs = ak.Array({"jet_ftag_quantile": np.array([[3, 6], [0, -1]], dtype=np.int32)})
+        assert ak.to_numpy(ak.flatten(arrs["jet_ftag_quantile"])).dtype == np.int32
+        out = self._aug(prob=1.0)(arrs)
+        assert ak.to_numpy(ak.flatten(out["jet_ftag_quantile"])).dtype == np.int32
 
 
 # ---------------------------------------------------------------------------

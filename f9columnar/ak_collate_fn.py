@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import Any, Callable, Iterable, Literal, Mapping
@@ -532,11 +533,80 @@ class CollateConfig:
         metadata = self.modalities_metadata or {}
         modality_fields = {m: list(self.modalities.get(m, [])) + list(metadata.get(m) or []) for m in self.modalities}
 
-        return AwkwardAugment(
+        augmentator = AwkwardAugment(
             per_modality_specs=per_modality_specs,
             modality_fields=modality_fields,
             strength=self.augmentation_strength,
         )
+
+        global_phi = augmentator._global_phi_spec
+        if global_phi is not None:
+            logging.info(f"Input augmentation: global phi_rotation over {global_phi.fields}.")
+
+        global_beam_flip = augmentator._global_beam_flip_spec
+        if global_beam_flip is not None:
+            logging.info(
+                f"Input augmentation: global per-event beam_flip (prob={global_beam_flip.prob}) over "
+                f"eta {global_beam_flip.eta_fields} + phi {global_beam_flip.phi_fields}."
+            )
+
+        for modality, spec in per_modality_specs.items():
+            enabled: list[str] = []
+            if spec.pt_smearing is not None:
+                pt_smearing = spec.pt_smearing
+                enabled.append(
+                    f"pt_smearing({', '.join(pt_smearing.fields)}; "
+                    f"a={pt_smearing.a}, b={pt_smearing.b}, unit_factor={pt_smearing.unit_factor})"
+                )
+
+            if spec.scale_smearing is not None:
+                scale_smearing = spec.scale_smearing
+                propagate = (
+                    f", propagate_met -> {scale_smearing.propagate_met.magnitude_field}"
+                    if scale_smearing.propagate_met is not None
+                    else ""
+                )
+                enabled.append(
+                    f"scale_smearing({', '.join(scale_smearing.fields)}; "
+                    f"a={scale_smearing.a}, b={scale_smearing.b}, unit_factor={scale_smearing.unit_factor}{propagate})"
+                )
+
+            if spec.vector_smearing is not None:
+                vector_smearing = spec.vector_smearing
+                enabled.append(
+                    f"vector_smearing({vector_smearing.magnitude_field}, {vector_smearing.phi_field}; "
+                    f"sigma={vector_smearing.sigma})"
+                )
+
+            if spec.angular_smearing is not None:
+                angular_smearing = spec.angular_smearing
+                enabled.append(
+                    f"angular_smearing({', '.join(angular_smearing.fields)}; sigma={angular_smearing.sigma})"
+                )
+
+            if spec.bin_migration is not None:
+                bin_migration = spec.bin_migration
+                enabled.append(
+                    f"bin_migration({', '.join(bin_migration.fields)}; "
+                    f"prob={bin_migration.prob}, bins=[{bin_migration.min_bin}, {bin_migration.max_bin}])"
+                )
+
+            if spec.flip_sign is not None:
+                flip_sign = spec.flip_sign
+                enabled.append(f"flip_sign({', '.join(flip_sign.fields)}; prob={flip_sign.prob}, per-element)")
+
+            if spec.constituent_dropout is not None:
+                constituent_dropout = spec.constituent_dropout
+                enabled.append(f"constituent_dropout(p={constituent_dropout.p})")
+
+            # phi_rotation and beam_flip are folded into the global summaries above
+            if enabled:
+                joined = "; ".join(enabled)
+                logging.info(f"Input augmentation [{modality}]: {joined}.")
+
+        logging.info(f"Input augmentation enabled (strength={self.augmentation_strength}).")
+
+        return augmentator
 
     def resolved_collate_fn(self) -> Callable[[tuple[ak.Array, ReportsDict]], Any]:
         """Return `collate_fn` if provided, else build a `AwkwardCollate` from the modality fields."""
