@@ -68,12 +68,12 @@ explicit = true
 
 [[tool.uv.index]]
 name = "torch-cuda"
-url = "https://download.pytorch.org/whl/cu128"
+url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
 [project.optional-dependencies]
-torch-cpu = ["torch>=2.9.0,<2.13"]
-torch-cuda = ["torch>=2.9.0,<2.13"]
+torch-cpu = ["torch>=2.9.0,<2.14"]
+torch-cuda = ["torch>=2.9.0,<2.14"]
 
 [dependency-groups]
 dev = [
