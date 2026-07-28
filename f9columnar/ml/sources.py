@@ -105,6 +105,7 @@ Full example config (every option populated)::
           shuffle_partitions: true
           partition_batch_size: 64
           shuffle_batch_partitions: true
+          shuffle_batch_partitions_in_eval: false  # keep the row shuffle on for val/test too
           partition_drop_last_batch: true
 
         # CollateConfig - same shape as the HDF5 source above.
@@ -478,6 +479,7 @@ def _build_partitioned_config(raw: dict[str, Any] | None) -> PartitionedRootConf
         shuffle_partitions=raw.get("shuffle_partitions", True),
         partition_batch_size=raw.get("partition_batch_size"),
         shuffle_batch_partitions=raw.get("shuffle_batch_partitions", False),
+        shuffle_batch_partitions_in_eval=raw.get("shuffle_batch_partitions_in_eval", False),
         partition_drop_last_batch=raw.get("partition_drop_last_batch", False),
         equalize_partition_chunks=raw.get("equalize_partition_chunks", False),
     )

@@ -1056,18 +1056,22 @@ class RootIterableDataset(IterableDataset):
 
         iterators_df = self.worker_iterators_df[self.worker_iterators_df["worker_id"] == worker_id].copy()
 
-        # per-epoch reshuffle of the worker's chunk slice
-        shuffle_per_epoch = self.partitioned_config is not None and getattr(
+        shuffle_chunks = self.partitioned_config is not None and getattr(
             self.partitioned_config, "shuffle_partitions", False
         )
+        shuffle_rows = self.partitioned_config is not None and getattr(
+            self.partitioned_config, "shuffle_batch_partitions", False
+        )
+
         partition_shuffle_seed: int | None = None
-        if shuffle_per_epoch:
-            epoch = self._resolve_epoch()
-            partition_shuffle_seed = self._shuffle_seed(worker_id, epoch)
-            if len(iterators_df) > 1:
-                rng = np.random.default_rng(partition_shuffle_seed)
-                perm = rng.permutation(len(iterators_df))
-                iterators_df = iterators_df.iloc[perm].reset_index(drop=True)
+        if shuffle_chunks or shuffle_rows:
+            partition_shuffle_seed = self._shuffle_seed(worker_id, self._resolve_epoch())
+
+        # per-epoch reshuffle of the worker's chunk slice
+        if shuffle_chunks and len(iterators_df) > 1:
+            rng = np.random.default_rng(partition_shuffle_seed)
+            perm = rng.permutation(len(iterators_df))
+            iterators_df = iterators_df.iloc[perm].reset_index(drop=True)
 
         if self.partitioned_config is None:
             return RootLoaderIterator(
@@ -1121,6 +1125,10 @@ class PartitionedRootConfig:
     shuffle_batch_partitions : bool, default False
         Whether to shuffle the data across partitions within each batch after concatenation.
         Only relevant if `partition_batch_size` is specified.
+    shuffle_batch_partitions_in_eval : bool, default False
+        Whether `shuffle_batch_partitions` also applies to val and test.
+        `LightningCombinedSourcesDataModule` turns the shuffle off outside training by default, which
+        leaves every evaluation batch holding one partition at a time.
     partition_drop_last_batch : bool, default False
         Whether to drop the last batch if it is smaller than the specified batch size.
     equalize_partition_chunks : bool, default False
@@ -1146,6 +1154,7 @@ class PartitionedRootConfig:
     shuffle_partitions: bool = True
     partition_batch_size: int | None = None
     shuffle_batch_partitions: bool = False
+    shuffle_batch_partitions_in_eval: bool = False
     partition_drop_last_batch: bool = False
     equalize_partition_chunks: bool = False
 

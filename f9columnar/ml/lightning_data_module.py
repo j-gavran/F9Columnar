@@ -137,7 +137,9 @@ class LightningRootDataModule(BaseLightningDataModule):
             partition_mode="max_size",
             shuffle_partitions=False,
             partition_batch_size=cfg.partition_batch_size,
-            shuffle_batch_partitions=False,
+            # off unless asked for, so evaluation batches hold one partition at a time
+            shuffle_batch_partitions=cfg.shuffle_batch_partitions and cfg.shuffle_batch_partitions_in_eval,
+            shuffle_batch_partitions_in_eval=cfg.shuffle_batch_partitions_in_eval,
             partition_drop_last_batch=False,
         )
 
@@ -272,11 +274,17 @@ class LightningCombinedSourcesDataModule(BaseLightningDataModule):
 
                 partitioned = source.get("partitioned")
                 if isinstance(partitioned, dict):
-                    if partitioned.get("shuffle_partitions") or partitioned.get("shuffle_batch_partitions"):
+                    if partitioned.get("shuffle_partitions"):
                         logging.info(f"Disabling partition shuffle for stage '{stage}'.")
 
                     partitioned["shuffle_partitions"] = False
-                    partitioned["shuffle_batch_partitions"] = False
+
+                    if partitioned.get("shuffle_batch_partitions"):
+                        if partitioned.get("shuffle_batch_partitions_in_eval"):
+                            logging.info(f"Keeping the cross-partition row shuffle for stage '{stage}'.")
+                        else:
+                            logging.info(f"Disabling the cross-partition row shuffle for stage '{stage}'.")
+                            partitioned["shuffle_batch_partitions"] = False
 
                     if partitioned.get("partition_mode") != "max_size":
                         logging.info(
