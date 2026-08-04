@@ -5,9 +5,10 @@ import logging
 import multiprocessing as mp
 import os
 import re
+from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator, Literal
+from typing import Any, Literal
 
 import awkward as ak
 import numpy as np
@@ -90,10 +91,14 @@ class RootFiles:
 
     @staticmethod
     def _match_partition(file_name: str, partitions: dict[str, list[str]]) -> str | None:
-        file_basename = os.path.basename(file_name)
+        file_base = os.path.basename(file_name)
+        directory = os.path.basename(os.path.dirname(file_name))
+
         for partition_name, patterns in partitions.items():
-            if any(re.search(pattern, file_basename) for pattern in patterns):
-                return partition_name
+            for pattern in patterns:
+                if re.search(pattern, file_base) or re.search(pattern, directory):
+                    return partition_name
+
         return None
 
     def load(self) -> RootFiles:
@@ -519,24 +524,29 @@ class UprootIteratorsDfMaker:
             file_events = [self.entry_ranges_dct[f][1] - self.entry_ranges_dct[f][0] for f in files]
             counts = self._distribute_chunk_counts(file_events, target)
 
-            chunk_idx = 0  # reset per partition -> identical worker distribution for every partition
+            chunks: list[tuple[int, str, int, int]] = []
             for root_file, count in zip(files, counts):
                 range_start, range_stop = self.entry_ranges_dct[root_file]
                 for start, stop in self._split_range(range_start, range_stop, count):
-                    worker_df["worker_id"].append(chunk_idx % self.num_workers)
-                    worker_df["file"].append(f"{root_file}:{self.key}")
-                    worker_df["start"].append(start)
-                    worker_df["stop"].append(stop)
-                    worker_df["step_size"].append(stop - start)
-                    worker_df["partition"].append(partition)
-                    check_total += stop - start
-                    chunk_idx += 1
+                    chunks.append((stop - start, root_file, start, stop))
 
-            if chunk_idx != target:
+            if len(chunks) != target:
                 raise ValueError(
-                    f"equalize_partition_chunks: partition {partition!r} produced {chunk_idx} "
+                    f"equalize_partition_chunks: partition {partition!r} produced {len(chunks)} "
                     f"chunks, expected {target}."
                 )
+
+            chunks.sort(key=lambda chunk: -chunk[0])
+
+            # the rank sets the worker too, so every partition distributes across them alike
+            for rank, (size, root_file, start, stop) in enumerate(chunks):
+                worker_df["worker_id"].append(rank % self.num_workers)
+                worker_df["file"].append(f"{root_file}:{self.key}")
+                worker_df["start"].append(start)
+                worker_df["stop"].append(stop)
+                worker_df["step_size"].append(size)
+                worker_df["partition"].append(partition)
+                check_total += size
 
         if check_total != self.total_num_entries:
             raise ValueError("Total number of entries does not match.")
@@ -805,6 +815,15 @@ class PartitionedRootLoaderIterator:
         self.partitioned_config = partitioned_config
         self.cache_factor = cache_factor
 
+        # equalized partitions must share one chunk permutation, so a missing seed is drawn once here
+        if (
+            shuffle_seed is None
+            and partitioned_config.equalize_partition_chunks
+            and partitioned_config.shuffle_partitions
+        ):
+            shuffle_seed = int(np.random.default_rng().integers(2**32))
+
+        self._shuffle_seed = shuffle_seed
         self._rng: np.random.Generator | None = (
             np.random.default_rng(shuffle_seed) if shuffle_seed is not None else None
         )
@@ -855,15 +874,25 @@ class PartitionedRootLoaderIterator:
             sum(len(self._row_chunk_sizes(r["start"], r["stop"], r["step_size"])) for _, r in partition_df.iterrows())
         )
 
+    def _chunk_order(self, count: int) -> np.ndarray | None:
+        """Row order for one partition's chunks, or `None` to read them as they come."""
+        if not self.partitioned_config.shuffle_partitions:
+            return None
+
+        if self.partitioned_config.equalize_partition_chunks:
+            return np.random.default_rng(self._shuffle_seed).permutation(count)
+
+        if self._rng is not None:
+            return self._rng.permutation(count)
+
+        return np.random.permutation(count)
+
     def _make_sub_iterator(self, partition_name: str) -> RootLoaderIterator:
         partition_df = self.iterators_df[self.iterators_df["partition"] == partition_name]
 
-        if self.partitioned_config.shuffle_partitions:
-            if self._rng is not None:
-                perm = self._rng.permutation(len(partition_df))
-                partition_df = partition_df.iloc[perm].reset_index(drop=True)
-            else:
-                partition_df = partition_df.sample(frac=1.0).reset_index(drop=True)
+        order = self._chunk_order(len(partition_df))
+        if order is not None:
+            partition_df = partition_df.iloc[order].reset_index(drop=True)
         else:
             partition_df = partition_df.reset_index(drop=True)
 
@@ -899,6 +928,7 @@ class PartitionedRootLoaderIterator:
 
         arrays_list: list[ak.Array] = []
         reports_dct: dict[str, ReportsDict] = {}
+        first_partition: str | None = None
 
         for partition in self._partition_order:
             if partition in self._exhausted:
@@ -931,10 +961,20 @@ class PartitionedRootLoaderIterator:
             else:
                 raise TypeError(f"Sub-iterator returned unsupported type {type(result).__name__} for {partition!r}.")
 
+            # ak.concatenate over mismatched records silently builds a UnionArray
+            if first_partition is None:
+                first_partition = partition
+            elif set(arrays.fields) != set(arrays_list[0].fields):
+                differ = sorted(set(arrays.fields) ^ set(arrays_list[0].fields))
+                raise RuntimeError(
+                    f"Partition {partition!r} does not carry the same fields as {first_partition!r}, they differ by "
+                    f"{differ}. Add or drop these fields in a processor so every partition yields the same record."
+                )
+
             arrays_list.append(arrays)
             reports_dct[partition] = reports
             self._yielded_counts[partition] += 1
-            self._yielded_events[partition] += int(len(arrays))
+            self._yielded_events[partition] += len(arrays)
 
         if not arrays_list:
             raise StopIteration
@@ -979,7 +1019,7 @@ class PartitionedRootLoaderIterator:
             raise StopIteration
 
         if self.partitioned_config.partition_drop_last_batch and len(self._buffer_arrays) < partition_batch_size:
-            self._dropped_partial_events += int(len(self._buffer_arrays))
+            self._dropped_partial_events += len(self._buffer_arrays)
             self._buffer_arrays = None
             self._buffer_reports = []
             self.close()
@@ -1067,12 +1107,6 @@ class RootIterableDataset(IterableDataset):
         if shuffle_chunks or shuffle_rows:
             partition_shuffle_seed = self._shuffle_seed(worker_id, self._resolve_epoch())
 
-        # per-epoch reshuffle of the worker's chunk slice
-        if shuffle_chunks and len(iterators_df) > 1:
-            rng = np.random.default_rng(partition_shuffle_seed)
-            perm = rng.permutation(len(iterators_df))
-            iterators_df = iterators_df.iloc[perm].reset_index(drop=True)
-
         if self.partitioned_config is None:
             return RootLoaderIterator(
                 self.name,
@@ -1139,7 +1173,11 @@ class PartitionedRootConfig:
         slice all partitions have equal chunk counts. Requires
         `partition_mode='max_size'` (raises otherwise): every partition then
         exhausts on the same round, so every batch contains every class for the
-        entire epoch with no imbalanced tail and no event repetition. Chunk event
+        entire epoch with no imbalanced tail and no event repetition. Chunks are
+        walked in size rank rather than file order, so a round takes a slice of
+        the same relative size from each partition instead of pairing one
+        partition's small file against another's full one - without that a single
+        round can be almost entirely one class. Chunk event
         counts stay proportional to each partition's natural size, so per-batch
         class proportions match the natural distribution - a loss-side
         `class_weights` term then compensates correctly. The other two

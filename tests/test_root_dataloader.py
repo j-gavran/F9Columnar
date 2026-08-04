@@ -225,6 +225,41 @@ def test_partitioned_iterator_min_size(simple_ntuples: FileDataset) -> None:
     assert batches_yielded == min_rows
 
 
+def test_partitioned_iterator_refuses_mismatched_fields(simple_ntuples: FileDataset) -> None:
+    """A branch only some partitions carry (e.g. an MC-only branch meeting data) must raise:
+    concatenating the round would otherwise silently build a slow awkward UnionArray."""
+    _, partitions = _split_files_for_partitions(simple_ntuples.files)
+    worker_df = _make_partitioned_worker_df(simple_ntuples, partitions)
+
+    original_next = RootLoaderIterator.__next__
+
+    def next_with_extra_field(self: RootLoaderIterator) -> tuple[ak.Array, dict]:
+        result = original_next(self)
+        assert isinstance(result, tuple)  # processors=None, so the sub-iterator yields tuples
+
+        arrays, reports = result
+        if self.iterators_df.iloc[0]["partition"] == "big":
+            arrays["mc_only_branch"] = ak.zeros_like(arrays["el_pt"])
+        return arrays, reports
+
+    it = PartitionedRootLoaderIterator(
+        name=simple_ntuples.name,
+        iterators_df=worker_df,
+        partitioned_config=PartitionedRootConfig(
+            partitions=partitions,
+            partition_mode="min_size",
+            shuffle_partitions=False,
+        ),
+        filter_name=_filter_pt_branches,
+    )
+
+    with (
+        patch.object(RootLoaderIterator, "__next__", next_with_extra_field),
+        pytest.raises(RuntimeError, match="does not carry the same fields"),
+    ):
+        next(it)
+
+
 def test_partitioned_iterator_max_size(simple_ntuples: FileDataset) -> None:
     _, partitions = _split_files_for_partitions(simple_ntuples.files)
     worker_df = _make_partitioned_worker_df(simple_ntuples, partitions)
