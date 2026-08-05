@@ -60,7 +60,8 @@ class RootWriterPostprocessor(Postprocessor):
 
         self._file_prefix: str = ""
         self._current_file_prefix: str | None = None
-        self._buffer: ak.Array | None = None
+        self._buffer_parts: list[ak.Array] = []
+        self._buffer_len: int = 0
         self._file_idx: int = 0
 
     def _get_file_path(self, idx: int) -> str:
@@ -110,19 +111,22 @@ class RootWriterPostprocessor(Postprocessor):
         if arrays is None or len(arrays) == 0:
             return {"leaf_results": leaf_results}
 
-        if self._buffer is None:
-            self._buffer = arrays
-        else:
-            self._buffer = ak.concatenate([self._buffer, arrays])
+        self._buffer_parts.append(arrays)
+        self._buffer_len += len(arrays)
 
-        while len(self._buffer) >= self.events_per_file:
-            to_write = self._buffer[: self.events_per_file]
-            self._buffer = self._buffer[self.events_per_file :]
-            self._write_root_file(to_write)
+        while self._buffer_len >= self.events_per_file:
+            merged = ak.concatenate(self._buffer_parts) if len(self._buffer_parts) > 1 else self._buffer_parts[0]
+            self._write_root_file(merged[: self.events_per_file])
+
+            remainder = merged[self.events_per_file :]
+            self._buffer_parts = [remainder] if len(remainder) > 0 else []
+            self._buffer_len = len(remainder)
 
         return {"leaf_results": leaf_results}
 
     def finalize(self) -> None:
-        if self._buffer is not None and len(self._buffer) > 0:
-            self._write_root_file(self._buffer)
-            self._buffer = None
+        if self._buffer_len > 0:
+            merged = ak.concatenate(self._buffer_parts) if len(self._buffer_parts) > 1 else self._buffer_parts[0]
+            self._write_root_file(merged)
+            self._buffer_parts = []
+            self._buffer_len = 0
