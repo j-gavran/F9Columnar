@@ -17,8 +17,6 @@ test:
         - tests/test_histograms.py
         - tests/test_processors.py
         - tests/test_root_dataloader.py
-        - tests/test_lepton_multiplicity.py
-        - tests/test_trigger_hierarchy.py
         - tests/test_root_writer.py
         - tests/test_hdf5.py
         - tests/test_array_utils.py

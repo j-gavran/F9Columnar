@@ -198,6 +198,7 @@ from f9columnar.analysis.analysis_builder import AnalysisBuilder
 from f9columnar.hdf5_dataloader import get_hdf5_dataloader
 from f9columnar.ml.ddp_combined_loader import DDPEqualizedCombinedLoader
 from f9columnar.ml.imbalanced_sampler import ImbalancedSampler
+from f9columnar.ml.stage_split import StageSplitProcessor
 from f9columnar.processors import Processor, ProcessorsGraph
 from f9columnar.root_dataloader import PartitionedRootConfig, get_root_dataloader
 
@@ -229,7 +230,9 @@ def patch_stage_split_processor(
     required: bool = True,
 ) -> int:
     """Override `stage` on every `StageSplitProcessor` referenced anywhere in `processors_block`."""
-    registry: dict[str, type[Processor]] = {cls.__name__: cls for cls in extra_processors or []}
+    registry: dict[str, type[Processor]] = {StageSplitProcessor.__name__: StageSplitProcessor}
+    for cls in extra_processors or []:
+        registry[cls.__name__] = cls
 
     found = 0
 

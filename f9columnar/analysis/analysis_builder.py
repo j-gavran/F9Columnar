@@ -5,13 +5,13 @@ import glob
 import inspect
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Type
+from typing import Any
 
 import yaml
 
-from f9columnar.analysis.common import FinalEventWeight, RunNumberProcessor, SampleInfoProcessor
 from f9columnar.analysis.config import (
     AnalysisConfig,
     AnalysisConfigBuilder,
@@ -21,30 +21,6 @@ from f9columnar.analysis.config import (
     XsecConfig,
 )
 from f9columnar.analysis.config.analysis_config import ALLOWED_CONFIG_KEYS, resolve_yaml_inserts
-from f9columnar.analysis.jets import JetScaleFactors, JetSelection, PCFTbJetVeto, PCFTcJetVeto
-from f9columnar.analysis.leptons import (
-    BadMuonVeto,
-    ElectronCrackVeto,
-    ElectronScaleFactors,
-    LeptonMultiplicity,
-    LeptonSelection,
-    MuonScaleFactors,
-    TauPassMuonOLR,
-    TauScaleFactors,
-)
-from f9columnar.analysis.regions import ElectronType, MuonType, SelectRegion, TauType
-from f9columnar.analysis.trigger.lepton_trigger_cascade import TriggerCascade
-from f9columnar.analysis.trigger.lepton_triggers import (
-    DiLeptonCompleteTrigger,
-    DiLeptonLooseTrigger,
-    DiTauTrigger,
-    LeptonTauTrigger,
-    SingleElectronFakesTrigger,
-    SingleLeptonTrigger,
-    SingleMuonFakesTrigger,
-)
-from f9columnar.analysis.trigger.trigger_efficiency import TriggerEfficiency
-from f9columnar.analysis.truth_matching import LeptonTruthMatching
 from f9columnar.arrays import ArraysProcessor
 from f9columnar.dataset_builder import Hdf5PhysicsDataset, NtupleDatasetBuilder, RootPhysicsDataset
 from f9columnar.hdf5_writer import Hdf5WriterProcessor
@@ -106,35 +82,6 @@ def register_processors(*processor_classes: type[Processor]) -> None:
 
 
 register_processors(
-    RunNumberProcessor,
-    SampleInfoProcessor,
-    FinalEventWeight,
-    JetScaleFactors,
-    JetSelection,
-    PCFTbJetVeto,
-    PCFTcJetVeto,
-    DiLeptonCompleteTrigger,
-    DiLeptonLooseTrigger,
-    DiTauTrigger,
-    SingleElectronFakesTrigger,
-    SingleMuonFakesTrigger,
-    SingleLeptonTrigger,
-    LeptonTauTrigger,
-    TriggerCascade,
-    BadMuonVeto,
-    ElectronCrackVeto,
-    ElectronScaleFactors,
-    LeptonMultiplicity,
-    LeptonSelection,
-    MuonScaleFactors,
-    TauScaleFactors,
-    TauPassMuonOLR,
-    ElectronType,
-    MuonType,
-    TauType,
-    SelectRegion,
-    TriggerEfficiency,
-    LeptonTruthMatching,
     StartVariations,
     VariationsProcessor,
     CheckpointProcessor,
@@ -650,7 +597,7 @@ class PhysicsAnalysis:
         return self.xsec_config
 
     def build_analysis_graph(
-        self, extra_processors: list[Type[Processor]] | None = None
+        self, extra_processors: list[type[Processor]] | None = None
     ) -> tuple[ProcessorsGraph, PostprocessorsGraph | None]:
         logging.info("Building analysis graph.")
 
@@ -662,7 +609,7 @@ class PhysicsAnalysis:
         self.processors_graph, self.postprocessors_graph = analysis_builder.build()
         return self.processors_graph, self.postprocessors_graph
 
-    def build(self, extra_processors: list[Type[Processor]] | None = None) -> PhysicsAnalysis:
+    def build(self, extra_processors: list[type[Processor]] | None = None) -> PhysicsAnalysis:
         if self._built:
             raise RuntimeError("build() has already been called!")
 
@@ -1032,7 +979,7 @@ class PreselectionPhysicsAnalysis:
         return self.analysis_config
 
     def build_analysis_graph(
-        self, extra_processors: list[Type[Processor]] | None = None
+        self, extra_processors: list[type[Processor]] | None = None
     ) -> tuple[ProcessorsGraph, PostprocessorsGraph | None]:
         logging.info("Building analysis graph.")
 
@@ -1066,7 +1013,7 @@ class PreselectionPhysicsAnalysis:
 
         self.postprocessors_graph = postprocessors_graph
 
-    def build(self, extra_processors: list[Type[Processor]] | None = None) -> PreselectionPhysicsAnalysis:
+    def build(self, extra_processors: list[type[Processor]] | None = None) -> PreselectionPhysicsAnalysis:
         """Unified build method that constructs the analysis config and processor graphs."""
         if self._built:
             raise RuntimeError("build() has already been called!")

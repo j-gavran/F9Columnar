@@ -1311,26 +1311,21 @@ def _sources_config_with_partition_shuffle(shuffle_in_eval: bool) -> dict:
     }
 
 
-class StageSplitProcessor(Processor):
-    """Stand-in for the processor the data module patches the stage onto; only its name is used."""
-
-    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        return {"arrays": arrays}
-
-
 @pytest.mark.parametrize("shuffle_in_eval", [False, True])
 def test_stage_config_keeps_the_row_shuffle_in_eval_only_when_asked(shuffle_in_eval: bool) -> None:
     """`shuffle_batch_partitions_in_eval` decides whether val batches still mix partitions.
 
     Without it a val batch holds one partition at a time, which is wrong for a loss comparing
     classes that live in different files. The chunk-order shuffle is off for val either way.
+
+    The `StageSplitProcessor` in the config resolves through the built-in registry, so no
+    `extra_processors` are needed.
     """
     from f9columnar.ml.lightning_data_module import LightningCombinedSourcesDataModule
 
     dm = LightningCombinedSourcesDataModule(
         name="probe",
         config=_sources_config_with_partition_shuffle(shuffle_in_eval),
-        extra_processors=[StageSplitProcessor],
     )
 
     train = dm._stage_raw_config("train")["sources"][0]["partitioned"]
