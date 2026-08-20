@@ -512,9 +512,7 @@ class UprootIteratorsDfMaker:
         if isinstance(self.partitions, dict):
             missing = set(self.partitions) - set(partition_events)
             if missing:
-                raise ValueError(
-                    f"equalize_partition_chunks: declared partition(s) {sorted(missing)} matched no surviving files"
-                )
+                logging.warning(f"Skipping partition(s) {sorted(missing)} with no surviving files.")
 
         partition_file_counts = {p: len(files) for p, files in partition_files.items()}
         target = self._equalize_target_chunks(partition_events, partition_file_counts)

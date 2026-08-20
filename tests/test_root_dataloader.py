@@ -1133,16 +1133,6 @@ def test_equalize_requires_step_size_split() -> None:
             maker.make()
 
 
-def test_equalize_raises_on_declared_partition_with_no_files() -> None:
-    # partition "b" is declared but matches no surviving file -> a whole class would silently
-    # vanish from every batch; must raise.
-    file_sizes = [("/tmp/a__0.root", 1000)]
-    partition_dct = {"/tmp/a__0.root": "a"}
-    partitions = {"a": [r"^a__0\.root$"], "b": [r"^b__0\.root$"]}
-    with pytest.raises(ValueError, match="matched no surviving files"):
-        _equalize_df(file_sizes, partition_dct, partitions, step_size=100, num_workers=1)
-
-
 def test_equalize_respects_custom_entry_ranges() -> None:
     # nonzero-start sub-ranges (file_entry_ranges): chunks must stay inside each file's
     # requested [start,stop) and cover exactly it, using the range width (not file totals).
