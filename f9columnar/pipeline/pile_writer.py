@@ -10,7 +10,7 @@ import h5py
 import hdf5plugin
 import numpy as np
 
-from f9columnar.processors import Processor
+from f9columnar.pipeline.processors import Processor
 from f9columnar.utils.ak_helpers import ak_pack
 from f9columnar.utils.helpers import sanitize_invalid
 
@@ -23,7 +23,7 @@ def _resolve_compression(compression: str) -> str | hdf5plugin.LZ4:
     return compression
 
 
-class ArraysHdf5Writer:
+class ArraysPileWriter:
     def __init__(self, file_path: str) -> None:
         """HDF5 data writer utility class for writting awkward arrays to HDF5 file.
 
@@ -163,16 +163,20 @@ class ArraysHdf5Writer:
         else:
             group = f
 
+        # an appending run rewrites the metadata of a pile it already wrote
+        if "metadata" in group:
+            del group["metadata"]
+
         group.create_dataset("metadata", data=json.dumps(metadata_dct))
 
 
-class Hdf5WriterProcessor(Processor):
+class PileWriterProcessor(Processor):
     _skip_auto_count = True
 
     def __init__(
         self,
         output_files_path: str,
-        name: str = "hdf5WriterProcessor",
+        name: str = "pileWriterProcessor",
         flat_column_names: list[str] | None = None,
         jagged_column_names: dict[str, list[str]] | None = None,
         default_chunk_shape: int = 1024,
@@ -190,7 +194,7 @@ class Hdf5WriterProcessor(Processor):
         enforce_varlen_max_length: bool = False,
         valid: bool | dict[str, tuple[str, list[int]]] | None = None,
         extra_metadata: dict[str, Any] | None = None,
-        **hdf5_kwargs: Any,
+        **pile_kwargs: Any,
     ) -> None:
         """HDF5 writer for physics objects. It supports both flat and jagged arrays.
 
@@ -199,7 +203,7 @@ class Hdf5WriterProcessor(Processor):
         output_files_path : str
             Path to the output HDF5 files.
         postprocessor_name : str, optional
-            Name of the postprocessor to use in the graph. Default is "hdf5WriterProcessor".
+            Name of the postprocessor to use in the graph. Default is "pileWriterProcessor".
         flat_column_names : list[str] | None, optional
             List of flat column names to be saved in the HDF5 file. If None, jagged_column_names must be provided.
         jagged_column_names : dict[str, list[str]] | None, optional
@@ -256,7 +260,7 @@ class Hdf5WriterProcessor(Processor):
         extra_metadata : dict[str, Any] | None, optional
             Additional metadata entries to merge into the HDF5 metadata. Useful for persisting auxiliary information
             so it can be recovered by downstream consumers.
-        **hdf5_kwargs : Any
+        **pile_kwargs : Any
             Additional keyword arguments to be passed to the h5py.File.create_dataset method.
         """
         super().__init__(name=name)
@@ -270,14 +274,6 @@ class Hdf5WriterProcessor(Processor):
 
         if flat_column_names is None and jagged_column_names is None:
             raise ValueError("At least one of flat_column_names or jagged_column_names must be provided.")
-
-        if enforce_dtypes is not None:
-            logging.info(f"Enforcing types: {enforce_dtypes}.")
-
-        if full_metadata:
-            logging.info("Full metadata enabled.")
-        else:
-            logging.info("Reduced metadata enabled.")
 
         if ".hdf5" in output_files_path.lower():
             raise ValueError("output_files_path should be a directory, not a file path!")
@@ -300,6 +296,9 @@ class Hdf5WriterProcessor(Processor):
         else:
             self.n_piles = n_piles
 
+        if self.n_piles < self.max_workers:
+            raise ValueError("Raise n_piles or lower the number of workers.")
+
         self.pile_assignment = pile_assignment
         self.enforce_dtypes = enforce_dtypes
         self.full_metadata = full_metadata
@@ -312,6 +311,9 @@ class Hdf5WriterProcessor(Processor):
         self._valid_ref_column: dict[str, str] = {}
 
         if valid and jagged_column_names is not None:
+            # copied, the caller may build several writers from the same dict
+            jagged_column_names = {obj_name: list(cols) for obj_name, cols in jagged_column_names.items()}
+
             for obj_name, cols in jagged_column_names.items():
                 if "valid" in cols:
                     raise ValueError("'valid' is a reserved column name!")
@@ -324,7 +326,7 @@ class Hdf5WriterProcessor(Processor):
 
             self.enforce_dtypes["valid"] = "bool"
 
-        self.hdf5_kwargs = hdf5_kwargs
+        self.pile_kwargs = pile_kwargs
 
         self.object_info_dct: dict[str, dict[str, int]] = {}
         self.object_piles_info_dct: dict[str, dict[int, dict[str, int]]] = {}
@@ -335,7 +337,7 @@ class Hdf5WriterProcessor(Processor):
         self.max_lengths: dict[str, int] = {}
         self.sort_by_variable: dict[str, str | None] = {}
 
-        self.writers: list[ArraysHdf5Writer] = []
+        self.writers: list[ArraysPileWriter] = []
 
         if flat_column_names is not None:
             self.write_flat = True
@@ -392,8 +394,9 @@ class Hdf5WriterProcessor(Processor):
         else:
             raise TypeError("max_lengths must be an int, None or a dictionary with column names as keys.")
 
-        if self.max_lengths == 0:
-            raise ValueError("max_lengths cannot be 0, disable jagged writing instead!")
+        zero_lengths = [name for name, length in (self.max_lengths or {}).items() if int(length) <= 0]
+        if zero_lengths:
+            raise ValueError("Disable jagged writing instead of asking for zero objects per event!")
 
     def _set_pad_values(
         self, jagged_column_names: dict[str, list[str]], pad_values: dict[str, float] | float | None
@@ -505,20 +508,23 @@ class Hdf5WriterProcessor(Processor):
         if self.flat_column_names is None:
             raise RuntimeError("Flat column names must be provided for event datasets!")
 
-        writers: list[ArraysHdf5Writer] = []
+        writers: list[ArraysPileWriter] = []
         metadata: dict[str, Any] = {}
 
         for i in self._piles_lst:
             file_name = os.path.join(self.output_files_path, f"p{i}.hdf5")
-            writers.append(ArraysHdf5Writer(file_name))
+            writers.append(ArraysPileWriter(file_name))
 
         self.object_piles_info_dct["events"] = {}
 
         for p, w in zip(self._piles_lst, writers):
+            existing_size = None
             if self.append and os.path.isfile(w.file_path):
                 with h5py.File(w.file_path, "r") as f:
-                    existing_size = f["events"].shape[0]
+                    # an earlier run may have written jagged objects only
+                    existing_size = f["events"].shape[0] if "events" in f else None
 
+            if existing_size is not None:
                 self.object_piles_info_dct["events"][p] = {
                     "current_idx": existing_size,
                     "current_shape": existing_size,
@@ -526,12 +532,13 @@ class Hdf5WriterProcessor(Processor):
             else:
                 w.create_datasets(
                     dataset_names=["events"],
-                    mode="w",
+                    # a pile an appending run already wrote its jagged objects into must survive
+                    mode="a" if self.append and os.path.isfile(w.file_path) else "w",
                     shape=(0,),
                     chunks=(self.chunk_shape,),
                     maxshape=(None,),
                     dtype=dtype,
-                    **self.hdf5_kwargs,
+                    **self.pile_kwargs,
                 )
                 self.object_piles_info_dct["events"][p] = {
                     "current_idx": 0,
@@ -555,7 +562,7 @@ class Hdf5WriterProcessor(Processor):
 
         if len(self.writers) == 0:
             has_writers = False
-            writers: list[ArraysHdf5Writer] = []
+            writers: list[ArraysPileWriter] = []
         else:
             has_writers = True
             writers = self.writers
@@ -564,7 +571,7 @@ class Hdf5WriterProcessor(Processor):
             if i == 0 and not has_writers:
                 for p in self._piles_lst:
                     file_name = os.path.join(self.output_files_path, f"p{p}.hdf5")
-                    writers.append(ArraysHdf5Writer(file_name))
+                    writers.append(ArraysPileWriter(file_name))
 
             physics_object_dtype = dtype[physics_object_name]
 
@@ -599,7 +606,9 @@ class Hdf5WriterProcessor(Processor):
 
                     self.object_piles_info_dct[physics_object_name][p] = pile_info
                 else:
-                    mode = "a" if has_writers or i != 0 else "w"
+                    # never "w" over a pile this run is appending to, that would drop what is in it
+                    keep = has_writers or i != 0 or (self.append and os.path.isfile(w.file_path))
+                    mode = "a" if keep else "w"
 
                     if self.varlen:
                         w.create_datasets(
@@ -609,7 +618,7 @@ class Hdf5WriterProcessor(Processor):
                             chunks=(self.chunk_shape,),
                             maxshape=(None,),
                             dtype=physics_object_dtype,
-                            **self.hdf5_kwargs,
+                            **self.pile_kwargs,
                         )
                         w.create_datasets(
                             dataset_names=[culens_name],
@@ -618,7 +627,7 @@ class Hdf5WriterProcessor(Processor):
                             chunks=(self.chunk_shape,),
                             maxshape=(None,),
                             dtype="int64",
-                            **self.hdf5_kwargs,
+                            **self.pile_kwargs,
                         )
                         # Write the leading zero of the cumulative index
                         w.add_array(np.zeros(1, dtype=np.int64), culens_name, idx=(0, 1))
@@ -639,7 +648,7 @@ class Hdf5WriterProcessor(Processor):
                             chunks=(self.chunk_shape, max_length),
                             maxshape=(None, max_length),
                             dtype=physics_object_dtype,
-                            **self.hdf5_kwargs,
+                            **self.pile_kwargs,
                         )
                         self.object_piles_info_dct[physics_object_name][p] = {
                             "current_idx": 0,
@@ -699,7 +708,8 @@ class Hdf5WriterProcessor(Processor):
             elements_type = str(ak.type(column_matrix)).split("*")[-1].strip()
             column_matrix = ak.pad_none(column_matrix, self.max_lengths[self._current_dataset_name], clip=True)
 
-            if column_name == "valid":
+            # a boolean column has no room for a sentinel, every pad value but zero would read as True
+            if column_name == "valid" or elements_type == "bool":
                 column_matrix = ak.fill_none(column_matrix, False)
             elif self.pad_values is not None:
                 pad_value = self.pad_values[self._current_dataset_name]

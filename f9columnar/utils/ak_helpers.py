@@ -80,8 +80,18 @@ def ak_pack(jagged: ak.Array) -> tuple[np.ndarray, np.ndarray]:
     packed : np.ndarray
         Flattened content. Shape (total_entries, ...).
     """
-    cu_seqlens = np.asarray(jagged.layout.offsets)
-    packed = ak.flatten(jagged).to_numpy()
+    type_str = str(ak.type(jagged))
+    if "option" in type_str or "?" in type_str:
+        raise ValueError(f"ak_pack: cannot pack an option type ({type_str}).")
+
+    # counted from the array as it is seen: a mask or a slice leaves the stored offsets rebased or absent
+    counts = np.asarray(ak.to_numpy(ak.num(jagged, axis=1)), dtype=np.int64)
+
+    cu_seqlens = np.zeros(len(counts) + 1, dtype=np.int64)
+    np.cumsum(counts, out=cu_seqlens[1:])
+
+    packed = ak.to_numpy(ak.flatten(jagged))
+
     return cu_seqlens, packed
 
 

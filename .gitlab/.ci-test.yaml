@@ -13,19 +13,26 @@ test:
   parallel:
     matrix:
       - TEST_FILE:
+        - tests/test_ak_helpers.py
         - tests/test_arrays.py
-        - tests/test_histograms.py
-        - tests/test_processors.py
-        - tests/test_root_dataloader.py
-        - tests/test_root_writer.py
-        - tests/test_hdf5.py
         - tests/test_array_utils.py
+        - tests/test_augmentation.py
+        - tests/test_collate.py
+        - tests/test_dataloader.py
+        - tests/test_dataloader_ddp.py
+        - tests/test_histograms.py
+        - tests/test_ml_score_discriminants.py
         - tests/test_nn_scalers.py
         - tests/test_pile_shuffler.py
-        - tests/test_augmentation.py
+        - tests/test_piles.py
+        - tests/test_processors.py
+        - tests/test_readers.py
+        - tests/test_root_loading.py
+        - tests/test_root_writer.py
         - tests/test_significance.py
-        - tests/test_dataloader_ddp.py
-        - tests/test_ml_score_discriminants.py
+        - tests/test_sources_readers.py
+        - tests/test_stage_paths.py
+        - tests/test_train_any_reader.py
   rules:
     - if: '$CI_COMMIT_BRANCH'
   artifacts:

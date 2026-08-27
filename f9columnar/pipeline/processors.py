@@ -25,6 +25,7 @@ class ProcessorsGraph:
         global_attributes: dict[str, Any] | None = None,
         identifier: str | dict[str, str] = "",
         prune_last_node: bool = True,
+        collect_metadata: bool = True,
     ) -> None:
         """Directed Acyclic Graph (DAG) composer for data processing pipelines.
 
@@ -54,6 +55,8 @@ class ProcessorsGraph:
         prune_last_node : bool, optional
             If True, prunes the results of the last node in the graph as well, by default True.
             Useful when the final output is not needed and does not need to be retained in memory.
+        collect_metadata : bool, optional
+            Disables collection of metadata at the end of fit.
 
         Attributes
         ----------
@@ -92,6 +95,7 @@ class ProcessorsGraph:
         self.global_attributes = global_attributes
         self.identifier = identifier
         self.prune_last_node = prune_last_node
+        self.collect_metadata = collect_metadata
 
         self.processors: dict[str, Processor] = {}
         self.processors_edges: list[tuple[str, str]] = []
@@ -147,6 +151,7 @@ class ProcessorsGraph:
             global_attributes=self.global_attributes,
             identifier=new_identifier,
             prune_last_node=self.prune_last_node,
+            collect_metadata=self.collect_metadata,
         )
 
         new_graph.add(*self.processors.values())
@@ -455,25 +460,28 @@ class ProcessorsGraph:
             for node in self._last_nodes_cache:
                 self.processors[node]._results = None
 
-        save_name = f"ds_{reports.get('name', 'unknown')}_id_{self.worker_id}"
-        save_payloads: dict[str, Any] = {}
-        for proc in self.processors.values():
-            payload = proc.save_payload(save_name)
-            if payload:
-                save_payloads.update(payload)
+        if self.collect_metadata:
+            save_name = f"ds_{reports.get('name', 'unknown')}_id_{self.worker_id}"
+            save_payloads: dict[str, Any] = {}
+            for proc in self.processors.values():
+                payload = proc.save_payload(save_name)
+                if payload:
+                    save_payloads.update(payload)
 
-        leaf_results["metadata"] = {
-            "worker_id": self.worker_id,
-            "reports": reports,
-            "n_events": {
-                name: getattr(proc, "n_events")
-                for name, proc in self.processors.items()
-                if getattr(proc, "n_events", None) is not None
-            },
-            "delta_time": {name: proc.delta_time for name, proc in self.processors.items()},
-            "delta_n": {name: proc.delta_n for name, proc in self.processors.items() if proc.has_event_count},
-            "save_payloads": save_payloads,
-        }
+            leaf_results["metadata"] = {
+                "worker_id": self.worker_id,
+                "reports": reports,
+                "n_events": {
+                    name: getattr(proc, "n_events")
+                    for name, proc in self.processors.items()
+                    if getattr(proc, "n_events", None) is not None
+                },
+                "delta_time": {name: proc.delta_time for name, proc in self.processors.items()},
+                "delta_n": {name: proc.delta_n for name, proc in self.processors.items() if proc.has_event_count},
+                "save_payloads": save_payloads,
+            }
+        else:
+            leaf_results["metadata"] = {"worker_id": self.worker_id, "reports": reports}
 
         for proc in self.processors.values():
             proc.previous_processors = {}

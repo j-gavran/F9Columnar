@@ -4,11 +4,11 @@ from typing import cast
 import awkward as ak
 import numpy as np
 import pytest
-from f9columnar.arrays import Arrays, ArraysProcessor, GroupArrays
-from f9columnar.dataset_builder import RootPhysicsDataset
-from f9columnar.processors import CheckpointProcessor, Processor, ProcessorsGraph
-from f9columnar.processors_collection import ProcessorsCollection, decorate_branches
-from f9columnar.run import ColumnarEventLoop
+from f9columnar.analysis.arrays import Arrays, ArraysProcessor, GroupArrays
+from f9columnar.analysis.dataset_builder import RootPhysicsDataset
+from f9columnar.pipeline.processors import CheckpointProcessor, Processor, ProcessorsGraph
+from f9columnar.analysis.processors_collection import ProcessorsCollection, decorate_branches
+from f9columnar.analysis.run import ColumnarEventLoop
 
 from tests.conftest import FileDataset
 
@@ -166,14 +166,12 @@ def test_arrays_processor(use_groups: bool, simple_ntuples: FileDataset) -> None
     mc_files = simple_ntuples.files
     mc_datasets = [RootPhysicsDataset(name=simple_ntuples.name, root_files=mc_files, is_data=False)]
 
-    dataloader_config = {
-        "step_size": 2**10,
-        "key": simple_ntuples.key,
-        "num_workers": 0,
-        "filter_name": analysis_collection.get_branch_name_filter(),
-    }
-
-    mc_datasets[0].setup_dataloader(**dataloader_config).init_dataloader(analysis_graph)
+    mc_datasets[0].setup_dataloader(
+        step_size=2**10,
+        key=simple_ntuples.key,
+        num_workers=0,
+        filter_name=analysis_collection.get_branch_name_filter(),
+    ).init_dataloader(analysis_graph)
 
     event_loop = ColumnarEventLoop(
         mc_datasets=mc_datasets,

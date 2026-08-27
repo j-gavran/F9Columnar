@@ -4,9 +4,9 @@ import os
 import subprocess
 from typing import Any, Self
 
-from f9columnar.dataset_builder import NtupleDatasetBuilder, NtuplePhysicsDataset
-from f9columnar.processors import PostprocessorsGraph, ProcessorsGraph
-from f9columnar.run import ColumnarEventLoop
+from f9columnar.analysis.dataset_builder import NtupleDatasetBuilder, NtuplePhysicsDataset
+from f9columnar.pipeline.processors import PostprocessorsGraph, ProcessorsGraph
+from f9columnar.analysis.run import ColumnarEventLoop
 from f9columnar.utils.helpers import create_tar_file, dump_pickle, load_pickle
 from f9columnar.utils.loggers import get_progress
 

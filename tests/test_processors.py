@@ -1,5 +1,5 @@
 import pytest
-from f9columnar.processors import Processor, ProcessorsGraph
+from f9columnar.pipeline.processors import Processor, ProcessorsGraph
 
 from tests.conftest import test_data_dir
 

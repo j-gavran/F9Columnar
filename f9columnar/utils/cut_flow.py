@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 import mplhep as hep
 from matplotlib.backends.backend_pdf import PdfPages
 
-from f9columnar.processors import Processor
+from f9columnar.pipeline.processors import Processor
 from f9columnar.utils.helpers import dump_json
 
 

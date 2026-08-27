@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from typing import Any
 
 import torch
@@ -7,6 +8,9 @@ import torch.distributed as dist
 from lightning.pytorch.utilities.combined_loader import CombinedLoader
 
 from f9columnar.utils.helpers import resolve_ddp_context
+
+# TODO: remove this once Lightning is updated to a version that doesn't trigger this warning
+warnings.filterwarnings("ignore", message=r".*isinstance\(treespec, LeafSpec\).*")
 
 
 class DDPEqualizedCombinedLoader(CombinedLoader):

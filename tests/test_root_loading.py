@@ -1,3 +1,5 @@
+from typing import Any
+
 import os
 import re
 from unittest.mock import patch
@@ -5,21 +7,83 @@ from unittest.mock import patch
 import awkward as ak
 import pandas as pd
 import pytest
-from f9columnar.ak_collate_fn import CollateConfig
-from f9columnar.dataset_builder import RootPhysicsDataset
-from f9columnar.processors import CheckpointProcessor, Processor, ProcessorsGraph
-from f9columnar.processors_collection import ProcessorsCollection, decorate_branches
-from f9columnar.root_dataloader import (
-    PartitionedRootConfig,
-    PartitionedRootLoaderIterator,
-    RootFiles,
-    RootLoaderIterator,
-    UprootIteratorsDfMaker,
-    get_root_dataloader,
+from f9columnar.analysis.dataset_builder import RootPhysicsDataset, selection_entry_ranges
+from f9columnar.analysis.processors_collection import ProcessorsCollection, decorate_branches
+from f9columnar.analysis.run import ColumnarEventLoop
+from f9columnar.ml.collate import CollateConfig
+from f9columnar.pipeline.dataloader import (
+    ChunkIterableDataset,
+    ChunkLoaderIterator,
+    PartitionedChunkLoaderIterator,
+    PartitionedConfig,
+    get_chunk_dataloader,
+    prepare_file_entries,
 )
-from f9columnar.run import ColumnarEventLoop
+from f9columnar.pipeline.planner import ChunkPlanner, DivideStrategy, EqualPartitionChunks
+from f9columnar.pipeline.processors import CheckpointProcessor, Processor, ProcessorsGraph
+from f9columnar.pipeline.readers import RootChunkReader
 
 from tests.conftest import FileDataset, test_data_dir
+
+
+def _strategy(step_size_split: bool, equalize_partition_chunks: bool) -> DivideStrategy:
+    """The `divide_strategy` the loader picks for these two switches."""
+    if equalize_partition_chunks:
+        return "equal_partition_chunks"
+
+    return "step_size" if step_size_split else "contiguous"
+
+
+def _make_plan(
+    name: str,
+    files: list[str],
+    key: str,
+    step_size: int,
+    num_workers: int,
+    step_size_split: bool = False,
+    partitions: dict[str, list[str]] | None = None,
+    equalize_partition_chunks: bool = False,
+) -> pd.DataFrame:
+    """The plan `get_chunk_dataloader` builds: count the entries, split them, name the tree."""
+    entries = prepare_file_entries(RootChunkReader(key=key), list(files), 1, partitions=partitions)
+    return _plan_from_entries(
+        entries.entry_ranges_dct,
+        key,
+        step_size,
+        num_workers,
+        step_size_split=step_size_split,
+        partition_dct=entries.partition_dct,
+        partitions=partitions,
+        equalize_partition_chunks=equalize_partition_chunks,
+    )
+
+
+def _plan_from_entries(
+    entry_ranges: dict[str, tuple[int, int]],
+    key: str,
+    step_size: int,
+    num_workers: int,
+    step_size_split: bool = False,
+    partition_dct: dict[str, str] | None = None,
+    partitions: dict[str, list[str]] | None = None,
+    equalize_partition_chunks: bool = False,
+    rank: int | None = None,
+    world_size: int | None = None,
+) -> pd.DataFrame:
+    """The same plan from entry counts alone, so tests need no ROOT files on disk."""
+    plan = ChunkPlanner(
+        "test",
+        entry_ranges,
+        step_size,
+        num_workers,
+        divide_strategy=_strategy(step_size_split, equalize_partition_chunks),
+        partition_dct=partition_dct or {},
+        partitions=partitions,
+        rank=rank,
+        world_size=world_size,
+    ).make()
+    plan["file"] = [f"{file_name}:{key}" for file_name in plan["file"]]
+    return plan
 
 
 def _filter_pt_branches(name: str) -> bool:
@@ -33,14 +97,13 @@ def test_get_root_dataloader(step_size: int, num_workers: int, simple_ntuples: F
     if num_workers == -1 and (cpu is not None and cpu <= 1):
         pytest.skip("Requires more than 1 CPU core.")
 
-    result = get_root_dataloader(
+    result = get_chunk_dataloader(
         simple_ntuples.name,
-        files=simple_ntuples.files,
-        key=simple_ntuples.key,
+        simple_ntuples.files,
+        RootChunkReader(key=simple_ntuples.key, filter_name=_filter_pt_branches),
         step_size=step_size,
         num_workers=num_workers,
         processors=None,
-        filter_name=_filter_pt_branches,
     )
     assert result is not None
     dl, total, _ = result
@@ -111,7 +174,7 @@ def test_root_dataloader_pipeline(step_size: int, num_workers: int, simple_ntupl
     data_datasets = [RootPhysicsDataset(name=simple_ntuples.name + "_data", root_files=data_files, is_data=True)]
     mc_datasets = [RootPhysicsDataset(name=simple_ntuples.name + "_mc", root_files=mc_files, is_data=False)]
 
-    dataloader_config = {
+    dataloader_config: dict[str, Any] = {
         "step_size": step_size,
         "key": simple_ntuples.key,
         "num_workers": num_workers,
@@ -147,31 +210,29 @@ def _split_files_for_partitions(files: list[str]) -> tuple[list[str], dict[str, 
 
 def _make_partitioned_worker_df(simple_ntuples: FileDataset, partitions: dict[str, list[str]], step_size: int = 2**12):
     ordered_files, _ = _split_files_for_partitions(simple_ntuples.files)
-    df_maker = UprootIteratorsDfMaker(
-        name=simple_ntuples.name,
-        files=ordered_files,
-        key=simple_ntuples.key,
-        step_size=step_size,
+    return _make_plan(
+        simple_ntuples.name,
+        ordered_files,
+        simple_ntuples.key,
+        step_size,
         num_workers=1,
         step_size_split=True,
         partitions=partitions,
     )
-    return df_maker.make()
 
 
 def test_partitions_column_and_filtering(simple_ntuples: FileDataset) -> None:
     ordered_files, partitions = _split_files_for_partitions(simple_ntuples.files)
 
-    df_maker = UprootIteratorsDfMaker(
-        name=simple_ntuples.name,
-        files=ordered_files,
-        key=simple_ntuples.key,
-        step_size=2**12,
+    worker_df = _make_plan(
+        simple_ntuples.name,
+        ordered_files,
+        simple_ntuples.key,
+        2**12,
         num_workers=1,
         step_size_split=True,
         partitions=partitions,
     )
-    worker_df = df_maker.make()
 
     assert "partition" in worker_df.columns
     assert set(worker_df["partition"].unique()) == {"small", "big"}
@@ -184,14 +245,13 @@ def test_partitions_column_and_filtering(simple_ntuples: FileDataset) -> None:
 
 
 def test_partitions_returns_none_when_all_filtered(simple_ntuples: FileDataset) -> None:
-    dl_return = get_root_dataloader(
+    dl_return = get_chunk_dataloader(
         simple_ntuples.name,
-        files=simple_ntuples.files,
-        key=simple_ntuples.key,
+        simple_ntuples.files,
+        RootChunkReader(key=simple_ntuples.key, filter_name=_filter_pt_branches),
         step_size=2**12,
         num_workers=1,
-        filter_name=_filter_pt_branches,
-        partitioned_config=PartitionedRootConfig(partitions={"no_match": [r"THIS_WONT_MATCH_ANYTHING"]}),
+        partitioned_config=PartitionedConfig(partitions={"no_match": [r"THIS_WONT_MATCH_ANYTHING"]}),
         collate_config=CollateConfig(modalities={"events": ["run_number"]}),
     )
 
@@ -205,15 +265,15 @@ def test_partitioned_iterator_min_size(simple_ntuples: FileDataset) -> None:
     partition_row_counts = worker_df["partition"].value_counts().to_dict()
     min_rows = min(partition_row_counts.values())
 
-    it = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="min_size",
             shuffle_partitions=False,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
 
     batches_yielded = 0
@@ -231,9 +291,9 @@ def test_partitioned_iterator_refuses_mismatched_fields(simple_ntuples: FileData
     _, partitions = _split_files_for_partitions(simple_ntuples.files)
     worker_df = _make_partitioned_worker_df(simple_ntuples, partitions)
 
-    original_next = RootLoaderIterator.__next__
+    original_next = ChunkLoaderIterator.__next__
 
-    def next_with_extra_field(self: RootLoaderIterator) -> tuple[ak.Array, dict]:
+    def next_with_extra_field(self: ChunkLoaderIterator) -> tuple[ak.Array, dict]:
         result = original_next(self)
         assert isinstance(result, tuple)  # processors=None, so the sub-iterator yields tuples
 
@@ -242,19 +302,19 @@ def test_partitioned_iterator_refuses_mismatched_fields(simple_ntuples: FileData
             arrays["mc_only_branch"] = ak.zeros_like(arrays["el_pt"])
         return arrays, reports
 
-    it = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="min_size",
             shuffle_partitions=False,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
 
     with (
-        patch.object(RootLoaderIterator, "__next__", next_with_extra_field),
+        patch.object(ChunkLoaderIterator, "__next__", next_with_extra_field),
         pytest.raises(RuntimeError, match="does not carry the same fields"),
     ):
         next(it)
@@ -268,15 +328,15 @@ def test_partitioned_iterator_max_size(simple_ntuples: FileDataset) -> None:
     max_rows = max(partition_row_counts.values())
     min_rows = min(partition_row_counts.values())
 
-    it = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="max_size",
             shuffle_partitions=False,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
 
     batch_partition_counts: list[int] = []
@@ -297,15 +357,15 @@ def test_partitioned_iterator_max_size_cycle(simple_ntuples: FileDataset) -> Non
     partition_row_counts = worker_df["partition"].value_counts().to_dict()
     max_rows = max(partition_row_counts.values())
 
-    it = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="max_size_cycle",
             shuffle_partitions=False,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
 
     batches_yielded = 0
@@ -325,15 +385,15 @@ def test_partitioned_iterator_event_counts_min_size(simple_ntuples: FileDataset)
     min_rows = min(len(v) for v in per_partition_events.values())
     expected_total = sum(sum(events[:min_rows]) for events in per_partition_events.values())
 
-    it = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="min_size",
             shuffle_partitions=False,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
 
     total_events = sum(len(arrays) for arrays, _ in it)
@@ -346,15 +406,15 @@ def test_partitioned_iterator_event_counts_max_size(simple_ntuples: FileDataset)
 
     expected_total = int(worker_df["step_size"].sum())
 
-    it = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="max_size",
             shuffle_partitions=False,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
 
     total_events = sum(len(arrays) for arrays, _ in it)
@@ -373,15 +433,15 @@ def test_partitioned_iterator_event_counts_max_size_cycle(simple_ntuples: FileDa
         for k in range(max_rows):
             expected_total += events[k % n]
 
-    it = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="max_size_cycle",
             shuffle_partitions=False,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
 
     total_events = sum(len(arrays) for arrays, _ in it)
@@ -392,15 +452,15 @@ def test_partitioned_iterator_concatenates_arrays(simple_ntuples: FileDataset) -
     _, partitions = _split_files_for_partitions(simple_ntuples.files)
     worker_df = _make_partitioned_worker_df(simple_ntuples, partitions, step_size=2**10)
 
-    it = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="min_size",
             shuffle_partitions=False,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
 
     arrays, reports = next(it)
@@ -416,15 +476,15 @@ def test_partitioned_iterator_reshuffles_rows_across_epochs(simple_ntuples: File
 
     observed_first_row_files: set[tuple[str, ...]] = set()
     for _ in range(10):
-        it = PartitionedRootLoaderIterator(
-            name=simple_ntuples.name,
-            iterators_df=worker_df,
-            partitioned_config=PartitionedRootConfig(
+        it = PartitionedChunkLoaderIterator(
+            simple_ntuples.name,
+            worker_df,
+            PartitionedConfig(
                 partitions=partitions,
                 partition_mode="min_size",
                 shuffle_partitions=True,
             ),
-            filter_name=_filter_pt_branches,
+            RootChunkReader(filter_name=_filter_pt_branches),
         )
         _, reports = next(it)
         observed_first_row_files.add(tuple(reports[p]["file"] for p in sorted(reports)))  # type: ignore[call-overload, index, type-var]
@@ -439,16 +499,16 @@ def test_partitioned_iterator_partition_batch_size(simple_ntuples: FileDataset) 
     partition_batch_size = 1000
     expected_total = int(worker_df["step_size"].sum())
 
-    it = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="max_size",
             shuffle_partitions=False,
             partition_batch_size=partition_batch_size,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
 
     total_events = 0
@@ -466,34 +526,34 @@ def test_partitioned_iterator_shuffle_batch_partitions(simple_ntuples: FileDatas
     _, partitions = _split_files_for_partitions(simple_ntuples.files)
     worker_df = _make_partitioned_worker_df(simple_ntuples, partitions)
 
-    it_no_shuffle = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it_no_shuffle = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="min_size",
             shuffle_partitions=False,
             partition_batch_size=2048,
             shuffle_batch_partitions=False,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
     arrays_no_shuffle, _ = next(it_no_shuffle)
 
     collisions = 0
     trials = 5
     for _ in range(trials):
-        it_shuffle = PartitionedRootLoaderIterator(
-            name=simple_ntuples.name,
-            iterators_df=worker_df,
-            partitioned_config=PartitionedRootConfig(
+        it_shuffle = PartitionedChunkLoaderIterator(
+            simple_ntuples.name,
+            worker_df,
+            PartitionedConfig(
                 partitions=partitions,
                 partition_mode="min_size",
                 shuffle_partitions=False,
                 partition_batch_size=2048,
                 shuffle_batch_partitions=True,
             ),
-            filter_name=_filter_pt_branches,
+            RootChunkReader(filter_name=_filter_pt_branches),
         )
         arrays_shuffle, _ = next(it_shuffle)
 
@@ -514,31 +574,31 @@ def test_partitioned_iterator_partition_drop_last_batch(simple_ntuples: FileData
     total_events = int(worker_df["step_size"].sum())
     expected_full_batches = total_events // partition_batch_size
 
-    it_keep = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it_keep = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="max_size",
             shuffle_partitions=False,
             partition_batch_size=partition_batch_size,
             partition_drop_last_batch=False,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
     keep_batch_sizes = [len(arrays) for arrays, _ in it_keep]
 
-    it_drop = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it_drop = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="max_size",
             shuffle_partitions=False,
             partition_batch_size=partition_batch_size,
             partition_drop_last_batch=True,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
     drop_batch_sizes = [len(arrays) for arrays, _ in it_drop]
 
@@ -553,16 +613,16 @@ def test_partitioned_iterator_partition_batch_size_reports(simple_ntuples: FileD
     _, partitions = _split_files_for_partitions(simple_ntuples.files)
     worker_df = _make_partitioned_worker_df(simple_ntuples, partitions)
 
-    it = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="min_size",
             shuffle_partitions=False,
             partition_batch_size=512,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
 
     _, reports = next(it)
@@ -574,15 +634,15 @@ def test_partitioned_iterator_no_shuffle_keeps_order(simple_ntuples: FileDataset
     _, partitions = _split_files_for_partitions(simple_ntuples.files)
     worker_df = _make_partitioned_worker_df(simple_ntuples, partitions)
 
-    it = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="max_size_cycle",
             shuffle_partitions=False,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
 
     orders: list[tuple[str, ...]] = []
@@ -598,38 +658,90 @@ def test_partitioned_iterator_no_shuffle_keeps_order(simple_ntuples: FileDataset
 # ---------------------------------------------------------------------------
 
 
+def test_setup_dataloader_splits_loader_and_torch_arguments(simple_ntuples: FileDataset) -> None:
+    dataset = RootPhysicsDataset(name=simple_ntuples.name, root_files=simple_ntuples.files, is_data=False)
+    dataset.setup_dataloader(step_size=8, key="physics", step_size_split=True, prefetch_factor=4)
+
+    config = dataset.dataloader_config
+    assert config.step_size == 8
+    assert config.key == "physics"
+    assert config.step_size_split is True
+    assert config.num_workers == 0  # the default of this dataset, single threaded
+    assert config.dataloader_kwargs == {"prefetch_factor": 4}
+
+
+def test_setup_dataloader_refuses_unknown_arguments(simple_ntuples: FileDataset) -> None:
+    dataset = RootPhysicsDataset(name=simple_ntuples.name, root_files=simple_ntuples.files, is_data=False)
+
+    # a spelling error of a loader option lands in the torch arguments, where nothing takes it
+    with pytest.raises(ValueError, match="Unknown argument"):
+        dataset.setup_dataloader(step_size=8, key="physics", step_size_splt=True)
+
+    with pytest.raises(ValueError, match="Unknown argument"):
+        dataset.setup_dataloader(step_size=8, key="physics", prefetch_factr=4)
+
+    # a missing option that the dataset needs is a TypeError, the signature names every option
+    with pytest.raises(TypeError):
+        dataset.setup_dataloader(step_size=8)  # type: ignore[call-arg]
+
+
+def test_init_dataloader_can_run_twice(simple_ntuples: FileDataset) -> None:
+    dataset = RootPhysicsDataset(name=simple_ntuples.name, root_files=simple_ntuples.files, is_data=False)
+    dataset.setup_dataloader(step_size=2**12, key=simple_ntuples.key, num_workers=0)
+
+    first = dataset.init_dataloader().num_entries
+    second = dataset.init_dataloader().num_entries
+
+    assert first == second == simple_ntuples.total_events
+
+
+def test_selection_entry_ranges_reads_the_split_columns() -> None:
+    without = pd.DataFrame({"root_file": ["a.root", "b.root"]})
+    assert selection_entry_ranges(without) is None
+
+    with_ranges = pd.DataFrame({"root_file": ["a.root", "b.root"], "start": [0, 10], "stop": [10, 20]})
+    assert selection_entry_ranges(with_ranges) == {"a.root": (0, 10), "b.root": (10, 20)}
+
+
+def test_root_dataset_reads_only_the_given_entry_ranges(simple_ntuples: FileDataset) -> None:
+    dataset = RootPhysicsDataset(name=simple_ntuples.name, root_files=simple_ntuples.files, is_data=False)
+    ranges = {file_name: (0, 10) for file_name in simple_ntuples.files}
+    dataset.setup_dataloader(step_size=2**12, key=simple_ntuples.key, num_workers=0, file_entry_ranges=ranges)
+    dataset.init_dataloader()
+
+    assert dataset.num_entries == 10 * len(simple_ntuples.files)
+
+
 @pytest.mark.parametrize("bad_step_size", [0, -1])
 def test_get_root_dataloader_rejects_non_positive_step_size(simple_ntuples: FileDataset, bad_step_size: int) -> None:
     # step_size<=0 previously slipped through and produced an empty dataset (negative)
     # or a range() crash (zero) inside the worker. It must fail loudly up front.
     with pytest.raises(ValueError, match="step_size must be a positive integer"):
-        get_root_dataloader(
+        get_chunk_dataloader(
             simple_ntuples.name,
-            files=simple_ntuples.files,
-            key=simple_ntuples.key,
+            simple_ntuples.files,
+            RootChunkReader(key=simple_ntuples.key, filter_name=_filter_pt_branches),
             step_size=bad_step_size,
             num_workers=0,
-            filter_name=_filter_pt_branches,
         )
 
 
 def test_resolve_partitions_empty_files_does_not_crash() -> None:
     # int partitions + empty files used to raise an opaque np.array_split ValueError.
-    assert PartitionedRootConfig(partitions=3).resolve_partitions([]) == {}
-    assert PartitionedRootConfig(partitions=None).resolve_partitions([]) == {}
+    assert PartitionedConfig(partitions=3).resolve_partitions([]) == {}
+    assert PartitionedConfig(partitions=None).resolve_partitions([]) == {}
 
 
 def test_get_root_dataloader_does_not_mutate_dataloader_kwargs(simple_ntuples: FileDataset) -> None:
     dataloader_kwargs = {"persistent_workers": True, "prefetch_factor": 2}
     original = dict(dataloader_kwargs)
 
-    result = get_root_dataloader(
+    result = get_chunk_dataloader(
         simple_ntuples.name,
-        files=simple_ntuples.files,
-        key=simple_ntuples.key,
+        simple_ntuples.files,
+        RootChunkReader(key=simple_ntuples.key, filter_name=_filter_pt_branches),
         step_size=2**12,
         num_workers=1,
-        filter_name=_filter_pt_branches,
         dataloader_kwargs=dataloader_kwargs,
     )
     assert result is not None
@@ -639,17 +751,10 @@ def test_get_root_dataloader_does_not_mutate_dataloader_kwargs(simple_ntuples: F
 
 
 def test_root_iterator_raises_stop_iteration_after_exhaustion(simple_ntuples: FileDataset) -> None:
-    df_maker = UprootIteratorsDfMaker(
-        name=simple_ntuples.name,
-        files=simple_ntuples.files,
-        key=simple_ntuples.key,
-        step_size=2**12,
-        num_workers=1,
-    )
-    worker_df = df_maker.make()
+    worker_df = _make_plan(simple_ntuples.name, simple_ntuples.files, simple_ntuples.key, 2**12, num_workers=1)
     worker_df = worker_df[worker_df["worker_id"] == 0].reset_index(drop=True)
 
-    it = RootLoaderIterator(simple_ntuples.name, worker_df, filter_name=_filter_pt_branches)
+    it = ChunkLoaderIterator(simple_ntuples.name, worker_df, RootChunkReader(filter_name=_filter_pt_branches))
 
     consumed = list(it)
     assert len(consumed) > 0
@@ -665,15 +770,15 @@ def test_partitioned_shuffle_is_deterministic_with_seed(simple_ntuples: FileData
     worker_df = _make_partitioned_worker_df(simple_ntuples, partitions)
 
     def _first_files(seed: int) -> tuple[str, ...]:
-        it = PartitionedRootLoaderIterator(
-            name=simple_ntuples.name,
-            iterators_df=worker_df,
-            partitioned_config=PartitionedRootConfig(
+        it = PartitionedChunkLoaderIterator(
+            simple_ntuples.name,
+            worker_df,
+            PartitionedConfig(
                 partitions=partitions,
                 partition_mode="min_size",
                 shuffle_partitions=True,
             ),
-            filter_name=_filter_pt_branches,
+            RootChunkReader(filter_name=_filter_pt_branches),
             shuffle_seed=seed,
         )
         _, reports = next(it)
@@ -693,16 +798,15 @@ def test_max_size_cycle_yields_all_events_of_chunk_longest_partition(simple_ntup
     # must yield every one of its events exactly once (no row-count truncation).
     ordered_files, partitions = _split_files_for_partitions(simple_ntuples.files)
 
-    df_maker = UprootIteratorsDfMaker(
-        name=simple_ntuples.name,
-        files=ordered_files,
-        key=simple_ntuples.key,
-        step_size=2000,
+    worker_df = _make_plan(
+        simple_ntuples.name,
+        ordered_files,
+        simple_ntuples.key,
+        2000,
         num_workers=1,
         step_size_split=False,
         partitions=partitions,
     )
-    worker_df = df_maker.make()
 
     # rows-per-partition differs from chunks-per-partition here (multi-chunk rows)
     events_by_p = (worker_df["stop"] - worker_df["start"]).groupby(worker_df["partition"]).sum()
@@ -712,15 +816,15 @@ def test_max_size_cycle_yields_all_events_of_chunk_longest_partition(simple_ntup
     }
     longest = max(chunks_by_p, key=lambda p: chunks_by_p[p])
 
-    it = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="max_size_cycle",
             shuffle_partitions=False,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
 
     for _ in it:
@@ -736,7 +840,7 @@ def test_max_size_cycle_yields_all_events_of_chunk_longest_partition(simple_ntup
 # partitions that exhaust a chunk early (ceil-rounding + uneven worker split).
 # ---------------------------------------------------------------------------
 
-DfMaker = UprootIteratorsDfMaker
+DfMaker = ChunkPlanner
 
 
 def _build_equalize_spec(
@@ -758,26 +862,6 @@ def _build_equalize_spec(
     return file_sizes, partition_dct, partitions
 
 
-def _patch_equalize_prepare(file_sizes: list[tuple[str, int]], partition_dct: dict[str, str]):
-    """Stub `_prepare_root_files` with synthetic metadata (no real ROOT I/O), mirroring
-    the real method's side-effects (same pattern as tests/test_dataloader_ddp.py)."""
-    total = sum(n for _, n in file_sizes)
-
-    def stub(self: UprootIteratorsDfMaker) -> RootFiles:
-        rf = RootFiles(file_names=[f for f, _ in file_sizes], key="tree")
-        rf.num_entries_dct = dict(file_sizes)
-        rf.entry_ranges_dct = {f: (0, n) for f, n in file_sizes}
-        rf.partition_dct = dict(partition_dct)
-        rf.total_num_entries = total
-        self.total_num_entries = total
-        self.entry_ranges_dct = rf.entry_ranges_dct
-        self.all_num_entries_dct = rf.num_entries_dct
-        self.partition_dct = rf.partition_dct
-        return rf
-
-    return patch.object(UprootIteratorsDfMaker, "_prepare_root_files", stub)
-
-
 def _equalize_df(
     file_sizes: list[tuple[str, int]],
     partition_dct: dict[str, str],
@@ -787,20 +871,18 @@ def _equalize_df(
     rank: int = 0,
     world_size: int = 1,
 ) -> pd.DataFrame:
-    with _patch_equalize_prepare(file_sizes, partition_dct):
-        maker = UprootIteratorsDfMaker(
-            "test",
-            [f for f, _ in file_sizes],
-            "tree",
-            step_size=step_size,
-            num_workers=num_workers,
-            step_size_split=True,
-            partitions=partitions,
-            equalize_partition_chunks=True,
-            rank=rank,
-            world_size=world_size,
-        )
-        return maker.make()
+    return _plan_from_entries(
+        {file_name: (0, size) for file_name, size in file_sizes},
+        "tree",
+        step_size,
+        num_workers,
+        step_size_split=True,
+        partition_dct=partition_dct,
+        partitions=partitions,
+        equalize_partition_chunks=True,
+        rank=rank,
+        world_size=world_size,
+    )
 
 
 def _assert_no_tail(df: pd.DataFrame, num_workers: int, all_partitions: set[str]) -> None:
@@ -850,7 +932,7 @@ def _assert_full_coverage(df: pd.DataFrame, file_sizes: list[tuple[str, int]]) -
     ],
 )
 def test_distribute_chunk_counts_invariants(file_events: list[int], target: int) -> None:
-    counts = DfMaker._distribute_chunk_counts(file_events, target)
+    counts = EqualPartitionChunks._distribute_chunk_counts(file_events, target)
     assert len(counts) == len(file_events)
     assert sum(counts) == target
     assert all(1 <= c <= e for c, e in zip(counts, file_events))
@@ -861,7 +943,7 @@ def test_distribute_chunk_counts_invariants(file_events: list[int], target: int)
     [(0, 100, 1), (0, 100, 7), (0, 100, 100), (5, 17, 4), (0, 10, 3), (100, 200, 6), (0, 1, 1)],
 )
 def test_split_range_invariants(start: int, stop: int, count: int) -> None:
-    chunks = DfMaker._split_range(start, stop, count)
+    chunks = EqualPartitionChunks._split_range(start, stop, count)
     assert len(chunks) == count
     assert chunks[0][0] == start
     assert chunks[-1][1] == stop
@@ -876,7 +958,7 @@ def test_equalize_raises_when_partition_has_more_files_than_smallest_events() ->
     # smallest partition has 5 events but another spans 20 files -> needs >=20 chunks,
     # which the 5-event partition cannot match. Must fail loudly, not silently truncate.
     file_sizes, partition_dct, partitions = _build_equalize_spec({"small": [5], "big": [10] * 20})
-    with pytest.raises(ValueError, match="cannot split the smallest partition"):
+    with pytest.raises(ValueError, match="Cannot divide the smallest partition"):
         _equalize_df(file_sizes, partition_dct, partitions, step_size=50, num_workers=1)
 
 
@@ -900,10 +982,12 @@ def test_equalize_equal_counts_coverage_and_ratio(spec: dict[str, list[int]], nu
     df = _equalize_df(file_sizes, partition_dct, partitions, step_size=step_size, num_workers=num_workers)
 
     # (1) every partition has EXACTLY the same number of chunks == the expected target
-    #     (target is floored at min_events//step_size, max_files, AND num_workers)
+    #     (floored at min_events//step_size, max_files and num_workers, then rounded up to whole
+    #     rounds of workers so no worker takes more chunks, and no DDP rank more events, than another)
     min_events = min(sum(sizes) for sizes in spec.values())
     max_files = max(len(sizes) for sizes in spec.values())
-    expected_target = max(max(1, min_events // step_size), max_files, num_workers)
+    floor_target = max(max(1, min_events // step_size), max_files, num_workers)
+    expected_target = -(-floor_target // num_workers) * num_workers
     counts_total = df.groupby("partition").size()
     assert set(counts_total.index) == set(spec)
     assert counts_total.nunique() == 1, f"unequal total chunk counts: {counts_total.to_dict()}"
@@ -911,6 +995,10 @@ def test_equalize_equal_counts_coverage_and_ratio(spec: dict[str, list[int]], nu
 
     # (2) no imbalanced tail: within every worker, all partitions have equal counts
     _assert_no_tail(df, num_workers, set(spec))
+
+    # every worker takes the same number of chunks of every partition
+    per_worker = df.groupby(["worker_id", "partition"]).size()
+    assert per_worker.nunique() == 1, f"chunks are not spread evenly: {per_worker.to_dict()}"
 
     # (3) all events read exactly once
     _assert_full_coverage(df, file_sizes)
@@ -957,17 +1045,16 @@ def _make_equalized_worker_df(
     simple_ntuples: FileDataset, partitions: dict[str, list[str]], step_size: int, num_workers: int = 1
 ):
     ordered_files, _ = _split_files_for_partitions(simple_ntuples.files)
-    df_maker = UprootIteratorsDfMaker(
-        name=simple_ntuples.name,
-        files=ordered_files,
-        key=simple_ntuples.key,
-        step_size=step_size,
+    return _make_plan(
+        simple_ntuples.name,
+        ordered_files,
+        simple_ntuples.key,
+        step_size,
         num_workers=num_workers,
         step_size_split=True,
         partitions=partitions,
         equalize_partition_chunks=True,
     )
-    return df_maker.make()
 
 
 def test_equalize_max_size_every_round_has_all_partitions(simple_ntuples: FileDataset) -> None:
@@ -980,15 +1067,15 @@ def test_equalize_max_size_every_round_has_all_partitions(simple_ntuples: FileDa
     counts = worker_df.groupby("partition").size()
     assert counts.nunique() == 1
 
-    it = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="max_size",
             shuffle_partitions=False,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
 
     round_partition_counts = [len(reports) for _, reports in it]
@@ -1002,15 +1089,15 @@ def test_equalize_max_size_no_tail_per_worker(simple_ntuples: FileDataset) -> No
 
     for w in sorted(worker_df["worker_id"].unique()):
         wdf = worker_df[worker_df["worker_id"] == w].reset_index(drop=True)
-        it = PartitionedRootLoaderIterator(
-            name=simple_ntuples.name,
-            iterators_df=wdf,
-            partitioned_config=PartitionedRootConfig(
+        it = PartitionedChunkLoaderIterator(
+            simple_ntuples.name,
+            wdf,
+            PartitionedConfig(
                 partitions=partitions,
                 partition_mode="max_size",
                 shuffle_partitions=False,
             ),
-            filter_name=_filter_pt_branches,
+            RootChunkReader(filter_name=_filter_pt_branches),
         )
         round_counts = [len(reports) for _, reports in it]
         assert set(round_counts) == {len(partitions)}, f"worker {w} has an imbalanced round"
@@ -1021,15 +1108,15 @@ def test_equalize_max_size_yields_each_event_once(simple_ntuples: FileDataset) -
     worker_df = _make_equalized_worker_df(simple_ntuples, partitions, step_size=2**12)
     expected_total = int(worker_df["step_size"].sum())
 
-    it = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="max_size",
             shuffle_partitions=False,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
 
     total_events = sum(len(arrays) for arrays, _ in it)
@@ -1045,15 +1132,15 @@ def test_equalize_round_event_proportions_are_stable(simple_ntuples: FileDataset
     per_p_total = worker_df.groupby("partition")["step_size"].sum()
     natural = {p: per_p_total[p] / per_p_total.sum() for p in per_p_total.index}
 
-    it = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="max_size",
             shuffle_partitions=False,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
     )
 
     for _, reports in it:
@@ -1072,10 +1159,10 @@ def test_equalize_max_size_with_batches_no_tail(simple_ntuples: FileDataset) -> 
     expected_total = int(worker_df["step_size"].sum())
     partition_batch_size = 2048
 
-    it = PartitionedRootLoaderIterator(
-        name=simple_ntuples.name,
-        iterators_df=worker_df,
-        partitioned_config=PartitionedRootConfig(
+    it = PartitionedChunkLoaderIterator(
+        simple_ntuples.name,
+        worker_df,
+        PartitionedConfig(
             partitions=partitions,
             partition_mode="max_size",
             shuffle_partitions=True,
@@ -1083,7 +1170,7 @@ def test_equalize_max_size_with_batches_no_tail(simple_ntuples: FileDataset) -> 
             shuffle_batch_partitions=True,
             partition_drop_last_batch=False,
         ),
-        filter_name=_filter_pt_branches,
+        RootChunkReader(filter_name=_filter_pt_branches),
         shuffle_seed=7,
     )
 
@@ -1098,39 +1185,38 @@ def test_equalize_max_size_with_batches_no_tail(simple_ntuples: FileDataset) -> 
 
 def test_distribute_chunk_counts_raises_when_target_below_file_count() -> None:
     # target < num files: an empty greedy loop would silently return sum != target -> must raise
-    with pytest.raises(RuntimeError, match="infeasible"):
-        DfMaker._distribute_chunk_counts([10, 20, 30], 2)
+    with pytest.raises(RuntimeError, match="Chunk distribution can not be done"):
+        EqualPartitionChunks._distribute_chunk_counts([10, 20, 30], 2)
 
 
 def test_distribute_chunk_counts_raises_when_target_exceeds_total_events() -> None:
-    with pytest.raises(RuntimeError, match="infeasible"):
-        DfMaker._distribute_chunk_counts([2, 3], 10)
+    with pytest.raises(RuntimeError, match="Chunk distribution can not be done"):
+        EqualPartitionChunks._distribute_chunk_counts([2, 3], 10)
 
 
 @pytest.mark.parametrize("start,stop,count", [(0, 3, 5), (0, 10, 0), (5, 5, 1), (0, 10, -1)])
 def test_split_range_raises_on_bad_count(start: int, stop: int, count: int) -> None:
     # count > events would yield empty chunks; count < 1 is nonsense -> both must raise
-    with pytest.raises(RuntimeError, match="cannot split"):
-        DfMaker._split_range(start, stop, count)
+    with pytest.raises(RuntimeError, match="Cannot divide"):
+        EqualPartitionChunks._split_range(start, stop, count)
 
 
-def test_equalize_requires_step_size_split() -> None:
-    # equalize is only wired into the step_size_split path; the combination must fail loudly
-    # rather than silently no-op (which would reintroduce the imbalanced tail).
+def test_equalize_needs_partitions() -> None:
+    # `equal_partition_chunks` divides the partitions, so it cannot run without them. The old
+    # invalid pair (equalize with a contiguous division) cannot be written any more: one argument
+    # picks the division.
     fs, pdct, parts = _build_equalize_spec({"a": [1000], "b": [1000]})
-    with _patch_equalize_prepare(fs, pdct):
-        maker = UprootIteratorsDfMaker(
-            "t",
-            [f for f, _ in fs],
+    with pytest.raises(ValueError, match="needs `partitions`"):
+        _plan_from_entries(
+            {file_name: (0, size) for file_name, size in fs},
             "tree",
-            step_size=100,
-            num_workers=1,
+            100,
+            1,
             step_size_split=False,
-            partitions=parts,
+            partition_dct=pdct,
+            partitions=None,
             equalize_partition_chunks=True,
         )
-        with pytest.raises(ValueError, match="requires step_size_split=True"):
-            maker.make()
 
 
 def test_equalize_respects_custom_entry_ranges() -> None:
@@ -1139,32 +1225,17 @@ def test_equalize_respects_custom_entry_ranges() -> None:
     entry_ranges = {"/tmp/a__0.root": (100, 600), "/tmp/b__0.root": (200, 900)}  # widths 500, 700
     partition_dct = {"/tmp/a__0.root": "a", "/tmp/b__0.root": "b"}
     partitions = {"a": [r"^a__0\.root$"], "b": [r"^b__0\.root$"]}
-    total = sum(hi - lo for lo, hi in entry_ranges.values())
 
-    def stub(self: UprootIteratorsDfMaker) -> RootFiles:
-        rf = RootFiles(file_names=list(entry_ranges), key="tree")
-        rf.num_entries_dct = {f: hi - lo for f, (lo, hi) in entry_ranges.items()}
-        rf.entry_ranges_dct = dict(entry_ranges)
-        rf.partition_dct = dict(partition_dct)
-        rf.total_num_entries = total
-        self.total_num_entries = total
-        self.entry_ranges_dct = rf.entry_ranges_dct
-        self.all_num_entries_dct = rf.num_entries_dct
-        self.partition_dct = rf.partition_dct
-        return rf
-
-    with patch.object(UprootIteratorsDfMaker, "_prepare_root_files", stub):
-        maker = UprootIteratorsDfMaker(
-            "t",
-            list(entry_ranges),
-            "tree",
-            step_size=100,
-            num_workers=2,
-            step_size_split=True,
-            partitions=partitions,
-            equalize_partition_chunks=True,
-        )
-        df = maker.make()
+    df = _plan_from_entries(
+        entry_ranges,
+        "tree",
+        100,
+        2,
+        step_size_split=True,
+        partition_dct=partition_dct,
+        partitions=partitions,
+        equalize_partition_chunks=True,
+    )
 
     for _, r in df.iterrows():
         f = str(r["file"]).rsplit(":", 1)[0]
@@ -1195,23 +1266,21 @@ def test_equalize_fixes_tail_that_non_equalize_path_has(simple_ntuples: FileData
     ordered_files, _ = _split_files_for_partitions(simple_ntuples.files)
 
     def round_partition_counts(equalize: bool) -> list[int]:
-        df = UprootIteratorsDfMaker(
-            name=simple_ntuples.name,
-            files=ordered_files,
-            key=simple_ntuples.key,
-            step_size=2**12,
+        df = _make_plan(
+            simple_ntuples.name,
+            ordered_files,
+            simple_ntuples.key,
+            2**12,
             num_workers=1,
             step_size_split=True,
             partitions=partitions,
             equalize_partition_chunks=equalize,
-        ).make()
-        it = PartitionedRootLoaderIterator(
-            name=simple_ntuples.name,
-            iterators_df=df,
-            partitioned_config=PartitionedRootConfig(
-                partitions=partitions, partition_mode="max_size", shuffle_partitions=False
-            ),
-            filter_name=_filter_pt_branches,
+        )
+        it = PartitionedChunkLoaderIterator(
+            simple_ntuples.name,
+            df,
+            PartitionedConfig(partitions=partitions, partition_mode="max_size", shuffle_partitions=False),
+            RootChunkReader(filter_name=_filter_pt_branches),
         )
         return [len(reports) for _, reports in it]
 
@@ -1225,16 +1294,14 @@ def test_equalize_fixes_tail_that_non_equalize_path_has(simple_ntuples: FileData
 
 
 def test_equalize_root_iterable_dataset_two_epochs_no_tail(simple_ntuples: FileDataset) -> None:
-    from f9columnar.root_dataloader import RootIterableDataset
-
     _, partitions = _split_files_for_partitions(simple_ntuples.files)
     worker_df = _make_equalized_worker_df(simple_ntuples, partitions, step_size=2**12, num_workers=1)
-    cfg = PartitionedRootConfig(partitions=partitions, partition_mode="max_size", shuffle_partitions=True)
-    ds = RootIterableDataset(
-        name=simple_ntuples.name,
-        worker_iterators_df=worker_df,
+    cfg = PartitionedConfig(partitions=partitions, partition_mode="max_size", shuffle_partitions=True)
+    ds = ChunkIterableDataset(
+        simple_ntuples.name,
+        worker_df,
+        RootChunkReader(filter_name=_filter_pt_branches),
         partitioned_config=cfg,
-        filter_name=_filter_pt_branches,
         base_seed=0,
     )
     # worker_info is None here -> worker_id 0; _resolve_epoch advances each __iter__ (reshuffle)
@@ -1251,17 +1318,15 @@ def test_equalize_root_iterable_dataset_two_epochs_no_tail(simple_ntuples: FileD
 def test_equalize_root_iterable_dataset_per_worker_no_tail(simple_ntuples: FileDataset) -> None:
     from unittest.mock import MagicMock
 
-    from f9columnar.root_dataloader import RootIterableDataset
-
     _, partitions = _split_files_for_partitions(simple_ntuples.files)
     num_workers = 3
     worker_df = _make_equalized_worker_df(simple_ntuples, partitions, step_size=2**12, num_workers=num_workers)
-    cfg = PartitionedRootConfig(partitions=partitions, partition_mode="max_size", shuffle_partitions=True)
-    ds = RootIterableDataset(
-        name=simple_ntuples.name,
-        worker_iterators_df=worker_df,
+    cfg = PartitionedConfig(partitions=partitions, partition_mode="max_size", shuffle_partitions=True)
+    ds = ChunkIterableDataset(
+        simple_ntuples.name,
+        worker_df,
+        RootChunkReader(filter_name=_filter_pt_branches),
         partitioned_config=cfg,
-        filter_name=_filter_pt_branches,
         base_seed=0,
     )
 

@@ -1,49 +1,226 @@
 from __future__ import annotations
 
 import glob
+import inspect
 import logging
 import os
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, ClassVar
 
 import numpy as np
 import pandas as pd
 from torch.utils.data import DataLoader
 
-from f9columnar.ak_collate_fn import CollateConfig
 from f9columnar.analysis.config import SamplesConfig, XsecConfig, apply_sample_config_selection
 from f9columnar.analysis.rucio import RucioDB, make_rucio_url
 from f9columnar.analysis.utils import get_luminosity, get_year_from_campaign
-from f9columnar.hdf5_dataloader import get_hdf5_dataloader
-from f9columnar.processors import ProcessorsGraph
-from f9columnar.root_dataloader import get_root_dataloader
+from f9columnar.ml.collate import CollateConfig
+from f9columnar.pipeline.dataloader import (
+    PartitionedConfig,
+    get_chunk_dataloader,
+    merge_pile_modalities,
+    pile_varlen,
+    resolve_pile_files,
+)
+from f9columnar.pipeline.processors import ProcessorsGraph
+from f9columnar.pipeline.readers import ChunkReader, PileChunkReader, RootChunkReader, get_chunk_reader
 from f9columnar.utils.helpers import dump_pickle, load_pickle, split_by_chunk
 
 
+@dataclass
+class DatasetLoaderConfig:
+    """The loader options of one dataset, which its `setup_dataloader` sets.
+
+    Parameters
+    ----------
+    step_size : int | None
+        The number of entries in one read step. Only a pile dataset reads without it.
+    num_workers : int
+        The number of dataloader workers.
+    step_size_split : bool
+        Give each worker windows of `step_size` entries from all the files, in turn.
+    file_entry_ranges : dict[str, tuple[int, int]] | None
+        The entries to read of a file, as `file -> (start, stop)`.
+    partitioned_config : PartitionedConfig | None
+        Makes the loader read the partitions in parallel and put them in one batch.
+    key : str | None
+        The name of the TTree, for a dataset that reads ROOT files.
+    filter_name : Callable[[str], bool] | None
+        The filter for the branches, for a dataset that reads ROOT files.
+    dataloader_kwargs : dict[str, Any]
+        The arguments of the torch `DataLoader`, for example `prefetch_factor`.
+    """
+
+    step_size: int | None = None
+    num_workers: int = 1
+    step_size_split: bool = False
+    file_entry_ranges: dict[str, tuple[int, int]] | None = None
+    partitioned_config: PartitionedConfig | None = None
+    key: str | None = None
+    filter_name: Callable[[str], bool] | None = None
+    dataloader_kwargs: dict[str, Any] = field(default_factory=dict)
+
+
 class PhysicsDataset(ABC):
+    """A set of files that the event loop reads through a processors graph."""
+
+    LOADER_OWNED_KEYS: ClassVar[set[str]] = {
+        "self",
+        "dataset",
+        "collate_fn",
+        "worker_init_fn",
+        "sampler",
+        "batch_sampler",
+    }
+    TORCH_KEYS: ClassVar[set[str]] = set(inspect.signature(DataLoader.__init__).parameters) - LOADER_OWNED_KEYS
+
     def __init__(self, name: str, is_data: bool) -> None:
+        """Base class for datasets that read physics data from files.
+
+        Parameters
+        ----------
+        name : str
+            Identifier for this dataset instance.
+        is_data : bool
+            Whether this dataset is real data or MC (used for bookkeeping).
+
+        Methods
+        -------
+        setup_dataloader(config)
+            Set up the dataloader options of this dataset.
+        init_dataloader(processors=None)
+            Initialize the dataloader with the configuration and optional processors.
+        """
         self.name = name
         self.is_data = is_data
 
         self.file_desc_dct: dict[str, Any] | None = None
-        self.dataloader_config: dict[str, Any]
         self.dataloader: DataLoader | None
         self.num_entries: int
+        self.plan: pd.DataFrame
+
+        # `setup_dataloader` fills this in with the options that this dataset takes
+        self.dataloader_config = DatasetLoaderConfig()
 
     @abstractmethod
     def _setup_file_desc_dct(self) -> dict[str, Any]:
-        exclude_attrs = {"dataloader", "num_entries", "file_desc_dct"}
+        exclude_attrs = {"dataloader", "num_entries", "file_desc_dct", "plan"}
 
         return {k: v for k, v in self.__dict__.items() if k not in exclude_attrs}
 
+    def _check_dataloader_kwargs(self, dataloader_kwargs: dict[str, Any]) -> dict[str, Any]:
+        """The arguments of the torch `DataLoader`. A name that it does not take is a spelling error."""
+        unknown = sorted(set(dataloader_kwargs) - self.TORCH_KEYS)
+        if unknown:
+            raise ValueError(f"Unknown argument(s) {unknown}, the DataLoader takes {sorted(self.TORCH_KEYS)}.")
+
+        return dict(dataloader_kwargs)
+
     @abstractmethod
-    def setup_dataloader(self, **kwargs: Any):
+    def setup_dataloader(self, *args: Any, **kwargs: Any):
         pass
 
     @abstractmethod
     def init_dataloader(self, processors: ProcessorsGraph | None = None):
         pass
+
+
+class ReaderPhysicsDataset(PhysicsDataset):
+    def __init__(
+        self,
+        name: str,
+        files: list[str] | str,
+        is_data: bool,
+        reader: ChunkReader,
+        extra_desc_dct: dict[str, Any] | None = None,
+    ) -> None:
+        """General dataset class for datasets that use a `ChunkReader` to read data from files.
+
+        Parameters
+        ----------
+        name : str
+            Identifier for this dataset instance.
+        files : list[str] | str
+            The files to read from, either a list of file names or a single file name.
+        is_data : bool
+            Whether this dataset is real data or MC (used for bookkeeping).
+        reader : ChunkReader
+            The reader instance that reads the files.
+        extra_desc_dct : dict[str, Any] | None
+            Extra information to store in the reports.
+
+        Methods
+        -------
+        setup_dataloader(config)
+            Set up the dataloader options of this dataset.
+        init_dataloader(processors=None)
+            Initialize the dataloader with the configuration and optional processors.
+        """
+        super().__init__(name, is_data=is_data)
+
+        self.reader = reader
+        self.extra_desc_dct = {} if extra_desc_dct is None else extra_desc_dct
+
+        if type(files) is list:
+            self.files = files
+        elif type(files) is str:
+            self.files = [files]
+        else:
+            raise TypeError("files should be a list of strings or a string!")
+
+    def _setup_file_desc_dct(self) -> dict[str, Any]:
+        base_dct = {"name": self.name, "is_data": self.is_data} | self.extra_desc_dct
+        return {os.path.basename(file_name): base_dct.copy() for file_name in self.files}
+
+    def setup_dataloader(
+        self,
+        step_size: int,
+        num_workers: int = 0,
+        step_size_split: bool = False,
+        file_entry_ranges: dict[str, tuple[int, int]] | None = None,
+        partitioned_config: PartitionedConfig | None = None,
+        **dataloader_kwargs: Any,
+    ) -> ReaderPhysicsDataset:
+        """Set up the loader of this dataset. The reader gives the tree and the branches itself."""
+        self.dataloader_config = DatasetLoaderConfig(
+            step_size=step_size,
+            num_workers=num_workers,
+            step_size_split=step_size_split,
+            file_entry_ranges=file_entry_ranges,
+            partitioned_config=partitioned_config,
+            dataloader_kwargs=self._check_dataloader_kwargs(dataloader_kwargs),
+        )
+
+        if self.file_desc_dct is None:
+            self.file_desc_dct = self._setup_file_desc_dct()
+
+        return self
+
+    def init_dataloader(self, processors: ProcessorsGraph | None = None) -> ReaderPhysicsDataset:
+        dl_return = get_chunk_dataloader(
+            self.name,
+            self.files,
+            self.reader,
+            step_size=self.dataloader_config.step_size,
+            num_workers=self.dataloader_config.num_workers,
+            processors=processors,
+            files_desc_dct=self.file_desc_dct,
+            file_entry_ranges=self.dataloader_config.file_entry_ranges,
+            step_size_split=self.dataloader_config.step_size_split,
+            partitioned_config=self.dataloader_config.partitioned_config,
+            dataloader_kwargs=self.dataloader_config.dataloader_kwargs,
+        )
+
+        if dl_return is None:
+            self.dataloader = None
+            self.num_entries = 0
+            self.plan = pd.DataFrame()
+        else:
+            self.dataloader, self.num_entries, self.plan = dl_return
+
+        return self
 
 
 class RootPhysicsDataset(PhysicsDataset):
@@ -80,16 +257,31 @@ class RootPhysicsDataset(PhysicsDataset):
         return self
 
     def _setup_file_desc_dct(self) -> dict[str, Any]:
-        exclude_attrs = {"root_files", "dataloader", "num_entries", "file_desc_dct", "extra_desc_dct"}
-        base_dct = {k: v for k, v in self.__dict__.items() if k not in exclude_attrs}
-        base_dct.update(self.extra_desc_dct)
+        base_dct = {"name": self.name, "is_data": self.is_data} | self.extra_desc_dct
         return {os.path.basename(root_file): base_dct.copy() for root_file in self.root_files}
 
-    def setup_dataloader(self, **kwargs: Any) -> RootPhysicsDataset:
-        if "processors" in kwargs:
-            raise ValueError("Processors should not be passed in setup_dataloader!")
-
-        self.dataloader_config = kwargs
+    def setup_dataloader(
+        self,
+        step_size: int,
+        key: str,
+        num_workers: int = 0,
+        filter_name: Callable[[str], bool] | None = None,
+        step_size_split: bool = False,
+        file_entry_ranges: dict[str, tuple[int, int]] | None = None,
+        partitioned_config: PartitionedConfig | None = None,
+        **dataloader_kwargs: Any,
+    ) -> RootPhysicsDataset:
+        """Set up the loader of this dataset, which reads the TTree `key` of every file."""
+        self.dataloader_config = DatasetLoaderConfig(
+            step_size=step_size,
+            num_workers=num_workers,
+            step_size_split=step_size_split,
+            file_entry_ranges=file_entry_ranges,
+            partitioned_config=partitioned_config,
+            key=key,
+            filter_name=filter_name,
+            dataloader_kwargs=self._check_dataloader_kwargs(dataloader_kwargs),
+        )
 
         if self.file_desc_dct is None:
             self.file_desc_dct = self._setup_file_desc_dct()
@@ -100,30 +292,33 @@ class RootPhysicsDataset(PhysicsDataset):
         return self
 
     def init_dataloader(self, processors: ProcessorsGraph | None = None) -> RootPhysicsDataset:
-        dl_return = get_root_dataloader(
+        reader = RootChunkReader(key=self.dataloader_config.key, filter_name=self.dataloader_config.filter_name)
+
+        dl_return = get_chunk_dataloader(
             self.name,
             self.root_files,
-            key=self.dataloader_config.pop("key"),
-            step_size=self.dataloader_config.pop("step_size"),
-            num_workers=self.dataloader_config.pop("num_workers", 1),
+            reader,
+            step_size=self.dataloader_config.step_size,
+            num_workers=self.dataloader_config.num_workers,
             processors=processors,
-            filter_name=self.dataloader_config.pop("filter_name", None),
-            root_files_desc_dct=self.file_desc_dct,
-            step_size_split=self.dataloader_config.pop("step_size_split", False),
-            partitioned_config=self.dataloader_config.pop("partitioned_config", None),
-            dataloader_kwargs=self.dataloader_config,
+            files_desc_dct=self.file_desc_dct,
+            file_entry_ranges=self.dataloader_config.file_entry_ranges,
+            step_size_split=self.dataloader_config.step_size_split,
+            partitioned_config=self.dataloader_config.partitioned_config,
+            dataloader_kwargs=self.dataloader_config.dataloader_kwargs,
         )
 
         if dl_return is None:
             self.dataloader = None
             self.num_entries = 0
+            self.plan = pd.DataFrame()
         else:
-            self.dataloader, self.num_entries, _ = dl_return
+            self.dataloader, self.num_entries, self.plan = dl_return
 
         return self
 
 
-class Hdf5PhysicsDataset(PhysicsDataset):
+class PilePhysicsDataset(PhysicsDataset):
     def __init__(
         self,
         name: str,
@@ -158,7 +353,7 @@ class Hdf5PhysicsDataset(PhysicsDataset):
             Batch collation function passed to the `DataLoader`. When None,
             the default collate function is used.
         dataset_kwargs : dict or None, optional
-            Extra keyword arguments forwarded to `Hdf5IterableDataset` (e.g. `batch_size`).
+            Extra keyword arguments forwarded to the pile dataloader (e.g. `batch_size`).
         """
         super().__init__(name, is_data=False)
         self.hdf5_files = hdf5_files
@@ -178,34 +373,68 @@ class Hdf5PhysicsDataset(PhysicsDataset):
     def _setup_file_desc_dct(self) -> dict[str, Any]:
         return {}
 
-    def setup_dataloader(self, **kwargs: Any) -> Hdf5PhysicsDataset:
-        self.dataloader_config = kwargs
-
-        # illegally passing processor kwargs through dataloader config, remove them
-        self.dataloader_config.pop("key", None)
-        self.dataloader_config.pop("filter_name", None)
+    def setup_dataloader(
+        self,
+        step_size: int | None = None,
+        num_workers: int = 0,
+        **dataloader_kwargs: Any,
+    ) -> PilePhysicsDataset:
+        """Set up the loader of this dataset. `step_size=None` reads each pile in one chunk."""
+        self.dataloader_config = DatasetLoaderConfig(
+            step_size=step_size,
+            num_workers=num_workers,
+            dataloader_kwargs=self._check_dataloader_kwargs(dataloader_kwargs),
+        )
 
         return self
 
-    def init_dataloader(self, processors: ProcessorsGraph | None = None) -> Hdf5PhysicsDataset:
+    def init_dataloader(self, processors: ProcessorsGraph | None = None) -> PilePhysicsDataset:
         collate_config = CollateConfig(
             modalities={"events": list(self.column_names)},
             layout="padding" if self.dataset_kwargs.get("varlen_to_padded") else "varlen",
             combine_varlen_objects=self.dataset_kwargs.get("combine_varlen_objects", True),
             collate_fn=self.collate_fn,
         )
-        self.dataloader, self.num_entries = get_hdf5_dataloader(
-            self.name,
-            files=self.hdf5_files,
-            collate_config=collate_config,
-            step_size=self.dataloader_config.pop("step_size", None),
-            num_workers=self.dataloader_config.pop("num_workers", 0),
-            stage_split_piles=self.stage_split_piles,
-            stage=self.stage,
-            processors=processors,
-            dataloader_kwargs=self.dataloader_config,
+        pile_files = resolve_pile_files(self.hdf5_files)
+        reader = get_chunk_reader(
+            PileChunkReader.name,
+            modalities=merge_pile_modalities(collate_config.modalities, collate_config.modalities_metadata),
+            varlen=pile_varlen(pile_files),
+            pad_values=collate_config.pad_values if isinstance(collate_config.pad_values, dict) else None,
         )
+
+        result = get_chunk_dataloader(
+            self.name,
+            pile_files,
+            reader,
+            self.dataloader_config.step_size,
+            self.dataloader_config.num_workers,
+            processors=processors,
+            collate_config=collate_config,
+            stage=self.stage,
+            stage_split_piles=self.stage_split_piles,
+            dataloader_kwargs=self.dataloader_config.dataloader_kwargs,
+        )
+
+        if result is None:
+            raise RuntimeError(f"Dataset {self.name!r}: no piles with entries found!")
+
+        self.dataloader, self.num_entries, self.plan = result
+
         return self
+
+
+def selection_entry_ranges(dataset_selection: pd.DataFrame) -> dict[str, tuple[int, int]] | None:
+    """The entries to read of each file, if the selection was split by the number of events."""
+    columns = dataset_selection.columns.values.tolist()
+    if "start" not in columns or "stop" not in columns:
+        return None
+
+    entry_ranges = {}
+    for _, row in dataset_selection.iterrows():
+        entry_ranges[row["root_file"]] = (row["start"], row["stop"])
+
+    return entry_ranges
 
 
 class NtuplePhysicsDataset(PhysicsDataset):
@@ -220,15 +449,7 @@ class NtuplePhysicsDataset(PhysicsDataset):
         return os.path.basename(root_file).replace(".tree.root", "").replace(".tree_metadata.root", "")
 
     def _setup_file_desc_dct(self) -> dict[str, Any]:
-        exclude_attrs = {
-            "dataloader",
-            "dataloader_config",
-            "sample_weights",
-            "num_entries",
-            "file_desc_dct",
-            "dataset_selection",
-        }
-        base_dct = {k: v for k, v in self.__dict__.items() if k not in exclude_attrs}
+        base_dct: dict[str, Any] = {"name": self.name, "is_data": self.is_data, "use_weights": self.use_weights}
         root_files = self.dataset_selection["root_file"]
 
         file_desc_dct = {}
@@ -283,11 +504,26 @@ class NtuplePhysicsDataset(PhysicsDataset):
 
         return file_desc_dct
 
-    def setup_dataloader(self, **kwargs: Any) -> NtuplePhysicsDataset:
-        if "processors" in kwargs:
-            raise ValueError("Processors should not be passed in setup_dataloader!")
-
-        self.dataloader_config = kwargs
+    def setup_dataloader(
+        self,
+        step_size: int,
+        key: str,
+        num_workers: int = 1,
+        filter_name: Callable[[str], bool] | None = None,
+        step_size_split: bool = False,
+        partitioned_config: PartitionedConfig | None = None,
+        **dataloader_kwargs: Any,
+    ) -> NtuplePhysicsDataset:
+        """Set up the loader of this dataset. The entries to read come from the dataset selection."""
+        self.dataloader_config = DatasetLoaderConfig(
+            step_size=step_size,
+            num_workers=num_workers,
+            step_size_split=step_size_split,
+            partitioned_config=partitioned_config,
+            key=key,
+            filter_name=filter_name,
+            dataloader_kwargs=self._check_dataloader_kwargs(dataloader_kwargs),
+        )
 
         if self.file_desc_dct is None:
             self.file_desc_dct = self._setup_file_desc_dct()
@@ -302,32 +538,30 @@ class NtuplePhysicsDataset(PhysicsDataset):
     def init_dataloader(self, processors: ProcessorsGraph | None = None) -> NtuplePhysicsDataset:
         root_files = self.dataset_selection["root_file"].tolist()
 
-        column_values = self.dataset_selection.columns.values.tolist()
-        if "start" in column_values and "stop" in column_values:
-            root_file_ranges = {
-                row["root_file"]: (row["start"], row["stop"]) for _, row in self.dataset_selection.iterrows()
-            }
-        else:
-            root_file_ranges = None
+        root_file_ranges = selection_entry_ranges(self.dataset_selection)
 
-        dl_return = get_root_dataloader(
+        reader = RootChunkReader(key=self.dataloader_config.key, filter_name=self.dataloader_config.filter_name)
+
+        dl_return = get_chunk_dataloader(
             self.name,
             root_files,
-            key=self.dataloader_config.pop("key"),
-            step_size=self.dataloader_config.pop("step_size"),
-            num_workers=self.dataloader_config.pop("num_workers", 1),
+            reader,
+            step_size=self.dataloader_config.step_size,
+            num_workers=self.dataloader_config.num_workers,
             processors=processors,
-            filter_name=self.dataloader_config.pop("filter_name", None),
-            root_files_desc_dct=self.file_desc_dct,
+            files_desc_dct=self.file_desc_dct,
             file_entry_ranges=root_file_ranges,
-            dataloader_kwargs=self.dataloader_config,
+            step_size_split=self.dataloader_config.step_size_split,
+            partitioned_config=self.dataloader_config.partitioned_config,
+            dataloader_kwargs=self.dataloader_config.dataloader_kwargs,
         )
 
         if dl_return is None:
             self.dataloader = None
             self.num_entries = 0
+            self.plan = pd.DataFrame()
         else:
-            self.dataloader, self.num_entries, _ = dl_return
+            self.dataloader, self.num_entries, self.plan = dl_return
 
         return self
 
@@ -375,51 +609,55 @@ class NtupleMergedPhysicsDataset:
         self.dataset_selection: list[pd.DataFrame] = []
         self.file_desc_dct: dict[str, Any] = {}
 
-        self.dataloader_config: dict[str, Any]
+        self.dataloader_config = DatasetLoaderConfig()
         self.dataloader: DataLoader | None
         self.num_entries: int
+        self.plan: pd.DataFrame
 
     def merge(self) -> NtupleMergedPhysicsDataset:
-        dataloader_configs = []
-
         for dataset in self.datasets:
-            dataloader_configs.append(dataset.dataloader_config)
             self.dataset_selection.append(dataset.dataset_selection)
-
             self.file_desc_dct.update(dataset.file_desc_dct)  # type: ignore[arg-type]
 
         logging.info(f"[green]Merged {len(self.datasets)} datasets into {self.name} dataset![/green]")
 
-        self.dataloader_config = dataloader_configs[0]
+        # every dataset of a run gets the same options, so the first one gives them all
+        self.dataloader_config = self.datasets[0].dataloader_config
         logging.info("Using first dataloader config.")
 
         return self
 
-    def setup_dataloader(self, **kwargs: Any) -> NtupleMergedPhysicsDataset:
+    def setup_dataloader(self, *args: Any, **kwargs: Any) -> NtupleMergedPhysicsDataset:
         logging.warning("setup_dataloader should already be called on datasets!")
         return self
 
     def init_dataloader(self, processors: ProcessorsGraph | None = None) -> NtupleMergedPhysicsDataset:
         dataset_selection = pd.concat(self.dataset_selection)
         root_files = dataset_selection["root_file"].tolist()
+        root_file_ranges = selection_entry_ranges(dataset_selection)
 
-        dl_return = get_root_dataloader(
+        reader = RootChunkReader(key=self.dataloader_config.key, filter_name=self.dataloader_config.filter_name)
+
+        dl_return = get_chunk_dataloader(
             self.name,
             root_files,
-            key=self.dataloader_config.pop("key"),
-            step_size=self.dataloader_config.pop("step_size"),
-            num_workers=self.dataloader_config.pop("num_workers", 1),
+            reader,
+            step_size=self.dataloader_config.step_size,
+            num_workers=self.dataloader_config.num_workers,
             processors=processors,
-            filter_name=self.dataloader_config.pop("filter_name", None),
-            root_files_desc_dct=self.file_desc_dct,
-            dataloader_kwargs=self.dataloader_config,
+            files_desc_dct=self.file_desc_dct,
+            file_entry_ranges=root_file_ranges,
+            step_size_split=self.dataloader_config.step_size_split,
+            partitioned_config=self.dataloader_config.partitioned_config,
+            dataloader_kwargs=self.dataloader_config.dataloader_kwargs,
         )
 
         if dl_return is None:
             self.dataloader = None
             self.num_entries = 0
+            self.plan = pd.DataFrame()
         else:
-            self.dataloader, self.num_entries, _ = dl_return
+            self.dataloader, self.num_entries, self.plan = dl_return
 
         return self
 

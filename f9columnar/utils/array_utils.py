@@ -1,3 +1,4 @@
+import awkward as ak
 import numpy as np
 import torch
 
@@ -218,6 +219,26 @@ def unpack_tensor(
     """Convenience wrapper around `unpack_tensors` for a single tensor."""
     mask, (batched_tensor,) = unpack_tensors(cu_seqlens, tensor, max_length=max_length, pad_value=pad_value)
     return mask, batched_tensor
+
+
+def unpack_to_ak(cu_seqlens: torch.Tensor, *tensors: torch.Tensor) -> tuple[ak.Array, ...]:
+    """Unpack varlen tensors into jagged awkward arrays, one list per event.
+
+    Parameters
+    ----------
+    cu_seqlens : torch.Tensor
+        Cumulative sequence lengths. Shape (B+1,).
+    *tensors : torch.Tensor
+        Packed tensors to be unpacked, each of shape (total_valid_entries, ...).
+
+    Returns
+    -------
+    tuple[ak.Array, ...]
+        One jagged array per input tensor, each of shape (B, var, ...).
+    """
+    lengths = np.diff(cu_seqlens.detach().cpu().numpy())
+
+    return tuple(ak.unflatten(tensor.detach().cpu().numpy(), lengths) for tensor in tensors)
 
 
 def make_packed_batch(

@@ -10,8 +10,8 @@ import awkward as ak
 import numpy as np
 
 from f9columnar.analysis.utils import VALID_BRANCH_GROUPS, VALID_VARIATIONS, find_variation_in_branch
-from f9columnar.arrays import GroupArrays
-from f9columnar.processors import Processor, count_events
+from f9columnar.analysis.arrays import GroupArrays
+from f9columnar.pipeline.processors import Processor, count_events
 from f9columnar.utils.helpers import load_json
 from f9columnar.utils.variations_json import get_variations_json
 

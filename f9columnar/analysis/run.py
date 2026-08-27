@@ -11,8 +11,8 @@ from typing import Any, Sequence
 
 from torch.utils.data import DataLoader
 
-from f9columnar.dataset_builder import PhysicsDataset
-from f9columnar.processors import PostprocessorsGraph
+from f9columnar.analysis.dataset_builder import PhysicsDataset
+from f9columnar.pipeline.processors import PostprocessorsGraph
 from f9columnar.utils.cut_flow import CutFlow, TimeFlow
 from f9columnar.utils.loggers import Progress, get_progress_events, timeit
 

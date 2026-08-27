@@ -13,7 +13,7 @@ from hist import Hist, loc, rebin
 from hist.axis import Regular, Variable
 from hist.storage import Double, Weight
 
-from f9columnar.processors import Processor
+from f9columnar.pipeline.processors import Processor
 from f9columnar.utils.helpers import dump_pickle, load_pickle
 
 

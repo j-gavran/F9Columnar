@@ -12,6 +12,7 @@ from typing import Any
 
 import yaml
 
+from f9columnar.analysis.arrays import ArraysProcessor
 from f9columnar.analysis.config import (
     AnalysisConfig,
     AnalysisConfigBuilder,
@@ -21,22 +22,21 @@ from f9columnar.analysis.config import (
     XsecConfig,
 )
 from f9columnar.analysis.config.analysis_config import ALLOWED_CONFIG_KEYS, resolve_yaml_inserts
-from f9columnar.arrays import ArraysProcessor
-from f9columnar.dataset_builder import Hdf5PhysicsDataset, NtupleDatasetBuilder, RootPhysicsDataset
-from f9columnar.hdf5_writer import Hdf5WriterProcessor
-from f9columnar.processors import (
+from f9columnar.analysis.dataset_builder import NtupleDatasetBuilder, PilePhysicsDataset, RootPhysicsDataset
+from f9columnar.analysis.processors_collection import ProcessorsCollection
+from f9columnar.analysis.root_writer import RootWriterPostprocessor
+from f9columnar.analysis.run import ColumnarEventLoop
+from f9columnar.analysis.variations import StartVariations, VariationsProcessor
+from f9columnar.pipeline.pile_writer import PileWriterProcessor
+from f9columnar.pipeline.processors import (
     CheckpointPostprocessor,
     CheckpointProcessor,
     PostprocessorsGraph,
     Processor,
     ProcessorsGraph,
 )
-from f9columnar.processors_collection import ProcessorsCollection
-from f9columnar.root_writer import RootWriterPostprocessor
-from f9columnar.run import ColumnarEventLoop
 from f9columnar.submit.act_handler import ActBatchHandler
 from f9columnar.utils.regex_helpers import ParsedJobDatasetInfo, extract_dataset_from_job
-from f9columnar.variations import StartVariations, VariationsProcessor
 
 ANALYSIS_PROCESSORS: dict[str, type[Processor]] = {}
 
@@ -87,7 +87,7 @@ register_processors(
     CheckpointProcessor,
     ArraysProcessor,
     RootWriterPostprocessor,
-    Hdf5WriterProcessor,
+    PileWriterProcessor,
 )
 
 
@@ -213,7 +213,7 @@ class AnalysisBuilder:
                     # e.g. trigger classes with name="fakesSingleElectronTrigger"
                     kwargs.setdefault("name", f"{prefix}{default}")
                 else:
-                    # e.g. CheckpointProcessor(name: str)  – required, no default
+                    # e.g. CheckpointProcessor(name: str) - required, no default
                     kwargs.setdefault("name", yaml_key)
 
         proc = proc_cls(**kwargs)
@@ -286,7 +286,6 @@ class AnalysisBuilder:
 
         Subgraph references resolve to *last_node* (source) or *first_node*
         (target).  Standalone processor references resolve to their `processor.name`.
-
         """
         if ref in subgraphs:
             sg = subgraphs[ref]
@@ -330,7 +329,6 @@ class AnalysisBuilder:
             The main processing graph and an optional postprocessors graph
             (present only when the config's `connect` section includes a
             `postprocessors` key).
-
         """
         # classify top-level config sections
         chain_sections: dict[str, dict[str, Any]] = {}
@@ -889,7 +887,7 @@ class PreselectionPhysicsAnalysis:
         mc_root_datasets: list[RootPhysicsDataset] = []
         data_root_datasets: list[RootPhysicsDataset] = []
 
-        hdf5_datasets: list[Hdf5PhysicsDataset] = []
+        hdf5_datasets: list[PilePhysicsDataset] = []
 
         if self.analysis_config is None:
             raise ValueError("Analysis config must be built before setting up local inputs!")
@@ -926,7 +924,7 @@ class PreselectionPhysicsAnalysis:
                 if len(self.hdf5_info_dct) == 0:
                     raise RuntimeError("HDF5 info dictionary is empty! Set it using setup_hdf5_info().")
 
-                hdf5_dataset = Hdf5PhysicsDataset(
+                hdf5_dataset = PilePhysicsDataset(
                     name=info.name,
                     hdf5_files=files,
                     column_names=self.hdf5_info_dct["column_names"],
@@ -1072,8 +1070,17 @@ class PreselectionPhysicsAnalysis:
         dataloader_kwargs["num_workers"] = self.analysis_config.dataloader.num_workers
         dataloader_kwargs["filter_name"] = analysis_collection.get_branch_name_filter()
 
+        # a pile dataset has no tree and no branch filter, only the ROOT datasets take them
+        pile_kwargs = dict(dataloader_kwargs)
+        pile_kwargs.pop("key", None)
+        pile_kwargs.pop("filter_name", None)
+
         for ds in mc_datasets + data_datasets:
-            ds.setup_dataloader(**dataloader_kwargs)
+            if isinstance(ds, PilePhysicsDataset):
+                ds.setup_dataloader(**pile_kwargs)
+            else:
+                ds.setup_dataloader(**dataloader_kwargs)
+
             ds.init_dataloader(self.processors_graph)
 
         logging.info(f"Initialized local event loop with save path: {self._save_path}")

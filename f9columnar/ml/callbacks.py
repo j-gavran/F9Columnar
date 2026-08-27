@@ -5,10 +5,9 @@ class DataModuleEpochHooks(L.Callback):
     """Forward epoch-start hooks from the Trainer to the LightningDataModule.
 
     The F9Columnar datamodules implement these hooks to push the
-    trainer epoch into their datasets (`RootIterableDataset.set_epoch` /
-    `Hdf5IterableDataset.set_epoch`), which pins the per-epoch shuffle seed inside
-    persistent dataloader workers and keeps the shuffle sequence aligned with
-    `trainer.current_epoch` across checkpoint resumes.
+    trainer epoch into their datasets (`ChunkIterableDataset.set_epoch`), which sets
+    the per-epoch shuffle seed inside persistent dataloader workers and keeps the
+    shuffle sequence aligned with `trainer.current_epoch` across checkpoint resumes.
 
     Without this callback those datamodule hooks are dead code and the datasets fall
     back to a worker-local epoch counter that restarts at 0 on every resume.

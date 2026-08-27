@@ -6,7 +6,7 @@ import awkward as ak
 import numpy as np
 import pytest
 import torch
-from f9columnar.ak_collate_fn import AwkwardCollate, ModalityBatch, SourceBatch
+from f9columnar.ml.collate import AwkwardCollate, ModalityBatch, SourceBatch
 
 from tests.conftest import ArrayDataset
 

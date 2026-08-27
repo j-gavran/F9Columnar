@@ -9,7 +9,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-from f9columnar.hdf5_writer import SUPPORTED_COMPRESSIONS, _resolve_compression
+from f9columnar.pipeline.pile_writer import SUPPORTED_COMPRESSIONS, _resolve_compression
 from f9columnar.utils.array_utils import make_packed_batch
 from f9columnar.utils.loggers import get_progress_events, setup_logger
 

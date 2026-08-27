@@ -13,7 +13,7 @@ from f9columnar.analysis.merge_hists import MergedHistsBuilder
 from f9columnar.analysis.plotting.labels import switch_on_label
 from f9columnar.analysis.plotting.variables import switch_on_variable
 from f9columnar.analysis.significance import Significance
-from f9columnar.histograms import rebin_axis, rebin_min_stats
+from f9columnar.analysis.histograms import rebin_axis, rebin_min_stats
 from f9columnar.utils.loggers import get_progress
 
 ZMode = Literal["integrated", "per_bin"]

@@ -19,8 +19,18 @@ build-image:
   rules:
     - if: '$CI_PROJECT_NAMESPACE != "ijs-f9-ljubljana"'
       when: never
-    - if: '$CI_COMMIT_BRANCH'
+    # On the default branch, rebuild when a push changes the dependencies.
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       changes:
         - Dockerfile
         - pyproject.toml
         - uv.lock
+    # On the other branches, rebuild when the dependencies differ from the default branch.
+    # A per-push comparison misses a change from an earlier push of the same branch.
+    - if: '$CI_COMMIT_BRANCH'
+      changes:
+        compare_to: 'refs/heads/main'
+        paths:
+          - Dockerfile
+          - pyproject.toml
+          - uv.lock

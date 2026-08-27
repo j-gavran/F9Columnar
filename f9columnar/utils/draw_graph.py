@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 import networkx as nx
 
 if TYPE_CHECKING:
-    from f9columnar.processors import Processor
+    from f9columnar.pipeline.processors import Processor
 
 _FILL_PALETTE = [
     "#EEF2F7",  # neutral gray-blue

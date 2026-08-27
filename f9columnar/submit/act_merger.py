@@ -9,7 +9,7 @@ from pathlib import Path
 
 import hist
 
-from f9columnar.histograms import resolve_combine_saved_hists
+from f9columnar.analysis.histograms import resolve_combine_saved_hists
 from f9columnar.utils.cut_flow import CutFlow, TimeFlow
 from f9columnar.utils.helpers import dump_pickle, load_json
 from f9columnar.utils.loggers import get_progress

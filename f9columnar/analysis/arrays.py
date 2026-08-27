@@ -9,11 +9,11 @@ import awkward as ak
 import numpy as np
 
 from f9columnar.analysis.utils import find_variation_in_branch
-from f9columnar.processors import Processor
+from f9columnar.pipeline.processors import Processor
 from f9columnar.utils.ak_helpers import check_list_type, check_numpy_type, format_ak_array
 
 if TYPE_CHECKING:
-    from f9columnar.variations import VariationMap
+    from f9columnar.analysis.variations import VariationMap
 
 
 @dataclass

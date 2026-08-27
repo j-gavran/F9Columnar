@@ -14,6 +14,7 @@ from f9columnar.utils.array_utils import (
     unpack_arrays,
     unpack_tensor,
     unpack_tensors,
+    unpack_to_ak,
 )
 
 
@@ -209,6 +210,17 @@ def test_unpack_tensors_roundtrip() -> None:
 
     torch.testing.assert_close(recovered_mask, mask)
     torch.testing.assert_close(recovered[recovered_mask], packed)
+
+
+def test_unpack_to_ak_gives_one_list_per_event() -> None:
+    cu = torch.tensor([0, 2, 2, 5], dtype=torch.int32)
+    pt = torch.tensor([1.0, 2.0, 3.0, 4.0, 5.0])
+    eta = torch.arange(5.0, requires_grad=True)  # detached before the conversion
+
+    pt_ak, eta_ak = unpack_to_ak(cu, pt, eta)
+
+    assert pt_ak.to_list() == [[1.0, 2.0], [], [3.0, 4.0, 5.0]]
+    assert eta_ak.to_list() == [[0.0, 1.0], [], [2.0, 3.0, 4.0]]
 
 
 def test_unpack_tensors_custom_max_length() -> None:

@@ -4,7 +4,7 @@ from typing import Any
 import awkward as ak
 import uproot
 
-from f9columnar.processors import Postprocessor
+from f9columnar.pipeline.processors import Postprocessor
 
 
 class RootWriterPostprocessor(Postprocessor):

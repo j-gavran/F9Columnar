@@ -9,7 +9,7 @@ must serve as both the type lookup and the output array name.
 import numpy as np
 import pytest
 import torch
-from f9columnar.ml.ml_score import DiscriminantConfig, LabelParser, MLDiscriminants
+from f9columnar.ml.discriminants import DiscriminantConfig, LabelParser, MLDiscriminants
 
 LABELS = {"sigA": 0, "sigB": 1, "bkg0": 2, "bkg1": 3}
 

@@ -1,13 +1,15 @@
+from typing import Any
+
 import os
 
 import awkward as ak
 import numpy as np
 import pytest
-from f9columnar.dataset_builder import RootPhysicsDataset
-from f9columnar.histograms import HistogramProcessor, rebin_axis, rebin_axis_by_n, slice_axis
-from f9columnar.processors import CheckpointProcessor, ProcessorsGraph
-from f9columnar.processors_collection import ProcessorsCollection, decorate_branches
-from f9columnar.run import ColumnarEventLoop
+from f9columnar.analysis.dataset_builder import RootPhysicsDataset
+from f9columnar.analysis.histograms import HistogramProcessor, rebin_axis, rebin_axis_by_n, slice_axis
+from f9columnar.pipeline.processors import CheckpointProcessor, ProcessorsGraph
+from f9columnar.analysis.processors_collection import ProcessorsCollection, decorate_branches
+from f9columnar.analysis.run import ColumnarEventLoop
 from f9columnar.utils.helpers import load_pickle
 from hist import Hist
 from hist.axis import Regular, Variable
@@ -88,7 +90,7 @@ def test_histogram_processor(num_workers: int, simple_ntuples: FileDataset) -> N
     data_datasets = [RootPhysicsDataset(name=simple_ntuples.name, root_files=data_files, is_data=True)]
     mc_datasets = [RootPhysicsDataset(name=simple_ntuples.name, root_files=mc_files, is_data=False)]
 
-    dataloader_config = {
+    dataloader_config: dict[str, Any] = {
         "step_size": 2**10,
         "key": simple_ntuples.key,
         "num_workers": num_workers,

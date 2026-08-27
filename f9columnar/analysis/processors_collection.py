@@ -4,7 +4,7 @@ from functools import wraps
 from typing import Any, Callable, Type
 
 from f9columnar.analysis.utils import VALID_VARIATIONS, VALID_VARIATIONS_SORTED
-from f9columnar.processors import Processor
+from f9columnar.pipeline.processors import Processor
 
 
 def decorate_branches(*branch_mappings: tuple[str, str] | str, varied: bool | str = "auto") -> Callable:

@@ -4,15 +4,15 @@ from pathlib import Path
 
 import pytest
 import uproot
-from f9columnar.dataset_builder import RootPhysicsDataset
-from f9columnar.processors import (
+from f9columnar.analysis.dataset_builder import RootPhysicsDataset
+from f9columnar.pipeline.processors import (
     CheckpointPostprocessor,
     CheckpointProcessor,
     PostprocessorsGraph,
     ProcessorsGraph,
 )
-from f9columnar.root_writer import RootWriterPostprocessor
-from f9columnar.run import ColumnarEventLoop
+from f9columnar.analysis.root_writer import RootWriterPostprocessor
+from f9columnar.analysis.run import ColumnarEventLoop
 
 from tests.conftest import FileDataset, test_data_dir
 
@@ -65,13 +65,9 @@ def test_root_writer(num_workers: int, events_per_file: int, simple_ntuples: Fil
 
     mc_datasets = [RootPhysicsDataset(name=simple_ntuples.name, root_files=mc_files, is_data=False)]
 
-    dataloader_config = {
-        "step_size": 2**10,
-        "key": simple_ntuples.key,
-        "num_workers": num_workers,
-    }
-
-    mc_datasets[0].setup_dataloader(**dataloader_config).init_dataloader(analysis_graph)
+    mc_datasets[0].setup_dataloader(step_size=2**10, key=simple_ntuples.key, num_workers=num_workers).init_dataloader(
+        analysis_graph
+    )
 
     event_loop = ColumnarEventLoop(
         mc_datasets=mc_datasets,

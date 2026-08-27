@@ -5,7 +5,7 @@ import awkward as ak
 import numpy as np
 
 from f9columnar.analysis.analysis_builder import register_processor
-from f9columnar.processors import Processor
+from f9columnar.pipeline.processors import Processor
 
 
 @register_processor
@@ -99,7 +99,7 @@ class StageSplitProcessor(Processor):
 
         self.stage_residues = np.asarray(sorted(resolved_splits[stage]), dtype=np.int64)
 
-        # precomputed bool LUT indexed by `branch % divisor` — turns the per-event
+        # precomputed bool LUT indexed by `branch % divisor` - turns the per-event
         # filter into a single modulo + gather
         self._residue_lookup = np.zeros(self.divisor, dtype=bool)
         self._residue_lookup[self.stage_residues] = True
@@ -122,3 +122,22 @@ class StageSplitProcessor(Processor):
         mask = self._residue_lookup[residue]
 
         return {"arrays": arrays[mask]}
+
+
+@register_processor
+class SourceIdProcessor(Processor):
+    """Attach a constant per-event integer `source_id` field to `arrays`.
+
+    `CombinedSourcesBuilder` appends this processor to the chain of every source
+    automatically, with the `id` of the source, so a model can tell the events
+    of its sources apart. Do not declare it in a `processors` block yourself.
+    """
+
+    def __init__(self, source_id: int, name: str = "sourceIdProcessor") -> None:
+        super().__init__(name=name)
+
+        self.source_id = int(source_id)
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        arrays["source_id"] = np.int64(self.source_id)
+        return {"arrays": arrays}

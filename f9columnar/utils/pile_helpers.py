@@ -7,7 +7,7 @@ from typing import Any
 import h5py
 
 
-def _find_first_hdf5(pattern: str) -> str | None:
+def _find_first_pile(pattern: str) -> str | None:
     matches = glob.glob(pattern)
 
     if len(matches) == 0:
@@ -16,55 +16,55 @@ def _find_first_hdf5(pattern: str) -> str | None:
         return matches[0]
 
 
-def resolve_hdf5_path(hdf5_files: str | list[str], environ_resolve_variable: str = "ANALYSIS_ML_DATA_DIR") -> str:
-    """Resolves path to an HDF5 file, supporting wildcards and fallback search in the ANALYSIS_ML_DATA_DIR."""
+def resolve_pile_path(pile_files: str | list[str], environ_resolve_variable: str = "ANALYSIS_ML_DATA_DIR") -> str:
+    """Resolves path to a pile, supporting wildcards and fallback search in the ANALYSIS_ML_DATA_DIR."""
 
-    if type(hdf5_files) is list:
-        hdf5_file = hdf5_files[0]
+    if type(pile_files) is list:
+        pile_file = pile_files[0]
     else:
-        hdf5_file = hdf5_files  # type: ignore[assignment]
+        pile_file = pile_files  # type: ignore[assignment]
 
     data_dir = os.environ.get(environ_resolve_variable, None)
 
     # handle wildcard path
-    if hdf5_file.endswith("*"):
-        wildcard_hdf5_file = _find_first_hdf5(f"{hdf5_file}.hdf5")
+    if pile_file.endswith("*"):
+        wildcard_pile_file = _find_first_pile(f"{pile_file}.hdf5")
 
-        if wildcard_hdf5_file:
-            return wildcard_hdf5_file
+        if wildcard_pile_file:
+            return wildcard_pile_file
         else:
             if data_dir is None:
-                raise RuntimeError(f"No {environ_resolve_variable} set and no HDF5 file found matching {hdf5_file}!")
+                raise RuntimeError(f"No {environ_resolve_variable} set and no pile found matching {pile_file}!")
 
-            fallback_hdf5_file = _find_first_hdf5(os.path.join(data_dir, "*.hdf5"))
+            fallback_pile_file = _find_first_pile(os.path.join(data_dir, "*.hdf5"))
 
-            if fallback_hdf5_file:
-                logging.warning(f"Using fallback HDF5 file: {fallback_hdf5_file}")
-                return fallback_hdf5_file
+            if fallback_pile_file:
+                logging.warning(f"Using fallback pile: {fallback_pile_file}")
+                return fallback_pile_file
             else:
-                raise RuntimeError(f"No HDF5 files found matching {hdf5_file} or {data_dir}/*.hdf5!")
+                raise RuntimeError(f"No piles found matching {pile_file} or {data_dir}/*.hdf5!")
 
     # handle absolute path
-    if not os.path.exists(hdf5_file):
+    if not os.path.exists(pile_file):
         if data_dir is None:
-            raise RuntimeError(f"HDF5 file not found at '{hdf5_file}' and no {environ_resolve_variable} set!")
+            raise RuntimeError(f"Pile not found at '{pile_file}' and no {environ_resolve_variable} set!")
 
-        fallback_hdf5_file = os.path.join(data_dir, os.path.basename(hdf5_file))
+        fallback_pile_file = os.path.join(data_dir, os.path.basename(pile_file))
 
-        if not os.path.exists(fallback_hdf5_file):
-            raise RuntimeError(f"HDF5 file not found at '{hdf5_file}' or '{fallback_hdf5_file}'!")
+        if not os.path.exists(fallback_pile_file):
+            raise RuntimeError(f"Pile not found at '{pile_file}' or '{fallback_pile_file}'!")
 
-        logging.warning(f"Using fallback HDF5 file: {fallback_hdf5_file}")
-        return fallback_hdf5_file
+        logging.warning(f"Using fallback pile: {fallback_pile_file}")
+        return fallback_pile_file
 
-    return hdf5_file
+    return pile_file
 
 
-def get_hdf5_metadata(hdf5_file_path: str | list[str], resolve_path: bool = False) -> dict[str, Any]:
+def get_pile_metadata(pile_file_path: str | list[str], resolve_path: bool = False) -> dict[str, Any]:
     if resolve_path:
-        hdf5_file_path = resolve_hdf5_path(hdf5_file_path)
+        pile_file_path = resolve_pile_path(pile_file_path)
 
-    with h5py.File(hdf5_file_path, "r") as f:
+    with h5py.File(pile_file_path, "r") as f:
         try:
             metadata = json.loads(f["metadata"][()])
         except KeyError:
@@ -73,13 +73,13 @@ def get_hdf5_metadata(hdf5_file_path: str | list[str], resolve_path: bool = Fals
     return metadata
 
 
-def get_hdf5_columns(hdf5_file: str, resolve_path: bool = False) -> dict[str, list[str]]:
+def get_pile_columns(pile_file: str, resolve_path: bool = False) -> dict[str, list[str]]:
     if resolve_path:
-        hdf5_file = resolve_hdf5_path(hdf5_file)
+        pile_file = resolve_pile_path(pile_file)
 
     columns_dct = {}
 
-    with h5py.File(hdf5_file, "r") as f:
+    with h5py.File(pile_file, "r") as f:
         for dataset_name in f.keys():
             if dataset_name == "metadata":
                 continue
@@ -93,13 +93,13 @@ def get_hdf5_columns(hdf5_file: str, resolve_path: bool = False) -> dict[str, li
     return columns_dct
 
 
-def get_hdf5_dtypes(hdf5_file: str, resolve_path: bool = False) -> dict[str, dict[str, str]]:
+def get_pile_dtypes(pile_file: str, resolve_path: bool = False) -> dict[str, dict[str, str]]:
     if resolve_path:
-        hdf5_file = resolve_hdf5_path(hdf5_file)
+        pile_file = resolve_pile_path(pile_file)
 
     dtypes_dct = {}
 
-    with h5py.File(hdf5_file, "r") as f:
+    with h5py.File(pile_file, "r") as f:
         for dataset_name in f.keys():
             if dataset_name == "metadata":
                 continue
@@ -113,13 +113,13 @@ def get_hdf5_dtypes(hdf5_file: str, resolve_path: bool = False) -> dict[str, dic
     return dtypes_dct
 
 
-def get_hdf5_shapes(hdf5_file: str, resolve_path: bool = False) -> dict[str, tuple[int, ...]]:
+def get_pile_shapes(pile_file: str, resolve_path: bool = False) -> dict[str, tuple[int, ...]]:
     if resolve_path:
-        hdf5_file = resolve_hdf5_path(hdf5_file)
+        pile_file = resolve_pile_path(pile_file)
 
     shapes_dct = {}
 
-    with h5py.File(hdf5_file, "r") as f:
+    with h5py.File(pile_file, "r") as f:
         for dataset_name in f.keys():
             if dataset_name == "metadata":
                 continue
@@ -136,10 +136,10 @@ def get_hdf5_shapes(hdf5_file: str, resolve_path: bool = False) -> dict[str, tup
     return shapes_dct
 
 
-def get_hdf5_writer_branches(
+def get_pile_writer_branches(
     config_dct: dict[str, Any],
 ) -> tuple[dict[str, list[str]], dict[str, dict[str, list[str]]], dict[str, int], dict[str, float]]:
-    """Get the branches for HDF5 writer from the contents configuration.
+    """Get the branches for the pile writer from the contents configuration.
 
     Parameters
     ----------
