@@ -25,6 +25,7 @@ test:
         - tests/test_nn_scalers.py
         - tests/test_pile_shuffler.py
         - tests/test_piles.py
+        - tests/test_planner.py
         - tests/test_processors.py
         - tests/test_readers.py
         - tests/test_root_loading.py

@@ -140,17 +140,27 @@ class StepSizeChunks(DivideChunks):
     def rows(self) -> list[PlanRow]:
         rows: list[PlanRow] = []
 
-        chunk_idx: dict[str | None, int] = {}
+        full_idx: dict[str | None, int] = {}
+        tails: dict[str | None, list[tuple[str, int, int]]] = {}
         for file_name, (range_start, range_stop) in self.entry_ranges_dct.items():
             partition = self.partition_dct.get(file_name)
 
             start = range_start
             while start < range_stop:
                 stop = min(start + self.step_size, range_stop)
-                worker_id = chunk_idx.get(partition, 0)
-                rows.append((worker_id % self.num_workers, file_name, start, stop, stop - start))
-                chunk_idx[partition] = worker_id + 1
+                if stop - start == self.step_size:
+                    worker_id = full_idx.get(partition, 0)
+                    rows.append((worker_id % self.num_workers, file_name, start, stop, stop - start))
+                    full_idx[partition] = worker_id + 1
+                else:
+                    tails.setdefault(partition, []).append((file_name, start, stop))
                 start = stop
+
+        for partition, partition_tails in tails.items():
+            worker_id = full_idx.get(partition, 0)
+            for file_name, start, stop in partition_tails:
+                rows.append((worker_id % self.num_workers, file_name, start, stop, stop - start))
+                worker_id += 1
 
         return rows
 
