@@ -398,6 +398,12 @@ class PileWriterProcessor(Processor):
         if zero_lengths:
             raise ValueError("Disable jagged writing instead of asking for zero objects per event!")
 
+        # padded output pads every jagged object to its max_length, varlen packs at natural length
+        if not self.varlen:
+            no_length = [name for name in jagged_column_names if name not in self.max_lengths]
+            if no_length:
+                raise ValueError(f"Padded output (varlen=False) needs a max_length for object(s) {no_length}!")
+
     def _set_pad_values(
         self, jagged_column_names: dict[str, list[str]], pad_values: dict[str, float] | float | None
     ) -> None:
@@ -407,6 +413,11 @@ class PileWriterProcessor(Processor):
             self.pad_values = {column_name: pad_values for column_name in jagged_column_names.keys()}
         elif type(pad_values) is dict:
             self.pad_values = pad_values
+
+            if not self.varlen:
+                no_pad = [name for name in jagged_column_names if name not in pad_values]
+                if no_pad:
+                    raise ValueError(f"Padded output (varlen=False) needs a pad_value for object(s) {no_pad}!")
         else:
             raise TypeError("pad_values must be a float, None or a dictionary with column names as keys.")
 

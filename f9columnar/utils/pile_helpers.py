@@ -150,7 +150,8 @@ def get_pile_writer_branches(
     ----
     - "flat" key should contain a dictionary with "output", and optionally "extra_input", and "extra_output" keys.
     - "jagged" key should contain a dictionary where each key is a physics object name and the value is a dictionary
-    with "output", and optionally "extra_input", and "extra_output" keys, along with "max_length" and "pad_value".
+    with "output", and optionally "extra_input", and "extra_output" keys, along with "max_length" and "pad_value"
+    (required for padded output, optional for varlen).
 
     Returns
     -------
@@ -184,7 +185,12 @@ def get_pile_writer_branches(
             jagged_branches[key]["extra_input"] = list(jagged_config[key].get("extra_input", []))
             jagged_branches[key]["extra_output"] = list(jagged_config[key].get("extra_output", []))
 
-            max_lengths[key] = jagged_config[key]["max_length"]
-            pad_values[key] = jagged_config[key]["pad_value"]
+            max_length = jagged_config[key].get("max_length", None)
+            if max_length is not None:
+                max_lengths[key] = int(max_length)
+
+            pad_value = jagged_config[key].get("pad_value", None)
+            if pad_value is not None:
+                pad_values[key] = float(pad_value)
 
     return flat_branches, jagged_branches, max_lengths, pad_values

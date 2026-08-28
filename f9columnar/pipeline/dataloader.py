@@ -7,7 +7,7 @@ import multiprocessing as mp
 import os
 import re
 from collections.abc import Callable, Iterator
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -32,6 +32,7 @@ from f9columnar.utils.helpers import (
     resolve_ddp_context,
     resolve_num_workers,
 )
+from f9columnar.utils.loggers import get_progress
 from f9columnar.utils.pile_helpers import get_pile_metadata
 
 ReportsDict = dict[str, Any]
@@ -205,21 +206,28 @@ def prepare_file_entries(
         )
 
     counts: dict[str, int | None] = {}
-    if prepare_num_workers <= 1 or len(kept) <= 1:
-        counts = _count_entries(reader, kept)
-    else:
-        try:
-            pool_ctx: Any = mp.get_context("forkserver")
-        except ValueError:  # forkserver unavailable on this platform
-            pool_ctx = mp.get_context()
+    with get_progress() as progress:
+        task = progress.add_task("Counting file entries", total=len(kept))
 
-        with ProcessPoolExecutor(max_workers=prepare_num_workers, mp_context=pool_ctx) as executor:
-            futures = []
-            for job_idx in np.array_split(np.arange(len(kept)), prepare_num_workers):
-                futures.append(executor.submit(_count_entries, reader, [kept[i] for i in job_idx]))
+        if prepare_num_workers <= 1 or len(kept) <= 1:
+            for file_name in kept:
+                counts[file_name] = reader.num_entries(file_name)
+                progress.advance(task)
+        else:
+            try:
+                pool_ctx: Any = mp.get_context("forkserver")
+            except ValueError:  # forkserver unavailable on this platform
+                pool_ctx = mp.get_context()
 
-            for future in futures:
-                counts.update(future.result())
+            with ProcessPoolExecutor(max_workers=prepare_num_workers, mp_context=pool_ctx) as executor:
+                futures = []
+                for job_idx in np.array_split(np.arange(len(kept)), prepare_num_workers):
+                    futures.append(executor.submit(_count_entries, reader, [kept[i] for i in job_idx]))
+
+                for future in as_completed(futures):
+                    chunk_counts = future.result()
+                    counts.update(chunk_counts)
+                    progress.advance(task, len(chunk_counts))
 
     entries = FileEntries()
     for file_name in kept:

@@ -64,20 +64,18 @@ class LightningCombinedSourcesDataModule(L.LightningDataModule):
 
             processors_block = source.get("processors", None)
             if processors_block is None:
-                raise RuntimeError(
-                    f"LightningCombinedSourcesDataModule: source {source.get('name')!r} has no "
-                    f"`processors` block - a `StageSplitProcessor` is required for stage splitting!"
+                if not splits_by_path:
+                    raise ValueError("`StageSplitProcessor` is required for stage splitting!")
+            else:
+                patch_stage_split_processor(
+                    processors_block,
+                    stage,
+                    source.get("name", "unknown"),
+                    extra_processors=self.extra_processors,
+                    # a source that splits by path or by pile index needs no StageSplitProcessor
+                    required=not splits_by_path,
+                    splits_by_path=splits_by_path,
                 )
-
-            patch_stage_split_processor(
-                processors_block,
-                stage,
-                source.get("name", "unknown"),
-                extra_processors=self.extra_processors,
-                # a source that splits by path or by pile index needs no StageSplitProcessor
-                required=not splits_by_path,
-                splits_by_path=splits_by_path,
-            )
 
             if stage != "train":
                 if isinstance(data, dict) and data.get("shuffle"):
