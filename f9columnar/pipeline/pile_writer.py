@@ -14,7 +14,10 @@ from f9columnar.pipeline.processors import Processor
 from f9columnar.utils.ak_helpers import ak_pack
 from f9columnar.utils.helpers import sanitize_invalid
 
-SUPPORTED_COMPRESSIONS = {"gzip", "lzf", "szip", "lz4"}
+HDF5_SUPPORTED_COMPRESSIONS = {"gzip", "lzf", "szip", "lz4"}
+HDF5_CHUNK_TARGET_BYTES = 1024 * 1024  # aim for 1 MiB per chunk
+HDF5_CHUNK_MIN_ROWS = 8
+HDF5_CHUNK_MAX_ROWS = 65536
 
 
 def _resolve_compression(compression: str) -> str | hdf5plugin.LZ4:
@@ -85,10 +88,8 @@ class ArraysPileWriter:
         if maxshape is not None and shape is None:
             raise RuntimeError("Shape must be provided if maxshape is provided!")
 
-        if compression not in SUPPORTED_COMPRESSIONS:
-            raise ValueError(
-                f"Compression {compression} not supported! Supported compressions are: {SUPPORTED_COMPRESSIONS}."
-            )
+        if compression not in HDF5_SUPPORTED_COMPRESSIONS:
+            raise ValueError(f"Supported compressions are: {HDF5_SUPPORTED_COMPRESSIONS}.")
 
         if type(dataset_names) is str:
             dataset_names = [dataset_names]
@@ -181,6 +182,7 @@ class PileWriterProcessor(Processor):
         jagged_column_names: dict[str, list[str]] | None = None,
         default_chunk_shape: int = 1024,
         custom_chunk_shape_dct: dict[str, int] | None = None,
+        hdf5_chunk_shape: int | None = None,
         max_lengths: dict[str, int] | int | None = 10,
         pad_values: dict[str, float] | float | None = 0.0,
         sort_by_variable: dict[str, str | None] | None = None,
@@ -210,11 +212,19 @@ class PileWriterProcessor(Processor):
             Dictionary of jagged column names to be saved in the HDF5 file. The keys are the names of the physics
             objects (e.g. electrons, jets, etc.), and the values are lists of column names for each physics object.
             If None, flat_column_names must be provided.
-        chunk_shape : int, optional
-            Number of events to be saved in each chunk. This is used to split the data into chunks for writing.
+        default_chunk_shape : int, optional
+            Number of events of one pile-assignment window. Each incoming batch is split into windows of this
+            many events and every window goes to its own pile, so a small value mixes the classes finely across
+            the piles. It does not set the on-disk HDF5 chunking, see `hdf5_chunk_shape`.
         custom_chunk_shape_dct : dict[str, int] | None, optional
-            Dictionary of custom chunk shapes for each physics process. The keys are the names of the physics
-            processes, and the values are the chunk shapes. If None, default_chunk_shape will be used for all processes.
+            Dictionary of custom pile-assignment window sizes for each physics process. The keys are the names of
+            the physics processes, and the values are the window sizes. If None, default_chunk_shape will be used
+            for all processes.
+        hdf5_chunk_shape : int | None, optional
+            Number of rows of one on-disk HDF5 chunk, for every dataset. If None (default), each dataset gets the
+            row count that makes its chunks about `HDF5_CHUNK_TARGET_BYTES` big, from the byte size of its rows.
+            A chunk is the unit of one compression filter pass, so chunks of a few rows make every read decode
+            thousands of them.
         max_lengths : dict[str, int] | int | None, optional
             Maximum length of the jagged arrays. If an int is provided, it will be used for all jagged arrays.
             If a dictionary is provided, the keys must match the keys in jagged_column_names and the values are the
@@ -283,6 +293,7 @@ class PileWriterProcessor(Processor):
 
         self.chunk_shape = default_chunk_shape
         self.custom_chunk_shape_dct = custom_chunk_shape_dct
+        self.hdf5_chunk_shape = hdf5_chunk_shape
 
         if max_workers == 0 or max_workers is None:
             self.max_workers = 1
@@ -515,6 +526,14 @@ class PileWriterProcessor(Processor):
 
         return dtypes_dct
 
+    def _storage_chunk_rows(self, row_nbytes: int) -> int:
+        """Rows of one on-disk HDF5 chunk of a dataset whose rows hold `row_nbytes` bytes each."""
+        if self.hdf5_chunk_shape is not None:
+            return int(self.hdf5_chunk_shape)
+
+        rows = HDF5_CHUNK_TARGET_BYTES // max(int(row_nbytes), 1)
+        return max(HDF5_CHUNK_MIN_ROWS, min(HDF5_CHUNK_MAX_ROWS, rows))
+
     def _create_events_datasets(self, dtype: np.dtype) -> dict[str, Any]:
         if self.flat_column_names is None:
             raise RuntimeError("Flat column names must be provided for event datasets!")
@@ -546,7 +565,7 @@ class PileWriterProcessor(Processor):
                     # a pile an appending run already wrote its jagged objects into must survive
                     mode="a" if self.append and os.path.isfile(w.file_path) else "w",
                     shape=(0,),
-                    chunks=(self.chunk_shape,),
+                    chunks=(self._storage_chunk_rows(dtype.itemsize),),
                     maxshape=(None,),
                     dtype=dtype,
                     **self.pile_kwargs,
@@ -626,7 +645,8 @@ class PileWriterProcessor(Processor):
                             dataset_names=[physics_object_name],
                             mode=mode,
                             shape=(0,),
-                            chunks=(self.chunk_shape,),
+                            # a packed row is one object, not one event, so the rows size themselves
+                            chunks=(self._storage_chunk_rows(physics_object_dtype.itemsize),),
                             maxshape=(None,),
                             dtype=physics_object_dtype,
                             **self.pile_kwargs,
@@ -635,7 +655,7 @@ class PileWriterProcessor(Processor):
                             dataset_names=[culens_name],
                             mode="a",
                             shape=(1,),
-                            chunks=(self.chunk_shape,),
+                            chunks=(self._storage_chunk_rows(np.dtype("int64").itemsize),),
                             maxshape=(None,),
                             dtype="int64",
                             **self.pile_kwargs,
@@ -656,7 +676,7 @@ class PileWriterProcessor(Processor):
                             dataset_names=[physics_object_name],
                             mode=mode,
                             shape=(0, max_length),
-                            chunks=(self.chunk_shape, max_length),
+                            chunks=(self._storage_chunk_rows(physics_object_dtype.itemsize * max_length), max_length),
                             maxshape=(None, max_length),
                             dtype=physics_object_dtype,
                             **self.pile_kwargs,

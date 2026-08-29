@@ -281,6 +281,23 @@ class AwkwardCollate:
                 field_array = ak_array[field]
 
                 if field_array.ndim > 1:
+                    layout = field_array.layout
+
+                    # the reader hands the packed buffer straight through, unwrap it without a copy
+                    if (
+                        isinstance(layout, ak.contents.ListOffsetArray)
+                        and isinstance(layout.content, ak.contents.NumpyArray)
+                        and layout.content.data.ndim == 1
+                        and layout.offsets.data.shape[0] == n_events + 1
+                    ):
+                        offsets = np.asarray(layout.offsets.data)
+                        if culens_dct[modality] is None:
+                            culens_dct[modality] = (offsets - offsets[0]).astype(np.int32)
+
+                        flat = np.asarray(layout.content.data)[offsets[0] : offsets[-1]]
+                        arrays_dct[modality][field] = np.ascontiguousarray(flat)
+                        continue
+
                     if culens_dct[modality] is None:
                         counts = ak.to_numpy(ak.num(field_array, axis=1))
                         cu = np.empty(n_events + 1, dtype=np.int32)

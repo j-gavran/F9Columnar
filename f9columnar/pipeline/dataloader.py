@@ -39,6 +39,24 @@ ReportsDict = dict[str, Any]
 ProcessorsType = list[Callable[[ak.Array, ReportsDict], tuple[ak.Array, ReportsDict]]] | ProcessorsGraph
 
 
+def _check_same_fields(name: str, arrays: ak.Array, reference: ak.Array) -> None:
+    """Refuse to concatenate two records that do not carry the same fields."""
+    if set(arrays.fields) == set(reference.fields):
+        return None
+
+    differ = sorted(set(arrays.fields) ^ set(reference.fields))
+    raise RuntimeError(f"{name}: the records to concatenate differ by the field(s) {differ}.")
+
+
+def _check_no_union(name: str, arrays: ak.Array) -> ak.Array:
+    """Refuse a concatenated record that came out as a union."""
+    array_type = str(arrays.type)
+    if "union[" not in array_type:
+        return arrays
+
+    raise RuntimeError(f"{name}: concatenating built a UnionArray, one field has two layouts: {array_type}.")
+
+
 @dataclass
 class PartitionedConfig:
     """Configurations that switch the chunk dataloaders to the partitioned path.
@@ -460,10 +478,8 @@ class ChunkLoaderIterator:
             if self._buffer_arrays is None:
                 self._buffer_arrays = arrays
             else:
-                if set(arrays.fields) != set(self._buffer_arrays.fields):
-                    raise RuntimeError(f"{self.name}: chunks of one batch have different fields.")
-
-                self._buffer_arrays = ak.concatenate([self._buffer_arrays, arrays], axis=0)
+                _check_same_fields(self.name, arrays, self._buffer_arrays)
+                self._buffer_arrays = _check_no_union(self.name, ak.concatenate([self._buffer_arrays, arrays], axis=0))
 
             self._buffer_reports.append(reports)
 
@@ -639,7 +655,6 @@ class PartitionedChunkLoaderIterator:
 
         arrays_list: list[ak.Array] = []
         reports_dct: dict[str, ReportsDict] = {}
-        first_partition: str | None = None
 
         for partition in self._partition_order:
             if partition in self._exhausted:
@@ -670,11 +685,8 @@ class PartitionedChunkLoaderIterator:
             else:
                 raise TypeError(f"Sub-iterator returned unsupported type {type(result).__name__} for {partition!r}.")
 
-            # ak.concatenate over mismatched records silently builds a UnionArray
-            if first_partition is None:
-                first_partition = partition
-            elif set(arrays.fields) != set(arrays_list[0].fields):
-                raise RuntimeError(f"Partition {partition!r} does not carry the same fields as {first_partition!r}.")
+            if arrays_list:
+                _check_same_fields(self.name, arrays, arrays_list[0])
 
             arrays_list.append(arrays)
             reports_dct[partition] = reports
@@ -684,7 +696,8 @@ class PartitionedChunkLoaderIterator:
         if not arrays_list:
             raise StopIteration
 
-        concatenated = ak.concatenate(arrays_list, axis=0)
+        concatenated = _check_no_union(self.name, ak.concatenate(arrays_list, axis=0))
+
         return concatenated, reports_dct
 
     def __next__(self) -> tuple[ak.Array, dict[str, ReportsDict]]:
@@ -715,7 +728,8 @@ class PartitionedChunkLoaderIterator:
             if self._buffer_arrays is None:
                 self._buffer_arrays = arrays
             else:
-                self._buffer_arrays = ak.concatenate([self._buffer_arrays, arrays], axis=0)
+                _check_same_fields(self.name, arrays, self._buffer_arrays)
+                self._buffer_arrays = _check_no_union(self.name, ak.concatenate([self._buffer_arrays, arrays], axis=0))
 
             self._buffer_reports.append(reports_dct)
 

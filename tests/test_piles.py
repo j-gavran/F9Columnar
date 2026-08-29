@@ -24,7 +24,12 @@ from f9columnar.pipeline.readers import PileChunkReader, get_chunk_reader
 from f9columnar.analysis.dataset_builder import RootPhysicsDataset
 from f9columnar.ml.lightning_data_module import LightningCombinedSourcesDataModule
 from f9columnar.ml.sources import SourcesConfigBuilder
-from f9columnar.pipeline.pile_writer import PileWriterProcessor
+from f9columnar.pipeline.pile_writer import (
+    HDF5_CHUNK_MAX_ROWS,
+    HDF5_CHUNK_MIN_ROWS,
+    HDF5_CHUNK_TARGET_BYTES,
+    PileWriterProcessor,
+)
 from f9columnar.pipeline.processors import CheckpointProcessor, ProcessorsGraph
 from f9columnar.analysis.run import ColumnarEventLoop
 
@@ -918,3 +923,95 @@ def test_pile_index_split_is_only_for_piles(varlen_hdf5_files: list[str]) -> Non
 
     with pytest.raises(ValueError, match="only works for the piles reader"):
         SourcesConfigBuilder.from_config(config).build()
+
+
+# ---------------------------------------------------------------------------
+# varlen batches carry the exact packed values + on-disk chunk sizing
+# ---------------------------------------------------------------------------
+
+
+def _write_coded_piles(output_dir: Any, n_events: int = 3000, **writer_kwargs: Any) -> tuple[list[str], np.ndarray]:
+    """Piles whose jagged slot `j` of global event `g` holds `g * 64 + j` (exact in float32)."""
+    rng = np.random.default_rng(7)
+    counts = rng.integers(1, 60, n_events).astype(np.int64)
+    gids = np.arange(n_events, dtype=np.int64)
+    flat_code = np.repeat(gids, counts) * 64 + np.concatenate([np.arange(c) for c in counts])
+    arrays = ak.Array(
+        {
+            "event_id": gids.astype(np.float32),
+            "part_code": ak.values_astype(ak.unflatten(flat_code, counts), np.float32),
+        }
+    )
+
+    writer = PileWriterProcessor(
+        output_files_path=str(output_dir),
+        flat_column_names=["event_id"],
+        jagged_column_names={"part": ["part_code"]},
+        default_chunk_shape=128,
+        n_piles=2,
+        pile_assignment="random",
+        varlen=True,
+        **writer_kwargs,
+    )
+    writer.reports = {"worker_id": 0, "file": "coded"}
+    writer.run(arrays[: n_events // 2])
+    writer.run(arrays[n_events // 2 :])
+    writer.close()
+
+    return sorted(glob.glob(os.path.join(str(output_dir), "*.hdf5"))), counts
+
+
+def test_varlen_batches_carry_exact_packed_values(tmp_path: Any) -> None:
+    """A batch size that does not divide the step size makes the loader slice and concatenate the
+    chunks, and the packed columns of every batch must still line up with `cu_seqlens` event by event."""
+    files, counts = _write_coded_piles(tmp_path)
+
+    dl, _ = _pile_dataloader(
+        name="coded",
+        files=files,
+        collate_config=CollateConfig(
+            modalities={"events": ["event_id"], "part": ["part_code"]},
+            layout="varlen",
+            combine_varlen_objects=True,
+        ),
+        num_workers=0,
+        batch_size=700,
+        step_size=1000,
+    )
+
+    n_seen = 0
+    for out, _ in dl:
+        part_cols, part_layout, _ = out["part"]
+        event_cols, _, _ = out["events"]
+
+        cu = part_layout["cu_seqlens"].numpy().astype(np.int64)
+        code = part_cols["part_code"].numpy().astype(np.int64)
+        gids = event_cols["event_id"].numpy().astype(np.int64)
+
+        assert len(cu) == len(gids) + 1
+        assert cu[-1] == len(code)
+
+        for i, g in enumerate(gids):
+            assert np.array_equal(code[cu[i] : cu[i + 1]], g * 64 + np.arange(counts[g]))
+
+        n_seen += len(gids)
+
+    assert n_seen == len(counts)
+
+
+def test_hdf5_chunk_rows_target_one_chunk_size(tmp_path: Any) -> None:
+    files, _ = _write_coded_piles(tmp_path)
+
+    with h5py.File(files[0], "r") as f:
+        for name in ("events", "part", "part_culens"):
+            row_nbytes = f[name].dtype.itemsize
+            expected = max(HDF5_CHUNK_MIN_ROWS, min(HDF5_CHUNK_MAX_ROWS, HDF5_CHUNK_TARGET_BYTES // row_nbytes))
+            assert f[name].chunks == (expected,)
+
+
+def test_hdf5_chunk_shape_explicit_override(tmp_path: Any) -> None:
+    files, _ = _write_coded_piles(tmp_path, hdf5_chunk_shape=512)
+
+    with h5py.File(files[0], "r") as f:
+        for name in ("events", "part", "part_culens"):
+            assert f[name].chunks == (512,)

@@ -9,7 +9,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-from f9columnar.pipeline.pile_writer import SUPPORTED_COMPRESSIONS, _resolve_compression
+from f9columnar.pipeline.pile_writer import HDF5_SUPPORTED_COMPRESSIONS, _resolve_compression
 from f9columnar.utils.array_utils import make_packed_batch
 from f9columnar.utils.loggers import get_progress_events, setup_logger
 
@@ -232,9 +232,9 @@ class PileShuffler:
         self.output_dir = Path(output_dir) if output_dir is not None else None
         self.overwrite = overwrite
 
-        if compression not in SUPPORTED_COMPRESSIONS:
+        if compression not in HDF5_SUPPORTED_COMPRESSIONS:
             raise ValueError(
-                f"Compression {compression} not supported! Supported compressions are: {SUPPORTED_COMPRESSIONS}."
+                f"Compression {compression} not supported! Supported compressions are: {HDF5_SUPPORTED_COMPRESSIONS}."
             )
 
         self.compression = compression
@@ -323,7 +323,7 @@ def main() -> None:
     parser.add_argument(
         "--compression",
         default="lz4",
-        choices=sorted(SUPPORTED_COMPRESSIONS),
+        choices=sorted(HDF5_SUPPORTED_COMPRESSIONS),
         help="Compression for output datasets (default: lz4)",
     )
     parser.add_argument(

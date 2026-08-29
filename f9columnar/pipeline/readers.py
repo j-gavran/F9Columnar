@@ -985,7 +985,7 @@ class PileChunkReader(ChunkReader):
         if not fields:
             return {}
 
-        block = self._file[dataset].fields(fields)[rows]  # type: ignore[index]
+        block = self._file[dataset][rows]  # type: ignore[index]
         return {field: to_native(np.array(block[field], copy=True)) for field in fields}
 
     def _read_packed(self, dataset: str, rows: slice) -> dict[str, ak.Array]:
@@ -995,13 +995,17 @@ class PileChunkReader(ChunkReader):
 
         cu_seqlens = self._file[f"{dataset}_culens"][rows.start : rows.stop + 1]  # type: ignore[index]
         packed = slice(int(cu_seqlens[0]), int(cu_seqlens[-1]))
-        counts = np.diff(cu_seqlens).astype(np.int64)
 
-        block = self._file[dataset].fields(fields)[packed]  # type: ignore[index]
+        block = self._file[dataset][packed]  # type: ignore[index]
+
+        # `cu_seqlens` is already the offsets of the window, so every field wraps its packed
+        # buffer with the one shared index instead of rebuilding it from counts
+        offsets = ak.index.Index64((cu_seqlens - cu_seqlens[0]).astype(np.int64))
 
         out: dict[str, ak.Array] = {}
         for field in fields:
-            out[field] = ak.unflatten(to_native(np.array(block[field], copy=True)), counts)
+            content = ak.contents.NumpyArray(to_native(np.array(block[field], copy=True)))
+            out[field] = ak.Array(ak.contents.ListOffsetArray(offsets, content))
 
         return out
 
@@ -1012,11 +1016,7 @@ class PileChunkReader(ChunkReader):
 
         has_valid = "valid" in self._available_fields.get(dataset, set())
 
-        read_fields = list(fields)
-        if has_valid and "valid" not in read_fields:
-            read_fields.append("valid")
-
-        block = self._file[dataset].fields(read_fields)[rows]  # type: ignore[index]
+        block = self._file[dataset][rows]  # type: ignore[index]
 
         if has_valid:
             valid = np.array(block["valid"], copy=True)

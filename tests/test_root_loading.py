@@ -315,7 +315,7 @@ def test_partitioned_iterator_refuses_mismatched_fields(simple_ntuples: FileData
 
     with (
         patch.object(ChunkLoaderIterator, "__next__", next_with_extra_field),
-        pytest.raises(RuntimeError, match="does not carry the same fields"),
+        pytest.raises(RuntimeError, match=r"differ by the field\(s\) \['mc_only_branch'\]"),
     ):
         next(it)
 
