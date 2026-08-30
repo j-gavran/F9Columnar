@@ -500,7 +500,12 @@ class ChunkLoaderIterator:
         take = min(self.batch_size, len(self._buffer_arrays))
 
         out_arrays = self._buffer_arrays[:take]
-        self._buffer_arrays = self._buffer_arrays[take:] if take < len(self._buffer_arrays) else None
+
+        if take < len(self._buffer_arrays):
+            # pack, so that the leftover does not keep the dead content of the buffer it was cut from
+            self._buffer_arrays = ak.to_packed(self._buffer_arrays[take:])
+        else:
+            self._buffer_arrays = None
 
         # a batch spans several chunks, carry the report of the last one
         reports = self._buffer_reports[-1] if self._buffer_reports else {}
@@ -747,7 +752,11 @@ class PartitionedChunkLoaderIterator:
         take = min(partition_batch_size, len(self._buffer_arrays))
 
         out_arrays = self._buffer_arrays[:take]
-        self._buffer_arrays = self._buffer_arrays[take:] if take < len(self._buffer_arrays) else None
+
+        if take < len(self._buffer_arrays):
+            self._buffer_arrays = ak.to_packed(self._buffer_arrays[take:])
+        else:
+            self._buffer_arrays = None
 
         out_reports = self._buffer_reports
         self._buffer_reports = []

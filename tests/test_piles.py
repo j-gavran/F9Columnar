@@ -6,6 +6,7 @@ from typing import Any, cast
 import awkward as ak
 import h5py
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 from torch.utils.data import DataLoader
@@ -13,6 +14,8 @@ from f9columnar.ml.collate import AwkwardCollate, CollateConfig
 from f9columnar.pipeline.dataloader import (
     ChunkIterableDataset,
     ChunkLoaderIterator,
+    PartitionedChunkLoaderIterator,
+    PartitionedConfig,
     get_chunk_dataloader,
     merge_pile_modalities,
     pile_varlen,
@@ -1015,3 +1018,102 @@ def test_hdf5_chunk_shape_explicit_override(tmp_path: Any) -> None:
     with h5py.File(files[0], "r") as f:
         for name in ("events", "part", "part_culens"):
             assert f[name].chunks == (512,)
+
+
+def _leftover_waste(buffered: ak.Array, field: str = "part_code") -> float:
+    """Content the leftover holds, over the part of that content it actually addresses.
+
+    A packed leftover scores 1.0. An unpacked one keeps the whole buffer it was sliced from, so its
+    score climbs with every round.
+    """
+    layout = buffered[field].layout
+    offsets = np.asarray(layout.offsets.data)
+    content = np.asarray(layout.content.data)
+    addressed = int(offsets[-1]) - int(offsets[0])
+
+    return content.shape[0] / max(addressed, 1)
+
+
+def _chunk_rows(reader: Any, files: list[str], step_size: int, partition: str | None = None) -> pd.DataFrame:
+    """The chunk plan that reads every file of `files` in windows of `step_size` events."""
+    rows = []
+    for path in files:
+        total = reader.num_entries(path)
+        assert total is not None
+        for start in range(0, total, step_size):
+            row: dict[str, Any] = {
+                "worker_id": 0,
+                "file": path,
+                "start": start,
+                "stop": min(start + step_size, total),
+                "step_size": step_size,
+            }
+            if partition is not None:
+                row["partition"] = partition
+            rows.append(row)
+
+    return pd.DataFrame(rows)
+
+
+def _coded_pile_reader() -> PileChunkReader:
+    return cast(
+        PileChunkReader,
+        get_chunk_reader(
+            PileChunkReader.name,
+            modalities={"events": ["event_id"], "part": ["part_code"]},
+            varlen=True,
+        ),
+    )
+
+
+def test_batch_leftover_does_not_retain_the_whole_buffer(tmp_path: Any) -> None:
+    """A batch size that leaves a remainder makes the loader slice its buffer and concatenate the
+    next chunk onto it. An awkward slice keeps the content buffer of the array it came from, so
+    without packing the leftover every round copies a longer and longer dead prefix."""
+    files, _ = _write_coded_piles(tmp_path, n_events=9000)
+    reader = _coded_pile_reader()
+
+    # 512 into chunks of 700 always leaves a remainder, so the leftover path runs every round
+    it = ChunkLoaderIterator("leftover", _chunk_rows(reader, files, 700), reader, batch_size=512)
+
+    waste = []
+    for n, _ in enumerate(it):
+        if it._buffer_arrays is not None:
+            waste.append(_leftover_waste(it._buffer_arrays))
+        if n >= 40:
+            break
+
+    assert waste, "the loader never carried a leftover, the test would prove nothing"
+    # a packed leftover holds exactly what it addresses, an unpacked one drags the whole batch along
+    assert max(waste) < 2.0, f"leftover keeps unaddressed content, held/addressed = {max(waste):.1f}"
+
+
+def test_partitioned_batch_leftover_does_not_retain_the_whole_buffer(tmp_path: Any) -> None:
+    """The partitioned path carries its leftover the same way, and must pack it the same way."""
+    files, _ = _write_coded_piles(tmp_path, n_events=9000)
+    reader = _coded_pile_reader()
+
+    config = PartitionedConfig(
+        partitions={"only": [r".*"]},
+        partition_mode="max_size",
+        shuffle_partitions=False,
+        partition_batch_size=512,
+        partition_drop_last_batch=False,
+        equalize_partition_chunks=False,
+    )
+    it = PartitionedChunkLoaderIterator(
+        "leftover",
+        _chunk_rows(reader, files, 700, partition="only"),
+        config,
+        reader,
+    )
+
+    waste = []
+    for n, _ in enumerate(it):
+        if it._buffer_arrays is not None:
+            waste.append(_leftover_waste(it._buffer_arrays))
+        if n >= 40:
+            break
+
+    assert waste, "the loader never carried a leftover, the test would prove nothing"
+    assert max(waste) < 2.0, f"leftover keeps unaddressed content, held/addressed = {max(waste):.1f}"

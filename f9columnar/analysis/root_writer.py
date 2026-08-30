@@ -119,7 +119,13 @@ class RootWriterPostprocessor(Postprocessor):
             self._write_root_file(merged[: self.events_per_file])
 
             remainder = merged[self.events_per_file :]
-            self._buffer_parts = [remainder] if len(remainder) > 0 else []
+
+            if len(remainder) > 0:
+                # pack, so that the remainder does not keep the events already written
+                self._buffer_parts = [ak.to_packed(remainder)]
+            else:
+                self._buffer_parts = []
+
             self._buffer_len = len(remainder)
 
         return {"leaf_results": leaf_results}

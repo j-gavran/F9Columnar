@@ -1,7 +1,10 @@
 import glob
 import os
 from pathlib import Path
+from typing import Any
 
+import awkward as ak
+import numpy as np
 import pytest
 import uproot
 from f9columnar.analysis.dataset_builder import RootPhysicsDataset
@@ -122,3 +125,43 @@ def test_root_writer(num_workers: int, events_per_file: int, simple_ntuples: Fil
 
     for f_path in output_files:
         os.remove(f_path)
+
+
+def _jagged_chunk(n_events: int, seed: int) -> ak.Array:
+    rng = np.random.default_rng(seed)
+    counts = rng.integers(30, 50, n_events)
+    offsets = np.zeros(n_events + 1, dtype=np.int64)
+    np.cumsum(counts, out=offsets[1:])
+    jagged = ak.Array(
+        ak.contents.ListOffsetArray(
+            ak.index.Index64(offsets),
+            ak.contents.NumpyArray(rng.random(int(offsets[-1])).astype(np.float32)),
+        )
+    )
+
+    return ak.Array({"jet_pt": rng.random(n_events).astype(np.float32), "part_pt": jagged})
+
+
+def test_writer_remainder_does_not_retain_written_events(tmp_path: Any) -> None:
+    """An `events_per_file` that does not divide the incoming chunks leaves a remainder every round.
+    An awkward slice keeps the content buffer of the array it came from, so without packing the
+    remainder the concatenate of the next round copies the already written events along again."""
+    writer = RootWriterPostprocessor(output_files_path=str(tmp_path), events_per_file=512)
+    writer.reports = {}
+
+    waste = []
+    for i in range(30):
+        writer.run({"output": {"arrays": _jagged_chunk(700, i)}, "metadata": {"reports": {"name": "t"}}})
+
+        if not writer._buffer_parts:
+            continue
+
+        layout = writer._buffer_parts[0]["part_pt"].layout
+        offsets = np.asarray(layout.offsets.data)
+        content = np.asarray(layout.content.data)
+        addressed = int(offsets[-1]) - int(offsets[0])
+        waste.append(content.shape[0] / max(addressed, 1))
+
+    assert waste, "the writer never carried a remainder, the test would prove nothing"
+    # a packed remainder holds exactly what it addresses, an unpacked one drags the written events along
+    assert max(waste) < 2.0, f"remainder keeps written events, held/addressed = {max(waste):.1f}"
