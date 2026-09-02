@@ -528,6 +528,8 @@ class TestCombineVarlen:
         # Combined cu_seqlens: [0, 5, 6, 9]
         np.testing.assert_array_equal(combined_cu.numpy(), [0, 5, 6, 9])
         assert meta_layout["combined_max_seqlen"] == 5
+        # lower-triangle pairs per event, diagonal included: 5*6/2 + 1*2/2 + 3*4/2
+        assert meta_layout["combined_num_pairs"] == 15 + 1 + 6
 
         # Concat raw blocks: jets then leptons (fields packed in that source order).
         jets_pt = out["jets"][0]["jet_pt"]

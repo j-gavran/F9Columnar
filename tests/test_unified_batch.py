@@ -117,6 +117,8 @@ def test_combined_metadata_is_recomputed_for_the_merge(source_files: dict[str, s
     # one varlen modality: the combined stream is the packed stream itself
     assert torch.equal(combined["combined_cu_seqlens"], cu)
     assert combined["combined_max_seqlen"] == int((cu[1:] - cu[:-1]).max())
+    lengths = cu[1:] - cu[:-1]
+    assert combined["combined_num_pairs"] == int((lengths * (lengths + 1) // 2).sum())
     assert torch.equal(
         jets_columns["jet_pt"][combined["combined_perm"]],
         jets_columns["jet_pt"],

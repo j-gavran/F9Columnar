@@ -119,6 +119,7 @@ def _combined_metadata(modalities: ModalitiesDict, modality_names: list[str]) ->
     perm, new_culens = torch_compute_varlen_reorder_perm(jagged_culens)
     lengths = new_culens[1:] - new_culens[:-1]
     combined_max_seqlen = int(lengths.max().item()) if lengths.numel() > 0 else 0
+    combined_num_pairs = int((lengths * (lengths + 1) // 2).sum().item())
 
     sizes = torch.tensor([int(c[-1].item()) for c in jagged_culens], dtype=torch.int64)  # type: ignore[index]
     src_modality = torch.repeat_interleave(torch.arange(len(jagged_culens), dtype=torch.int32), sizes)
@@ -128,6 +129,7 @@ def _combined_metadata(modalities: ModalitiesDict, modality_names: list[str]) ->
         "combined_cu_seqlens": new_culens,
         "combined_perm": perm,
         "combined_max_seqlen": combined_max_seqlen,
+        "combined_num_pairs": combined_num_pairs,
         "combined_modality_ids": combined_modality_ids,
         "combined_modality_names": modality_names,  # type: ignore[dict-item]
     }

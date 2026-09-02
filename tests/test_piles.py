@@ -737,6 +737,7 @@ class TestGetHdf5Dataloader:
         assert "combined_cu_seqlens" in meta_layout
         assert "combined_perm" in meta_layout
         assert "combined_max_seqlen" in meta_layout
+        assert "combined_num_pairs" in meta_layout
 
     def test_modalities_metadata_loaded_and_exposed_as_metadata(self, varlen_hdf5_files: list[str]) -> None:
         dl, _ = _pile_dataloader(

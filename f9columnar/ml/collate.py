@@ -453,6 +453,13 @@ class AwkwardCollate:
           as the `max_seqlen_q/k` argument to flash attention varlen
           kernels. 0 if `total == 0`.
 
+        * `combined_num_pairs` (Python int) - number of unordered token
+          pairs within a batch element, diagonal included, summed over
+          the batch: `sum_b L_b (L_b + 1) / 2` for combined lengths
+          `L_b`. Lets a model's pairwise-feature path allocate its
+          per-pair tensors with static shapes instead of counting the
+          pairs on the device. 0 if `total == 0`.
+
         * `combined_modality_names` (list[str], length T) - the
           modality name corresponding to each modality index used in
           the combined ordering; T equals the number of varlen
@@ -479,6 +486,7 @@ class AwkwardCollate:
         perm, new_culens = torch_compute_varlen_reorder_perm(jagged_culens)
         lengths = new_culens[1:] - new_culens[:-1]
         combined_max_seqlen = int(lengths.max().item()) if lengths.numel() > 0 else 0
+        combined_num_pairs = int((lengths * (lengths + 1) // 2).sum().item())
 
         sizes: list[int] = []
         for c in jagged_culens:
@@ -492,6 +500,7 @@ class AwkwardCollate:
             "combined_cu_seqlens": new_culens,
             "combined_perm": perm,
             "combined_max_seqlen": combined_max_seqlen,
+            "combined_num_pairs": combined_num_pairs,
             "combined_modality_ids": combined_modality_ids,
             "combined_modality_names": modality_names,
         }
