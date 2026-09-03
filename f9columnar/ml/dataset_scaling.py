@@ -74,6 +74,10 @@ class DatasetScaler:
     Iterates an awkward-collate `DataLoader` and fits one
     `NumericalFeatureScaler` + one `CategoricalFeatureScaler` per modality,
     classifying fields by tensor dtype.
+
+    `field_kinds` is `{modality: (numerical_fields, categorical_fields)}`. A listed modality fits
+    exactly these fields instead of every declared field classified by dtype, so the saved column
+    list matches what the model loads.
     """
 
     def __init__(
@@ -88,6 +92,7 @@ class DatasetScaler:
         postfix_prefix: str = "",
         scaler_kwargs: dict[str, Any] | None = None,
         modalities_metadata: dict[str, list[str] | None] | None = None,
+        field_kinds: dict[str, tuple[list[str], list[str]]] | None = None,
     ) -> None:
         if numer_scaler_type is None and categ_scaler_type is None:
             raise ValueError("Numerical and categorical scaler types cannot both be None!")
@@ -114,6 +119,11 @@ class DatasetScaler:
         self.categ_fields: dict[str, list[str]] = {}
         self.numer_scalers: dict[str, NumericalFeatureScaler | None] = {}
         self.categ_scalers: dict[str, CategoricalFeatureScaler | None] = {}
+
+        for modality, (numer, categ) in (field_kinds or {}).items():
+            self.numer_fields[modality] = sorted(numer)
+            self.categ_fields[modality] = sorted(categ)
+            logging.info(f"DatasetScaler: {modality!r} fits numerical={sorted(numer)}, categorical={sorted(categ)}.")
 
         logging.info(f"DatasetScaler: saving scalers to {self.scaler_save_path}.")
 
@@ -288,6 +298,7 @@ class MultiSourceDatasetScaler(StaticCombinedSourcesBuilder):
         config: SourcesConfig | dict[str, Any] | str,
         extra_hash: str = "",
         extra_processors: list[type] | None = None,
+        field_kinds: dict[str, tuple[list[str], list[str]]] | None = None,
     ) -> None:
         super().__init__(
             config=config,
@@ -295,6 +306,7 @@ class MultiSourceDatasetScaler(StaticCombinedSourcesBuilder):
             extra_processors=extra_processors,
             disable_augmentations=True,
         )
+        self.field_kinds = field_kinds
 
         for src in self.sources_config.sources:
             if src.feature_scaling is None:
@@ -325,6 +337,7 @@ class MultiSourceDatasetScaler(StaticCombinedSourcesBuilder):
                 postfix_prefix=source.name,
                 scaler_kwargs=source.feature_scaling.scaler_params,
                 modalities_metadata=source.collate_config.modalities_metadata,
+                field_kinds=self.field_kinds,
             )
             scaler.feature_scale()
 

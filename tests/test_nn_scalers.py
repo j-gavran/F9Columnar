@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import pickle
 from pathlib import Path
 
@@ -426,6 +427,28 @@ class TestDatasetScaler:
         files = sorted(p.name for p in tmp_path.iterdir())
         assert any(name.startswith("standard_") and name.endswith("_src_events.p") for name in files)
         assert any(name.startswith("categorical_") and name.endswith("_src_events.p") for name in files)
+
+    def test_field_kinds_override_dtype_classification(self, tmp_path: Path) -> None:
+        """A seeded modality fits the given split and skips the columns it does not list."""
+        ev_cols, ev_layout = _events_modality(B=32, seed=0)
+        loader = _StubLoader([{"events": (ev_cols, ev_layout, {})}])
+
+        ds = DatasetScaler(
+            dataloader=loader,  # type: ignore[arg-type]
+            modalities={"events": ["pt", "eta", "ftag"]},
+            numer_scaler_type="standard",
+            categ_scaler_type="categorical",
+            scaler_save_path=str(tmp_path),
+            extra_hash="h",
+            field_kinds={"events": (["pt"], ["ftag", "eta"])},  # `eta` is float but declared categorical
+        )
+        ds.feature_scale()
+
+        assert ds.numer_fields == {"events": ["pt"]}
+        assert ds.categ_fields == {"events": ["eta", "ftag"]}
+        # the pickle is named after the seeded list, which is what a model loading `["pt"]` looks for
+        file_hash = hashlib.md5(("pt" + "h").encode()).hexdigest()
+        assert (tmp_path / f"standard_{file_hash}_events.p").exists()
 
     def test_padded_modality_uses_valid_mask_for_fit(self, tmp_path: Path) -> None:
         cols, layout = _padded_modality(B=4, N=3, n_valid=[2, 1, 3, 0])  # 6 valid rows
