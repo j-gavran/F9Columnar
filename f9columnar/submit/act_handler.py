@@ -391,7 +391,7 @@ class ActBatchHandler:
             raise RuntimeError(f"Failed to copy tar file to dCache: {result.stderr}")
 
     def prepare(self) -> None:
-        logging.info("[red][bold]Preparing batch submission![/bold][/red]")
+        logging.info("Preparing batch submission!")
 
         self._add_processor_input_files()
 
@@ -411,7 +411,7 @@ class ActBatchHandler:
         self._make_submission_xrsl(input_files, saved_datasets)
         self._make_code_tar()
 
-        logging.info("[green][bold]Batch submission prepared! Use act_submit to submit the jobs.[/bold][/green]")
+        logging.info("Batch submission prepared! Use act_submit to submit the jobs.")
 
 
 class ActBatchRunner:

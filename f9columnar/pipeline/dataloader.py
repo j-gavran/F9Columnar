@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import glob
+import io
 import logging
 import multiprocessing as mp
 import os
@@ -224,7 +225,7 @@ def prepare_file_entries(
         )
 
     counts: dict[str, int | None] = {}
-    with get_progress() as progress:
+    with get_progress(transient=True) as progress:
         task = progress.add_task("Counting file entries", total=len(kept))
 
         if prepare_num_workers <= 1 or len(kept) <= 1:
@@ -284,9 +285,7 @@ def prepare_file_entries(
 
 
 def _log_dataset_summary(name: str, reader: ChunkReader, entries: FileEntries, divide_strategy: DivideStrategy) -> None:
-    """Print the files, size and entry count of a dataset before it is read."""
-    console = Console()
-
+    """Log the files, size and entry count of a dataset before it is read."""
     table = Table(show_header=False, box=None, padding=(0, 1))
     table.add_column(style="cyan bold", no_wrap=True)
     table.add_column(style="green", no_wrap=True)
@@ -300,7 +299,11 @@ def _log_dataset_summary(name: str, reader: ChunkReader, entries: FileEntries, d
 
     panel = Panel.fit(table, title="[bold blue]Dataset Summary[/bold blue]", border_style="blue", padding=(1, 2))
 
+    buffer = io.StringIO()
+    console = Console(file=buffer, width=120, no_color=True)
     console.print(panel)
+
+    logging.info(buffer.getvalue().strip())
 
 
 class ChunkLoaderIterator:
@@ -1128,6 +1131,8 @@ def get_chunk_dataloader(
         The dataloader, the number of entries of all the files, and the plan of the chunks. It is
         `None` if no file has entries.
     """
+    logging.info(f"Started constructing DataLoader for {name} dataset.")
+
     if isinstance(reader, PileChunkReader):
         files = resolve_pile_files(files)
         files = _select_stage_piles(files, reader.modalities, reader.varlen, stage_split_piles, stage)
@@ -1253,5 +1258,7 @@ def get_chunk_dataloader(
         logging.info(f"Using single-threaded DataLoader, setting num_workers to {num_workers}.")
 
     dataloader = _make_dataloader(name, dataset, num_workers, collate_fn, dataloader_kwargs)
+
+    logging.info(f"Done constructing DataLoader for {name} dataset.")
 
     return dataloader, entries.total_num_entries, plan

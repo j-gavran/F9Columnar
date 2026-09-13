@@ -125,7 +125,7 @@ class ActBatchSubmitter(ActInterface):
         if len(jobs_lst) == 0:
             return None
 
-        logging.info(f"[green]Submitting {len(jobs_lst)} jobs.[/green]")
+        logging.info(f"Submitting {len(jobs_lst)} jobs.")
 
         batch_size = 100
         total_bathces = (len(jobs_lst) + batch_size - 1) // batch_size
@@ -178,7 +178,7 @@ class ActBatchGetter(ActInterface):
                 cwd=self.output_dir,
             )
 
-        logging.info(f"[green]Downloading {len(ids_lst)} jobs.[/green]")
+        logging.info(f"Downloading {len(ids_lst)} jobs.")
 
         with get_progress(transient=True) as progress:
             task = progress.add_task(f"Downloading {len(batches)} job batches", total=len(batches))
@@ -234,7 +234,7 @@ class ActDriver(ActInterface):
         download_batch_size: int = 10,
     ) -> None:
         super().__init__(submit_dir, job_name)
-        logging.info(f"[green][bold]Activating act driver for {self.job_name}![/bold][/green]")
+        logging.info(f"Activating act driver for {self.job_name}!")
 
         self.max_resub = max_resub
         self.refresh_time = refresh_time
@@ -322,7 +322,7 @@ class ActDriver(ActInterface):
         n_failed = len(failed_names)
 
         if n_failed != 0:
-            logging.warning(f"[yellow][bold]{n_failed} failed jobs![/bold][/yellow]")
+            logging.warning(f"{n_failed} failed jobs!")
         else:
             return None
 
@@ -348,7 +348,7 @@ class ActDriver(ActInterface):
             return None
 
         if self.max_resub != 0:
-            logging.warning("[yellow][bold]All failed jobs reached max resubmissions![/bold][/yellow]")
+            logging.warning("All failed jobs reached max resubmissions!")
 
         return failed_df
 
@@ -380,7 +380,7 @@ class ActDriver(ActInterface):
         failed_df = self._get_failed(run_df)
 
         if failed_df is not None and len(run_df) == len(failed_df):
-            logging.warning("[yellow][bold]Only have failed jobs![/bold][/yellow]")
+            logging.warning("Only have failed jobs!")
             return None
 
         missing = self._get_missing(remove=True)
@@ -398,7 +398,7 @@ class ActDriver(ActInterface):
         n_all_jobs, n_out_jobs, n_steps = len(all_jobs), len(out_jobs), 0
 
         if n_all_jobs == n_out_jobs:
-            logging.info("[green][bold]All jobs already downloaded![/bold][/green]")
+            logging.info("All jobs already downloaded!")
             return self
 
         if n_out_jobs > n_all_jobs:
@@ -421,7 +421,7 @@ class ActDriver(ActInterface):
 
             if is_str_state and state == "valid" and n_steps != 0:
                 if len(self.get_out_jobs()) >= n_all_jobs:
-                    logging.info("[green][bold]Done with all jobs![/bold][/green]")
+                    logging.info("Done with all jobs!")
                     break
 
                 logging.info("No matching jobs in act stat yet, waiting...")
@@ -439,7 +439,7 @@ class ActDriver(ActInterface):
 
             if len(state) == 0 and n_steps != 0:
                 if len(self.get_out_jobs()) >= n_all_jobs:
-                    logging.info("[green][bold]Done with all jobs![/bold][/green]")
+                    logging.info("Done with all jobs!")
                     break
                 logging.info("No matching jobs in act stat yet, waiting...")
                 time.sleep(self.refresh_time)
@@ -447,12 +447,12 @@ class ActDriver(ActInterface):
                 continue
 
             state_str, arc_state_str = self._get_states(state)
-            logging.info(f"[bold]Job[/bold] - {self.job_name}")
-            logging.info(f"[bold]State[/bold] - {state_str} | [bold]Arcstate[/bold] - {arc_state_str}")
+            logging.info(f"Job - {self.job_name}")
+            logging.info(f"State - {state_str} | Arcstate - {arc_state_str}")
 
             if n_steps != 0:
                 finished_jobs = n_all_jobs - len(state)
-                logging.info(f"[bold]Progress:[/bold] {finished_jobs}/{n_all_jobs} | {finished_jobs / n_all_jobs:.2%}")
+                logging.info(f"Progress: {finished_jobs}/{n_all_jobs} | {finished_jobs / n_all_jobs:.2%}")
 
             run_return = self._run(state)
 
@@ -460,7 +460,7 @@ class ActDriver(ActInterface):
                 return None
 
             elapsed = time.perf_counter() - start_time
-            logging.info(f"[bold]Elapsed:[/bold] {str(datetime.timedelta(seconds=int(elapsed)))} - {n_steps} updates.")
+            logging.info(f"Elapsed: {str(datetime.timedelta(seconds=int(elapsed)))} - {n_steps} updates.")
 
             time.sleep(self.refresh_time)
             n_steps += 1

@@ -88,7 +88,7 @@ class ColumnarEventLoop:
         self.save_path = save_path
 
         if cut_flow and not os.environ.get("COLUMNAR_DISABLE_CUT_FLOW", "0") == "1":
-            logging.info("[yellow]Cut flow enabled![/yellow]")
+            logging.info("Cut flow enabled!")
             self.use_cut_flow = True
             self.cut_flow, self.time_flow = CutFlow(save_path), TimeFlow(save_path)
         else:
@@ -245,7 +245,7 @@ class ColumnarEventLoop:
         if mc_only and data_only:
             raise ValueError("Cannot run both MC and data only!")
 
-        logging.info("[red][bold]Running columnar event loop![/bold][red]")
+        logging.info("Running columnar event loop!")
 
         if mc_only:
             if self.mc_datasets is None:
@@ -264,7 +264,7 @@ class ColumnarEventLoop:
             self._iterate_dataloaders(self.mc_datasets, is_data=False)
             self._iterate_dataloaders(self.data_datasets, is_data=True)
 
-        logging.info("[red][bold]Done running columnar event loop![/bold][red]")
+        logging.info("Done running columnar event loop!")
 
         if self.fit_postprocessors:
             if self.postprocessors_graph is None:

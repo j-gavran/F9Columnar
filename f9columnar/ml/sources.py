@@ -1079,6 +1079,9 @@ class BaseSourcesBuilder(ABC):
             ab.add_processors(*self.extra_processors)
 
         graph, _ = ab.build()
+
+        logging.info(str(graph))
+
         # a training batch does not need the graph bookkeeping (event counts, timings, payloads)
         graph.collect_metadata = False
         return graph
@@ -1350,9 +1353,9 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
 
         if strategy == "proportional_to_size":
             logging.info(
-                "[yellow]CombinedSourcesBuilder: weight_strategy='proportional_to_size' requires per-source "
+                "CombinedSourcesBuilder: weight_strategy='proportional_to_size' requires per-source "
                 "event counts. Building each dataloader twice (first pass to measure sizes, then final "
-                "pass with size-proportional batch sizes).[/yellow]"
+                "pass with size-proportional batch sizes)."
             )
             placeholder_sizes = self._resolve_user_specified_or_default()
             for source in self.sources:
@@ -1360,8 +1363,8 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
 
             batch_sizes = self._resolve_batch_sizes()
             logging.info(
-                f"[yellow]CombinedSourcesBuilder: first pass complete (source_sizes={self._source_sizes}). "
-                f"Rebuilding with proportional batch sizes {batch_sizes}.[/yellow]"
+                f"CombinedSourcesBuilder: first pass complete (source_sizes={self._source_sizes}). "
+                f"Rebuilding with proportional batch sizes {batch_sizes}."
             )
             self._dataloaders.clear()
             for source in self.sources:
@@ -1372,8 +1375,8 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
                 self._build_one(source, batch_sizes[source.name])
 
         logging.info(
-            f"[green]CombinedSourcesBuilder: built {len(self._dataloaders)} sources with weight_strategy "
-            f"'{strategy}' (combined_mode '{self.config.mixing.combined_mode}').[/green]"
+            f"CombinedSourcesBuilder: built {len(self._dataloaders)} sources with weight_strategy "
+            f"'{strategy}' (combined_mode '{self.config.mixing.combined_mode}')."
         )
 
         if self.batch_mode == "unified":

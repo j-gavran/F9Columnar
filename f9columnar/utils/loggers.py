@@ -170,7 +170,7 @@ def timeit(unit: str = "s", repeat: int = 1) -> Callable:
 
             delta = (te - ts) * TIME_ENUM[unit]
 
-            logging.info(f"Function [b]{f.__name__}[/b] took {delta:.3f} {unit}.")
+            logging.info(f"Function {f.__name__} took {delta:.3f} {unit}.")
 
             return result
 
@@ -179,7 +179,7 @@ def timeit(unit: str = "s", repeat: int = 1) -> Callable:
     return decorator
 
 
-def get_progress(transient: bool = False) -> Progress:
+def get_progress(transient: bool = True) -> Progress:
     progress_columns = (
         SpinnerColumn(style="green"),
         TextColumn("[progress.description]{task.description}"),
@@ -209,7 +209,7 @@ class SpeedColumn(ProgressColumn):
         return Text(f"{speed:,.0f} {unit}", style="progress.data.speed")
 
 
-def get_progress_events(transient: bool = False) -> Progress:
+def get_progress_events(transient: bool = True) -> Progress:
     progress_columns = (
         SpinnerColumn(style="green"),
         TextColumn("[progress.description]{task.description}"),
@@ -243,4 +243,4 @@ def get_batch_progress() -> Progress:
         TextColumn("Elapsed:"),
         TimeElapsedColumn(),
     )
-    return Progress(*progress_columns, auto_refresh=True)
+    return Progress(*progress_columns, auto_refresh=True, transient=True)

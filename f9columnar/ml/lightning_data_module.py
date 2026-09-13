@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import copy
+import io
 import logging
 from pathlib import Path
 from typing import Any, Literal
 
 import lightning as L
 from lightning.pytorch.utilities.combined_loader import CombinedLoader
+from rich.console import Console
+from rich.panel import Panel
 
 from f9columnar.ml.sources import (
     CombinedSourcesBuilder,
@@ -152,6 +155,14 @@ class LightningCombinedSourcesDataModule(L.LightningDataModule):
 
     def _build_dataloader(self, stage: Stage) -> CombinedLoader:
         raw = self._stage_raw_config(stage)
+
+        names = [source.get("name", "unknown") for source in raw.get("sources", [])]
+        line = f"Creating {stage} dataloader for {self.dl_name!r} dataset from {len(names)} source(s): {names}."
+
+        buffer = io.StringIO()
+        Console(file=buffer, width=120, no_color=True).print(Panel.fit(line, border_style="blue"))
+        logging.info(buffer.getvalue().strip())
+
         builder = CombinedSourcesBuilder(raw, extra_processors=self.extra_processors)
 
         # the stage of a source that splits by path or by pile index, `paths_for_stage` reads it
@@ -196,15 +207,12 @@ class LightningCombinedSourcesDataModule(L.LightningDataModule):
         return None
 
     def train_dataloader(self) -> CombinedLoader:
-        logging.info("[green]Creating dataloader for stage: train.[/green]")
         return self._build_dataloader("train")
 
     def val_dataloader(self) -> CombinedLoader:
-        logging.info("[green]Creating dataloader for stage: val.[/green]")
         return self._build_dataloader("val")
 
     def test_dataloader(self) -> CombinedLoader:
-        logging.info("[green]Creating dataloader for stage: test.[/green]")
         return self._build_dataloader("test")
 
     # Lightning does not dispatch epoch hooks to DataModules (only to callbacks and the

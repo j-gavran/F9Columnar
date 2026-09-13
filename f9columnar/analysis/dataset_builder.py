@@ -619,7 +619,7 @@ class NtupleMergedPhysicsDataset:
             self.dataset_selection.append(dataset.dataset_selection)
             self.file_desc_dct.update(dataset.file_desc_dct)  # type: ignore[arg-type]
 
-        logging.info(f"[green]Merged {len(self.datasets)} datasets into {self.name} dataset![/green]")
+        logging.info(f"Merged {len(self.datasets)} datasets into {self.name} dataset!")
 
         # every dataset of a run gets the same options, so the first one gives them all
         self.dataloader_config = self.datasets[0].dataloader_config
@@ -894,7 +894,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
         return result_dfs if result_dfs else [df]
 
     def build_mc_datasets(self) -> list[NtupleMCDataset]:
-        logging.info("[green]Building MC datasets![/green]")
+        logging.info("Building MC datasets!")
 
         mc_df = self.rucio_df[self.rucio_df["is_data"] == False]
 
@@ -946,7 +946,7 @@ class NtupleDatasetBuilder(DatasetBuilder):
         return mc_datasets
 
     def build_data_datasets(self) -> list[NtupleDataDataset]:
-        logging.info("[green]Building data datasets![/green]")
+        logging.info("Building data datasets!")
 
         data_df = self.rucio_df[self.rucio_df["is_data"] == True]
 
@@ -989,22 +989,22 @@ class NtupleDatasetBuilder(DatasetBuilder):
         if dataloader_config is None:
             dataloader_config = {}
 
-        logging.info("[green]Setting up MC dataloaders![/green]")
+        logging.info("Setting up MC dataloaders!")
         for mc in self.mc_datasets:
             mc.setup_dataloader(**dataloader_config)
 
-        logging.info("[green]Setting up data dataloaders![/green]")
+        logging.info("Setting up data dataloaders!")
         for data in self.data_datasets:
             data.setup_dataloader(**dataloader_config)
 
         return self
 
     def init_dataloaders(self, processors: ProcessorsGraph | None = None) -> NtupleDatasetBuilder:
-        logging.info("[green]Initializing MC dataloaders![/green]")
+        logging.info("Initializing MC dataloaders!")
         for mc in self.mc_datasets:
             mc.init_dataloader(processors=processors)
 
-        logging.info("[green]Initializing data dataloaders![/green]")
+        logging.info("Initializing data dataloaders!")
         for data in self.data_datasets:
             data.init_dataloader(processors=processors)
 

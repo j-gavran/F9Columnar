@@ -508,12 +508,32 @@ class ProcessorsGraph:
         return self._worker_id
 
     def __str__(self) -> str:
-        str_output = "Processors Graph:\n"
+        nodes = self.topo_sorted or list(self.graph.nodes()) or list(self.processors)
+        if not nodes:
+            return "Processors graph: empty"
 
-        for edge in self.graph.edges():
-            str_output += f"{edge[0]} -> {edge[1]}\n"
+        edges = self.graph.number_of_edges()
+        counted = f"{len(nodes)} node{'' if len(nodes) == 1 else 's'}"
 
-        return str_output[:-1]
+        if self.graph.number_of_nodes() == 0:
+            return f"Processors graph ({counted}, not connected yet):\n  {', '.join(nodes)}"
+
+        one_chain = edges == len(nodes) - 1
+        for node in nodes:
+            if self.graph.out_degree(node) > 1 or self.graph.in_degree(node) > 1:
+                one_chain = False
+                break
+
+        if one_chain:
+            return f"Processors graph ({counted}):\n  " + " -> ".join(nodes)
+
+        width = max(len(node) for node in nodes)
+        lines = [f"Processors graph ({counted}, {edges} edges):"]
+        for node in nodes:
+            successors = list(self.graph.successors(node))
+            lines.append(f"  {node:<{width}} -> {', '.join(successors) if successors else '(end)'}")
+
+        return "\n".join(lines)
 
     def __repr__(self) -> str:
         return self.__str__()

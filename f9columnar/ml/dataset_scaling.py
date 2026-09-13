@@ -120,12 +120,15 @@ class DatasetScaler:
         self.numer_scalers: dict[str, NumericalFeatureScaler | None] = {}
         self.categ_scalers: dict[str, CategoricalFeatureScaler | None] = {}
 
+        width = max((len(repr(modality)) for modality in (field_kinds or {})), default=0)
+        lines = [f"DatasetScaler: saving scalers to {self.scaler_save_path}."]
+
         for modality, (numer, categ) in (field_kinds or {}).items():
             self.numer_fields[modality] = sorted(numer)
             self.categ_fields[modality] = sorted(categ)
-            logging.info(f"DatasetScaler: {modality!r} fits numerical={sorted(numer)}, categorical={sorted(categ)}.")
+            lines.append(f"  {modality!r:<{width}}  numerical={sorted(numer)}, categorical={sorted(categ)}")
 
-        logging.info(f"DatasetScaler: saving scalers to {self.scaler_save_path}.")
+        logging.info("\n".join(lines))
 
     def _classify_modality(self, modality: str, cols: dict[str, torch.Tensor]) -> tuple[list[str], list[str]]:
         if modality in self.numer_fields:
@@ -270,6 +273,8 @@ class DatasetScaler:
         self._save_all()
 
     def _save_all(self) -> None:
+        lines: list[str] = []
+
         for modality in self.numer_scalers:
             postfix = self._modality_postfix(modality)
             numer = self.numer_scalers[modality]
@@ -279,15 +284,15 @@ class DatasetScaler:
                 if not numer.is_fitted:
                     numer.force_fit()
                 numer_columns = self.numer_fields[modality]
-                logging.info(f"Saving numerical scaler [{postfix}]: {numer_columns}.")
+                lines.append(f"  [{postfix}] numerical: {numer_columns}")
                 numer.save(numer_columns, postfix=postfix, extra_hash=self.extra_hash)
 
             if categ is not None:
                 categ_columns = self.categ_fields[modality]
-                logging.info(f"Saving categorical scaler [{postfix}]: {categ_columns}.")
+                lines.append(f"  [{postfix}] categorical: {categ_columns}")
                 categ.save(categ_columns, postfix=postfix, extra_hash=self.extra_hash)
 
-        logging.info("[green]Done with feature scaling![/green]")
+        logging.info("\n".join([f"Done with feature scaling, saved {len(lines)} scaler(s):"] + lines))
 
 
 class MultiSourceDatasetScaler(StaticCombinedSourcesBuilder):
@@ -316,7 +321,7 @@ class MultiSourceDatasetScaler(StaticCombinedSourcesBuilder):
 
     def feature_scale(self) -> None:
         for source in self.sources_config.sources:
-            logging.info(f"[green]MultiSourceDatasetScaler: fitting source {source.name!r}.[/green]")
+            logging.info(f"MultiSourceDatasetScaler: fitting source {source.name!r}.")
 
             if source.collate_config is None:
                 raise ValueError(f"Source {source.name!r}: missing `collate` block!")
@@ -341,4 +346,4 @@ class MultiSourceDatasetScaler(StaticCombinedSourcesBuilder):
             )
             scaler.feature_scale()
 
-        logging.info("[green]MultiSourceDatasetScaler: done.[/green]")
+        logging.info("MultiSourceDatasetScaler: done.")

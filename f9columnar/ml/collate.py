@@ -565,15 +565,18 @@ class CollateConfig:
             strength=self.augmentation_strength,
         )
 
+        lines: list[str] = []
+        modality_entries: list[tuple[str, str]] = []
+
         global_phi = augmentator._global_phi_spec
         if global_phi is not None:
-            logging.info(f"Input augmentation: global phi_rotation over {global_phi.fields}.")
+            lines.append(f"  global phi_rotation over {global_phi.fields}")
 
         global_beam_flip = augmentator._global_beam_flip_spec
         if global_beam_flip is not None:
-            logging.info(
-                f"Input augmentation: global per-event beam_flip (prob={global_beam_flip.prob}) over "
-                f"eta {global_beam_flip.eta_fields} + phi {global_beam_flip.phi_fields}."
+            lines.append(
+                f"  global per-event beam_flip (prob={global_beam_flip.prob}) over "
+                f"eta {global_beam_flip.eta_fields} + phi {global_beam_flip.phi_fields}"
             )
 
         for modality, spec in per_modality_specs.items():
@@ -627,10 +630,13 @@ class CollateConfig:
 
             # phi_rotation and beam_flip are folded into the global summaries above
             if enabled:
-                joined = "; ".join(enabled)
-                logging.info(f"Input augmentation [{modality}]: {joined}.")
+                modality_entries.append((modality, "; ".join(enabled)))
 
-        logging.info(f"Input augmentation enabled (strength={self.augmentation_strength}).")
+        width = max((len(modality) for modality, _ in modality_entries), default=0)
+        for modality, joined in modality_entries:
+            lines.append(f"  [{modality:<{width}}] {joined}")
+
+        logging.info("\n".join([f"Input augmentation enabled (strength={self.augmentation_strength}):"] + lines))
 
         return augmentator
 

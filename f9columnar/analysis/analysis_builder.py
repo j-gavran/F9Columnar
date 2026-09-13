@@ -330,6 +330,8 @@ class AnalysisBuilder:
             (present only when the config's `connect` section includes a
             `postprocessors` key).
         """
+        logging.info("Building analysis processor graph from config...")
+
         # classify top-level config sections
         chain_sections: dict[str, dict[str, Any]] = {}
         connect_section_name: str | None = None
