@@ -186,3 +186,15 @@ act proxy
 ```
 
 At this point you are ready to use aCT.
+
+### ROOT (optional)
+
+ROOT is not a pip dependency. If you want to use ROOT, you need to install it separately and set the
+`COLUMNAR_ROOT_PATH` environment variable to point to the ROOT installation. For example:
+
+```shell
+export COLUMNAR_ROOT_PATH=/opt/root                          # the prefix of a binary distribution
+export COLUMNAR_ROOT_PATH=/usr/lib/python3.14/site-packages  # the package directory of a system ROOT
+```
+
+`f9columnar.utils.root_import.import_root()` imports only PyROOT from that path.
