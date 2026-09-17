@@ -61,6 +61,18 @@ uv sync
 
 Run the tests with `uv run pytest`.
 
+### ROOT (optional)
+
+ROOT is not a pip dependency. If you want to use ROOT, you need to install it separately and set the
+`COLUMNAR_ROOT_PATH` environment variable to point to the ROOT installation. For example:
+
+```shell
+export COLUMNAR_ROOT_PATH=/opt/root                          # the prefix of a binary distribution
+export COLUMNAR_ROOT_PATH=/usr/lib/python3.14/site-packages  # the package directory of a system ROOT
+```
+
+`f9columnar.utils.root_import.import_root()` imports only PyROOT from that path.
+
 ## Getting started
 
 The [examples](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/tree/main/examples) folder walks through the library step by step. The examples are self-contained, you do not need real data. Example 1 generates dummy ROOT files that the other examples use. The last example is the exception, it shows the grid workflow and needs a grid environment to run.

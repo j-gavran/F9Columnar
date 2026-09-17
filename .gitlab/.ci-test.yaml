@@ -2,6 +2,8 @@
 test:
   stage: test
   image: $CI_REGISTRY_IMAGE:latest
+  variables:
+    F9_REQUIRE_ROOT: "1"
   before_script:
     # Use the existing virtual environment from the Docker image
     - source /app/.venv/bin/activate
@@ -28,6 +30,7 @@ test:
         - tests/test_planner.py
         - tests/test_processors.py
         - tests/test_readers.py
+        - tests/test_root_import.py
         - tests/test_root_loading.py
         - tests/test_root_writer.py
         - tests/test_significance.py

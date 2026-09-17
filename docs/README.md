@@ -76,7 +76,7 @@ uv lock --upgrade
 
 ## Docker container
 
-A Docker container with the virtual environment that has all the required dependencies is built automatically by the GitLab CI. You can pull and run it with:
+A Docker container with the virtual environment that has all the required dependencies is built automatically by the GitLab CI. It is based on Ubuntu 26.04, whose Python 3.14 matches the official ROOT binary distribution installed in `/opt/root` (`COLUMNAR_ROOT_PATH` is set). You can pull and run it with:
 
 ```shell
 singularity exec docker://gitlab-registry.cern.ch/ijs-f9-ljubljana/f9columnar:latest bash
