@@ -1,11 +1,11 @@
 """Example 6b: the Lightning training of Example 6a, over HDF5 piles
 
-This example trains the same model as Example 6a, but it reads the HDF5 piles from Example 4
+This example trains the same model as Example 6a, but it reads the HDF5 piles from Example 4a
 instead of the ROOT files. Run examples 1, 4 and 3 first (the files, the piles, the processors).
 
 The piles are the better training input:
 
-- Example 4 already ran the processor chain, so the piles store `mll` and the filtered events.
+- Example 4a already ran the processor chain, so the piles store `mll` and the filtered events.
   No processors run here, the `processors` block is only the graph entry point.
 - The pile writer sorted the leptons by pT, so the leading lepton is the first slot of each
   event. The model takes it with the `cu_seqlens` offsets, no `LeadingLeptons` processor needed.
@@ -77,7 +77,7 @@ if __name__ == "__main__":
                 "stage_split_piles": {"train": 9, "val": 3},
                 "num_workers": 4,
             },
-            # the datasets of the pile, with the names of the `PileWriterProcessor` of Example 4
+            # the datasets of the pile, with the names of the `PileWriterProcessor` of Example 4a
             collate={
                 "modalities": {
                     "events": ["mll", "weight"],

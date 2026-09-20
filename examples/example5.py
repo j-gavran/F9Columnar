@@ -1,6 +1,6 @@
 """Example 5: one ML training loader from two sources
 
-This example reads the ROOT files from Example 1 and the HDF5 piles from Example 4 as two
+This example reads the ROOT files from Example 1 and the HDF5 piles from Example 4a as two
 sources of one loader. Run those two examples first (they make the files).
 
 A source is one dataset. It has its own files, reader and batch layout. The `SourcesConfigBuilder`
@@ -12,14 +12,14 @@ The `collate` block makes torch tensors from the arrays of a chunk:
 - A modality is a group of fields that go into one tensor, for example the electron columns.
 - The `events` modality holds the flat fields, one value for each event.
 - The `varlen` layout keeps a different number of particles in each event. The batch carries
-  the lengths. The pile reader removes the padding of Example 4 and gives the same layout.
+  the lengths. The pile reader removes the padding of Example 4a and gives the same layout.
 
 The `CombinedSourcesBuilder` builds one dataloader for each source and combines them into one
 loader. Each batch holds one sub-batch from each source, with the name of the source as its key.
 The builder also adds a `SourceIdProcessor` to each source. This processor writes the `id` of
 the source into its events.
 
-The two sources hold the same events. Example 4 wrote the piles after the processor chain of
+The two sources hold the same events. Example 4a wrote the piles after the processor chain of
 Example 3. Thus the `ntuples` source runs the same chain through its `processors` block, and the
 classes register with `extra_processors`. The piles store `mll` as a column. The ntuples compute
 it in the chain. The example fills one `mll` histogram for each source, over one full epoch.
@@ -72,7 +72,7 @@ if __name__ == "__main__":
                 },
                 "layout": "varlen",
             },
-            # the chain the piles of Example 4 were written with, so both sources hold the same events
+            # the chain the piles of Example 4a were written with, so both sources hold the same events
             processors={
                 "start_graph": {
                     "chain": ["CheckpointProcessor", "CutLeptons", "LeadingLeptons", "LeadingInvMass"],
@@ -86,14 +86,14 @@ if __name__ == "__main__":
         )
         .add_source(
             "piles",
-            # the HDF5 piles from Example 4, a pile reader needs no `step_size` (it reads one pile at a time)
+            # the HDF5 piles from Example 4a, a pile reader needs no `step_size` (it reads one pile at a time)
             data={
                 "reader": "piles",
                 "paths": [os.path.join(data_path, "hdf5", "p*.hdf5")],
                 "num_workers": 0,
             },
             # the datasets of the pile: `events` holds the flat columns, the jagged
-            # groups keep the names from the `PileWriterProcessor` of Example 4
+            # groups keep the names from the `PileWriterProcessor` of Example 4a
             collate={
                 "modalities": {
                     "events": ["mll", "weight"],

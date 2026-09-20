@@ -196,6 +196,8 @@ class PileWriterProcessor(Processor):
         enforce_varlen_max_length: bool = False,
         valid: bool | dict[str, tuple[str, list[int]]] | None = None,
         extra_metadata: dict[str, Any] | None = None,
+        kfolds_modulo: int | None = None,
+        kfolds_field: str | None = None,
         **pile_kwargs: Any,
     ) -> None:
         """HDF5 writer for physics objects. It supports both flat and jagged arrays.
@@ -270,6 +272,11 @@ class PileWriterProcessor(Processor):
         extra_metadata : dict[str, Any] | None, optional
             Additional metadata entries to merge into the HDF5 metadata. Useful for persisting auxiliary information
             so it can be recovered by downstream consumers.
+        kfolds_modulo : int | None, optional
+            Number of folds. An event goes to the fold `arrays[kfolds_field] % kfolds_modulo`, into a
+            `fold_{k}` subdirectory of `output_files_path`. Must be 2 or more. Give it with `kfolds_field`.
+        kfolds_field : str | None, optional
+            Flat field that gives the fold of an event, for example the event number. Give it with `kfolds_modulo`.
         **pile_kwargs : Any
             Additional keyword arguments to be passed to the h5py.File.create_dataset method.
         """
@@ -318,6 +325,15 @@ class PileWriterProcessor(Processor):
         self.enforce_varlen_max_length = enforce_varlen_max_length
         self.extra_metadata = extra_metadata
 
+        if (kfolds_modulo is None) != (kfolds_field is None):
+            raise ValueError("kfolds_modulo and kfolds_field must be provided together.")
+
+        if kfolds_modulo is not None and kfolds_modulo < 2:
+            raise ValueError("kfolds_modulo must be 2 or more.")
+
+        self.kfolds_modulo = 0 if kfolds_modulo is None else kfolds_modulo
+        self.kfolds_field = kfolds_field
+
         self.valid = valid
         self._valid_ref_column: dict[str, str] = {}
 
@@ -340,7 +356,8 @@ class PileWriterProcessor(Processor):
         self.pile_kwargs = pile_kwargs
 
         self.object_info_dct: dict[str, dict[str, int]] = {}
-        self.object_piles_info_dct: dict[str, dict[int, dict[str, int]]] = {}
+        # kfold index -> dataset name -> pile index -> write offsets of that pile
+        self.k_object_piles_info_dct: dict[int, dict[str, dict[int, dict[str, int]]]] = {}
 
         self.object_column_names_dct: dict[str, list[str]] = {}
 
@@ -348,7 +365,7 @@ class PileWriterProcessor(Processor):
         self.max_lengths: dict[str, int] = {}
         self.sort_by_variable: dict[str, str | None] = {}
 
-        self.writers: list[ArraysPileWriter] = []
+        self.k_writers: dict[int, list[ArraysPileWriter]] = {}
 
         if flat_column_names is not None:
             self.write_flat = True
@@ -370,11 +387,27 @@ class PileWriterProcessor(Processor):
 
         self.flat_column_names, self.jagged_column_names = flat_column_names, jagged_column_names
 
-        self._pile_deque: deque[int] | None = None
+        # kfold index -> the pile rotation of that fold
+        self._pile_deques: dict[int, deque[int]] = {}
 
         self._has_piles_lst = False
-        self._created_datasets = False
         self._current_pile_idx = 0
+
+        self._use_kfolds = kfolds_modulo is not None
+        self._k_created_datasets: dict[int, bool] = {}
+        if self._use_kfolds:
+            logging.info(f"Using k-folds with modulo {kfolds_modulo} and field {kfolds_field}.")
+            for k in range(self.kfolds_modulo):
+                self._k_created_datasets[k] = False
+                self.k_object_piles_info_dct[k] = {}
+                self.k_writers[k] = []
+                os.makedirs(os.path.join(self.output_files_path, f"fold_{k}"), exist_ok=True)
+        else:
+            self._k_created_datasets[0] = False
+            self.k_object_piles_info_dct[0] = {}
+            self.k_writers[0] = []
+
+        self._current_kfold_idx: int = 0
 
         self._worker_id: int
         self._current_dataset_name: str
@@ -388,7 +421,8 @@ class PileWriterProcessor(Processor):
         self._piles_lst = [int(i) for i in piles_lst_split[worker_id]]
 
         if self.pile_assignment == "deque":
-            self._pile_deque = deque(range(len(self._piles_lst)))
+            for kfold_idx in self.k_writers:
+                self._pile_deques[kfold_idx] = deque(range(len(self._piles_lst)))
 
         self._worker_id = worker_id
         self._has_piles_lst = True
@@ -534,7 +568,7 @@ class PileWriterProcessor(Processor):
         rows = HDF5_CHUNK_TARGET_BYTES // max(int(row_nbytes), 1)
         return max(HDF5_CHUNK_MIN_ROWS, min(HDF5_CHUNK_MAX_ROWS, rows))
 
-    def _create_events_datasets(self, dtype: np.dtype) -> dict[str, Any]:
+    def _create_events_datasets(self, dtype: np.dtype, kfold_idx: int) -> dict[str, Any]:
         if self.flat_column_names is None:
             raise RuntimeError("Flat column names must be provided for event datasets!")
 
@@ -542,10 +576,15 @@ class PileWriterProcessor(Processor):
         metadata: dict[str, Any] = {}
 
         for i in self._piles_lst:
-            file_name = os.path.join(self.output_files_path, f"p{i}.hdf5")
+            if self._use_kfolds:
+                file_name = os.path.join(self.output_files_path, f"fold_{kfold_idx}", f"p{i}.hdf5")
+            else:
+                file_name = os.path.join(self.output_files_path, f"p{i}.hdf5")
+
             writers.append(ArraysPileWriter(file_name))
 
-        self.object_piles_info_dct["events"] = {}
+        piles_info = self.k_object_piles_info_dct[kfold_idx]
+        piles_info["events"] = {}
 
         for p, w in zip(self._piles_lst, writers):
             existing_size = None
@@ -555,7 +594,7 @@ class PileWriterProcessor(Processor):
                     existing_size = f["events"].shape[0] if "events" in f else None
 
             if existing_size is not None:
-                self.object_piles_info_dct["events"][p] = {
+                piles_info["events"][p] = {
                     "current_idx": existing_size,
                     "current_shape": existing_size,
                 }
@@ -570,7 +609,7 @@ class PileWriterProcessor(Processor):
                     dtype=dtype,
                     **self.pile_kwargs,
                 )
-                self.object_piles_info_dct["events"][p] = {
+                piles_info["events"][p] = {
                     "current_idx": 0,
                     "current_shape": 0,
                 }
@@ -580,32 +619,37 @@ class PileWriterProcessor(Processor):
 
         self.object_column_names_dct["events"] = self.flat_column_names
 
-        self.writers = writers
+        self.k_writers[kfold_idx] = writers
 
         return metadata
 
-    def _create_jagged_datasets(self, dtype: dict[str, np.dtype]) -> dict[str, Any]:
+    def _create_jagged_datasets(self, dtype: dict[str, np.dtype], kfold_idx: int) -> dict[str, Any]:
         if self.jagged_column_names is None:
             raise RuntimeError("Jagged column names must be provided for jagged datasets!")
 
         metadata: dict[str, Any] = {}
+        piles_info = self.k_object_piles_info_dct[kfold_idx]
 
-        if len(self.writers) == 0:
+        if len(self.k_writers[kfold_idx]) == 0:
             has_writers = False
             writers: list[ArraysPileWriter] = []
         else:
             has_writers = True
-            writers = self.writers
+            writers = self.k_writers[kfold_idx]
 
         for i, (physics_object_name, physics_object_column_names) in enumerate(self.jagged_column_names.items()):
             if i == 0 and not has_writers:
                 for p in self._piles_lst:
-                    file_name = os.path.join(self.output_files_path, f"p{p}.hdf5")
+                    if self._use_kfolds:
+                        file_name = os.path.join(self.output_files_path, f"fold_{kfold_idx}", f"p{p}.hdf5")
+                    else:
+                        file_name = os.path.join(self.output_files_path, f"p{p}.hdf5")
+
                     writers.append(ArraysPileWriter(file_name))
 
             physics_object_dtype = dtype[physics_object_name]
 
-            self.object_piles_info_dct[physics_object_name] = {}
+            piles_info[physics_object_name] = {}
 
             culens_name = f"{physics_object_name}_culens"
 
@@ -629,12 +673,13 @@ class PileWriterProcessor(Processor):
                     if self.varlen:
                         with h5py.File(w.file_path, "r") as f:
                             existing_culens_size = f[culens_name].shape[0]
+
                         pile_info["packed_current_idx"] = existing_size
                         pile_info["packed_current_shape"] = existing_size
                         pile_info["culens_current_idx"] = existing_culens_size
                         pile_info["culens_current_shape"] = existing_culens_size
 
-                    self.object_piles_info_dct[physics_object_name][p] = pile_info
+                    piles_info[physics_object_name][p] = pile_info
                 else:
                     # never "w" over a pile this run is appending to, that would drop what is in it
                     keep = has_writers or i != 0 or (self.append and os.path.isfile(w.file_path))
@@ -662,7 +707,7 @@ class PileWriterProcessor(Processor):
                         )
                         # Write the leading zero of the cumulative index
                         w.add_array(np.zeros(1, dtype=np.int64), culens_name, idx=(0, 1))
-                        self.object_piles_info_dct[physics_object_name][p] = {
+                        piles_info[physics_object_name][p] = {
                             "current_idx": 0,
                             "current_shape": 0,
                             "packed_current_idx": 0,
@@ -681,7 +726,7 @@ class PileWriterProcessor(Processor):
                             dtype=physics_object_dtype,
                             **self.pile_kwargs,
                         )
-                        self.object_piles_info_dct[physics_object_name][p] = {
+                        piles_info[physics_object_name][p] = {
                             "current_idx": 0,
                             "current_shape": 0,
                         }
@@ -693,7 +738,7 @@ class PileWriterProcessor(Processor):
             self.object_column_names_dct[physics_object_name] = physics_object_column_names
 
         if not has_writers:
-            self.writers = writers
+            self.k_writers[kfold_idx] = writers
 
         return metadata
 
@@ -805,23 +850,30 @@ class PileWriterProcessor(Processor):
 
         return packed_arrays, cu_seqlens
 
-    def _get_deque_pile_idx(self) -> int:
-        if self.pile_assignment == "deque":
-            if self._pile_deque is None:
-                raise RuntimeError("Pile deque is not initialized!")
-
-            idx = self._pile_deque[0]
-            self._pile_deque.rotate(-1)
-            return idx
-        else:
+    def _get_deque_pile_idx(self, kfold_idx: int) -> int:
+        if self.pile_assignment != "deque":
             raise RuntimeError(f"Pile assignment method {self.pile_assignment} not recognized!")
 
+        pile_deque = self._pile_deques.get(kfold_idx, None)
+        if pile_deque is None:
+            raise RuntimeError(f"Pile deque of fold {kfold_idx} is not initialized!")
+
+        idx = pile_deque[0]
+        pile_deque.rotate(-1)
+        return idx
+
+    @property
+    def current_pile_info(self) -> dict[str, int]:
+        """Write offsets of the pile, the dataset and the fold that `_write_object_arrays` is writing."""
+        piles_info = self.k_object_piles_info_dct[self._current_kfold_idx]
+        return piles_info[self._current_dataset_name][self.current_pile_idx]
+
     def set_current_idx(self, value: int) -> None:
-        self.object_piles_info_dct[self._current_dataset_name][self.current_pile_idx]["current_idx"] = value
+        self.current_pile_info["current_idx"] = value
         return None
 
     def set_current_shape(self, value: int) -> None:
-        self.object_piles_info_dct[self._current_dataset_name][self.current_pile_idx]["current_shape"] = value
+        self.current_pile_info["current_shape"] = value
         return None
 
     def set_current_pile_idx(self, value: int) -> None:
@@ -830,11 +882,11 @@ class PileWriterProcessor(Processor):
 
     @property
     def current_idx(self) -> int:
-        return self.object_piles_info_dct[self._current_dataset_name][self.current_pile_idx]["current_idx"]
+        return self.current_pile_info["current_idx"]
 
     @property
     def current_shape(self) -> int:
-        return self.object_piles_info_dct[self._current_dataset_name][self.current_pile_idx]["current_shape"]
+        return self.current_pile_info["current_shape"]
 
     @property
     def current_pile_idx(self) -> int:
@@ -848,30 +900,32 @@ class PileWriterProcessor(Processor):
         pile_idx_lst: list[int],
         custom_chunk_shape: int | None = None,
         is_flat: bool = True,
+        kfold_idx: int = 0,
     ) -> None:
         self._current_dataset_name = dataset_name
+        self._current_kfold_idx = kfold_idx
 
-        if not self._created_datasets:
+        if not self._k_created_datasets[kfold_idx]:
             self._writers_with_new_datasets: set[str] = set()
 
             if self.write_flat:
                 flat_dtypes = self._get_flat_dtypes(arrays)
-                events_metadata = self._create_events_datasets(flat_dtypes)
+                events_metadata = self._create_events_datasets(flat_dtypes, kfold_idx)
             else:
                 events_metadata = {}
 
             if self.write_jagged:
                 jagged_dtypes = self._get_jagged_dtypes(arrays)
-                jagged_metadata = self._create_jagged_datasets(jagged_dtypes)
+                jagged_metadata = self._create_jagged_datasets(jagged_dtypes, kfold_idx)
             else:
                 jagged_metadata = {}
 
-            for w in self.writers:
+            for w in self.k_writers[kfold_idx]:
                 if w.file_path in self._writers_with_new_datasets:
                     metadata = self._make_metadata(events_metadata, jagged_metadata)
                     w.add_metadata(metadata)
 
-            self._created_datasets = True
+            self._k_created_datasets[kfold_idx] = True
 
         is_varlen = not is_flat and self.varlen
 
@@ -896,8 +950,8 @@ class PileWriterProcessor(Processor):
             real_idx = pile_idx_lst[i]
             self.set_current_pile_idx(real_idx)
 
-            writer = self.writers[real_idx]
-            pile_info = self.object_piles_info_dct[self._current_dataset_name][self.current_pile_idx]
+            writer = self.k_writers[kfold_idx][real_idx]
+            pile_info = self.current_pile_info
 
             if is_varlen:
                 packed_start = int(cu_seqlens[chunk_array_idx[0]])
@@ -1003,6 +1057,28 @@ class PileWriterProcessor(Processor):
         arrays[f"_valid_{obj_name}"] = valid_jagged
         return arrays
 
+    def _get_kfolds_values(self, arrays: ak.Array) -> np.ndarray:
+        """The fold field of every event, checked to give each event exactly one fold."""
+        if self.kfolds_field not in arrays.fields:
+            raise RuntimeError(f"kfolds_field '{self.kfolds_field}' not found in arrays.")
+
+        kfolds_field_array = arrays[self.kfolds_field]
+
+        if kfolds_field_array.ndim != 1:
+            raise RuntimeError(f"kfolds_field '{self.kfolds_field}' must be flat, one value for each event.")
+
+        kfolds_values = ak.to_numpy(kfolds_field_array)
+
+        if np.ma.isMaskedArray(kfolds_values):
+            raise RuntimeError(f"kfolds_field '{self.kfolds_field}' holds missing values, no fold takes them.")
+
+        if not np.issubdtype(kfolds_values.dtype, np.integer):
+            raise RuntimeError(
+                f"kfolds_field '{self.kfolds_field}' has dtype {kfolds_values.dtype}, it must be an integer."
+            )
+
+        return kfolds_values
+
     def run(self, arrays: ak.Array | None) -> dict[str, ak.Array | None]:
         if arrays is None or len(arrays) == 0:
             return {"arrays": arrays}
@@ -1013,38 +1089,58 @@ class PileWriterProcessor(Processor):
         custom_chunk_shape: int | None = None
 
         if self.custom_chunk_shape_dct is not None:
-            for k in self.custom_chunk_shape_dct.keys():
-                if k in self.reports["file"]:  # type: ignore[index]
-                    custom_chunk_shape = self.custom_chunk_shape_dct[k]
+            for c in self.custom_chunk_shape_dct.keys():
+                if c in self.reports["file"]:  # type: ignore[index]
+                    custom_chunk_shape = self.custom_chunk_shape_dct[c]
                     break
 
         _chunk_shape = custom_chunk_shape if custom_chunk_shape is not None else self.chunk_shape
-        n_add_iters = (len(arrays) + _chunk_shape - 1) // _chunk_shape
-
-        if self.pile_assignment == "random":
-            pile_idx_lst = np.random.randint(0, len(self._piles_lst), size=n_add_iters).tolist()
-        else:
-            pile_idx_lst = [self._get_deque_pile_idx() for _ in range(n_add_iters)]
 
         if self.valid:
             for physics_object_name in self._valid_ref_column:
                 arrays = self._set_valid_field(arrays, physics_object_name)
 
-        for physics_object_name, physics_object_column_names in self.object_column_names_dct.items():
-            self._write_object_arrays(
-                arrays,
-                dataset_name=physics_object_name,
-                column_names=physics_object_column_names,
-                pile_idx_lst=pile_idx_lst,
-                custom_chunk_shape=custom_chunk_shape,
-                is_flat=(physics_object_name == "events"),
-            )
+        kfold_arrays_lst: list[tuple[int, ak.Array]] = []
 
-        for writer in self.writers:
-            writer._flush_write_handle()
+        if self._use_kfolds:
+            kfolds_values = self._get_kfolds_values(arrays)
+
+            for kfold_idx in range(self.kfolds_modulo):
+                kfold_mask = kfolds_values % self.kfolds_modulo == kfold_idx
+                kfold_arrays_lst.append((kfold_idx, arrays[kfold_mask]))
+        else:
+            kfold_arrays_lst.append((0, arrays))
+
+        for kfold_idx, kfold_arrays in kfold_arrays_lst:
+            if len(kfold_arrays) == 0:
+                continue
+
+            # one assignment per fold, of the length that fold needs, shared by all of its objects
+            n_add_iters = (len(kfold_arrays) + _chunk_shape - 1) // _chunk_shape
+
+            if self.pile_assignment == "random":
+                pile_idx_lst = np.random.randint(0, len(self._piles_lst), size=n_add_iters).tolist()
+            else:
+                pile_idx_lst = [self._get_deque_pile_idx(kfold_idx) for _ in range(n_add_iters)]
+
+            for physics_object_name, physics_object_column_names in self.object_column_names_dct.items():
+                self._write_object_arrays(
+                    kfold_arrays,
+                    dataset_name=physics_object_name,
+                    column_names=physics_object_column_names,
+                    pile_idx_lst=pile_idx_lst,
+                    custom_chunk_shape=custom_chunk_shape,
+                    is_flat=(physics_object_name == "events"),
+                    kfold_idx=kfold_idx,
+                )
+
+        for writers in self.k_writers.values():
+            for writer in writers:
+                writer._flush_write_handle()
 
         return {"arrays": arrays}
 
     def close(self) -> None:
-        for writer in self.writers:
-            writer._close_write_handle()
+        for writers in self.k_writers.values():
+            for writer in writers:
+                writer._close_write_handle()

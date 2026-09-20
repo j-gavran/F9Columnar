@@ -122,7 +122,7 @@ class MllRegressor(L.LightningModule):
 
 
 if __name__ == "__main__":
-    # note that we could also use the hdf5 piles dataset of Example 4, the model and training loop are the same
+    # note that we could also use the hdf5 piles dataset of Example 4a, the model and training loop are the same
     # hdf5 piles would be more optimial since they are already shuffled, packed and have mll saved, but this example
     # shows how to read ROOT files directly, see example6b
     config = (

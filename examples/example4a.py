@@ -1,4 +1,4 @@
-"""Example 4: converting ROOT files into HDF5 piles used for ML training
+"""Example 4a: converting ROOT files into HDF5 piles used for ML training
 
 A ROOT file is not a good input for the training of a machine learning model. The model reads the events
 many times and in a random order. This example reads the dummy ROOT files from Example 1 and writes the
@@ -23,6 +23,8 @@ solves this problem with these parameters:
 
 Set `varlen` to True if you do not want the padding. Then the writer keeps the lists in a packed dataset
 and saves the length of each list.
+
+Example 4b writes the same piles, but it divides them into k folds for a cross validation.
 
 """
 

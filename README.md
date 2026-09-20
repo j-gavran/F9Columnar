@@ -68,7 +68,7 @@ The [examples](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/tree/main/ex
 1. [Making dummy ROOT inputs](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/blob/main/examples/example1.py)
 2. [Basic data loading and histogramming with awkward arrays](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/blob/main/examples/example2.py)
 3. [Data loading and processing with a processor graph](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/blob/main/examples/example3.py)
-4. [Converting ROOT files into HDF5 piles used for ML training](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/blob/main/examples/example4.py)
+4. Converting ROOT files into HDF5 piles used for ML training, [in one set of piles](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/blob/main/examples/example4a.py) and [in k folds](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/blob/main/examples/example4b.py)
 5. [One ML training loader from two sources](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/blob/main/examples/example5.py)
 6. A Lightning training loop over [partitioned ROOT files](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/blob/main/examples/example6a.py) and over [HDF5 piles](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/blob/main/examples/example6b.py)
 7. [Inference on the trained model with the inference server](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar/-/blob/main/examples/example7.py)
