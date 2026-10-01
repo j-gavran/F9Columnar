@@ -896,7 +896,8 @@ class PileChunkReader(ChunkReader):
     Parameters
     ----------
     modalities : dict[str, list[str]]
-        `{dataset: [field, ...]}`, the datasets and the fields to read.
+        `{modality: [field, ...]}`, the fields to read. A modality is a dataset of the pile. A modality
+        with no dataset of its own, an event token for example, reads its fields from `events`.
     varlen : bool
         `True` if the piles are packed, `False` if they are padded.
     pad_values : dict[str, float] or float or None
@@ -927,6 +928,7 @@ class PileChunkReader(ChunkReader):
         self.pad_values = pad_values
 
         self._file: h5py.File | None = None
+        self._datasets: dict[str, list[str]] = {}
         self._available_fields: dict[str, set[str]] = {}
         self._is_flat: dict[str, bool] = {}
 
@@ -956,8 +958,22 @@ class PileChunkReader(ChunkReader):
         self._path = locator
         self._file = h5py.File(locator, "r")
 
+        # the fields to read from each dataset of this pile
+        self._datasets = {}
+        for modality, fields in self.modalities.items():
+            dataset = modality
+            if modality not in self._file and "events" in self._file:
+                dataset = "events"
+
+            if dataset not in self._datasets:
+                self._datasets[dataset] = []
+
+            for field in fields:
+                if field not in self._datasets[dataset]:
+                    self._datasets[dataset].append(field)
+
         self._available_fields, self._is_flat = {}, {}
-        for dataset in self.modalities:
+        for dataset in self._datasets:
             if dataset in self._file and self._file[dataset].dtype.names is not None:
                 self._available_fields[dataset] = set(self._file[dataset].dtype.names)
                 # a flat modality is one row per event, a jagged one is packed or padded
@@ -978,7 +994,7 @@ class PileChunkReader(ChunkReader):
     def _fields(self, dataset: str) -> list[str]:
         """The wanted fields that the pile contains."""
         available = self._available_fields.get(dataset, set())
-        return [field for field in self.modalities.get(dataset, []) if field in available]
+        return [field for field in self._datasets.get(dataset, []) if field in available]
 
     def _read_flat(self, dataset: str, rows: slice) -> dict[str, np.ndarray]:
         fields = self._fields(dataset)
@@ -1041,7 +1057,7 @@ class PileChunkReader(ChunkReader):
         rows = slice(start, stop)
 
         columns: dict[str, np.ndarray | ak.Array] = {}
-        for dataset in self.modalities:
+        for dataset in self._datasets:
             if dataset not in self._file:
                 continue
 

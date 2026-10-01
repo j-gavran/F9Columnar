@@ -347,6 +347,18 @@ class TestPileChunkReaderVarlen:
         expected_objects = int(culens[1 + window] - culens[1])
         assert len(ak.flatten(arrays["el_pt"], axis=1)) == expected_objects
 
+    def test_modality_without_dataset_reads_events(self, varlen_hdf5_files: list[str]) -> None:
+        with h5py.File(varlen_hdf5_files[0], "r") as f:
+            n_events = f["events"].shape[0]
+            expected = f["events"]["generator_weight"][:]
+
+        # an event token has no dataset of its own, its fields are in `events`
+        modalities = {"events": ["run_number"], "weight_token": ["generator_weight"], "el": ["el_pt"]}
+        arrays = _read_pile(varlen_hdf5_files[0], modalities, True, 0, n_events)
+
+        assert set(arrays.fields) == {"run_number", "generator_weight", "el_pt"}
+        np.testing.assert_array_equal(ak.to_numpy(arrays["generator_weight"]), expected)
+
 
 class TestPileChunkReaderPadded:
     def test_padded_to_jagged_drops_pad_slots(self, padded_hdf5_files: list[str]) -> None:
