@@ -1,6 +1,24 @@
 from dataclasses import dataclass
 
+from matplotlib.colors import is_color_like
 from plothist import get_color_palette
+
+# Okabe-Ito palette without black
+ATLAS_CVD_COLORS = [
+    "AtlasCvdVermilion",
+    "AtlasCvdSkyBlue",
+    "AtlasCvdOrange",
+    "AtlasCvdYellow",
+    "AtlasCvdBluishGreen",
+    "AtlasCvdReddishPurple",
+    "AtlasCvdBlue",
+    # extra
+    "AtlasCvdGray",  # Paul Tol pale grey
+    "AtlasCvdPurple",  # IBM Carbon
+    "AtlasCvdRed",  # matplotlib tab10
+    "AtlasCvdBrown",  # ColorBrewer Set1
+    "AtlasCvdPink",  # matplotlib tab20
+]
 
 
 @dataclass
@@ -59,6 +77,23 @@ def get_color(name: str) -> Color:
 def get_uniform_color(name: str, n) -> UniformColor:
     color_palette = get_color_palette(name, n)
     return UniformColor(name, [Color(name=f"{name}_{i}", rgb_value=color) for i, color in enumerate(color_palette)])
+
+
+def get_atlas_cvd_colors() -> UniformColor:
+    """The colours of `ATLAS_CVD_COLORS`, in their order."""
+    colors = []
+    for name in ATLAS_CVD_COLORS:
+        colors.append(get_color(name))
+
+    return UniformColor("AtlasCvd", colors)
+
+
+def resolve_color(color: str) -> str:
+    """A Matplotlib colour unchanged, else the hex value of a name of `get_color`."""
+    if is_color_like(color):
+        return color
+
+    return get_color(color).hex
 
 
 def switch_on_color(name: str) -> Color:
@@ -181,6 +216,30 @@ def switch_on_color(name: str) -> Color:
             return Color(name, rgb_value=(185 / 255, 172 / 255, 112 / 255))
         case "AtlasCyanDarker":
             return Color(name, rgb_value=(134 / 255, 200 / 255, 221 / 255))
+        case "AtlasCvdVermilion":
+            return Color(name, hex_value="#d55e00")
+        case "AtlasCvdSkyBlue":
+            return Color(name, hex_value="#56b4e9")
+        case "AtlasCvdOrange":
+            return Color(name, hex_value="#e69f00")
+        case "AtlasCvdYellow":
+            return Color(name, hex_value="#f0e442")
+        case "AtlasCvdBluishGreen":
+            return Color(name, hex_value="#009e73")
+        case "AtlasCvdReddishPurple":
+            return Color(name, hex_value="#cc79a7")
+        case "AtlasCvdBlue":
+            return Color(name, hex_value="#0072b2")
+        case "AtlasCvdGray":
+            return Color(name, hex_value="#dddddd")
+        case "AtlasCvdPurple":
+            return Color(name, hex_value="#a56eff")
+        case "AtlasCvdRed":
+            return Color(name, hex_value="#d62728")
+        case "AtlasCvdBrown":
+            return Color(name, hex_value="#a65628")
+        case "AtlasCvdPink":
+            return Color(name, hex_value="#f7b6d2")
         case "MicroCvdPurple1":
             return Color(name, rgb_value=(239 / 255, 182 / 255, 214 / 255))
         case "MicroCvdPurple2":

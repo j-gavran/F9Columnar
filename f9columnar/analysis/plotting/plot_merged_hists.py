@@ -7,9 +7,11 @@ import numpy as np
 from matplotlib.backends.backend_pdf import PdfPages
 from mpl_toolkits.axes_grid1 import Divider, Size
 from plothist import plot_data_model_comparison, plot_hist, plot_model
+from rich.progress import Progress
 
 from f9columnar.analysis.config.analysis_config import PlotConfig, PlottingConfig
 from f9columnar.analysis.merge_hists import MergedHistsBuilder
+from f9columnar.analysis.plotting.colors import resolve_color
 from f9columnar.analysis.plotting.labels import switch_on_label
 from f9columnar.analysis.plotting.variables import switch_on_variable
 from f9columnar.analysis.significance import Significance
@@ -20,8 +22,31 @@ ZMode = Literal["integrated", "per_bin"]
 
 
 class MergedHistsPlotter:
-    def __init__(self, builder: MergedHistsBuilder) -> None:
+    def __init__(
+        self,
+        builder: MergedHistsBuilder,
+        labels: dict[str, str] | None = None,
+        colors: dict[str, str] | None = None,
+    ) -> None:
+        """`labels` and `colors` are keyed by the stack, signal and data entries, and win over `switch_on_label`."""
         self.builder = builder
+        self.labels = dict(labels or {})
+        self.colors = dict(colors or {})
+
+    def _label(self, name: str) -> str:
+        """The legend name of an entry: the custom one, else the one of `switch_on_label`."""
+        if name in self.labels:
+            return self.labels[name]
+
+        return switch_on_label(name).latex_name
+
+    def _color(self, name: str) -> str | None:
+        """The colour of an entry: the custom one, else the one of `switch_on_label`, which can be `None`. A custom
+        colour can be a name of `get_color`."""
+        if name in self.colors:
+            return resolve_color(self.colors[name])
+
+        return switch_on_label(name).color
 
     @staticmethod
     def _fix_main_panel_size(
@@ -392,10 +417,9 @@ class MergedHistsPlotter:
             mc_labels: list[str] = []
             mc_colors: list[str] = []
             for name in mc_names:
-                label = switch_on_label(name)
-                mc_labels.append(label.latex_name)
+                mc_labels.append(self._label(name))
 
-                color = label.color
+                color = self._color(name)
                 if color is None:
                     color = "C" + str(len(mc_colors))
                 mc_colors.append(color)
@@ -408,6 +432,7 @@ class MergedHistsPlotter:
                 stacked_colors=mc_colors,
                 xlabel=xlabel,
                 ylabel=ylabel,
+                data_label=self.labels.get("data", "Data"),
                 data_uncertainty_type="symmetrical",
             )
 
@@ -448,7 +473,7 @@ class MergedHistsPlotter:
                 data_hists["data"],
                 ax=ax,
                 color="black",
-                label="Data",
+                label=self.labels.get("data", "Data"),
                 histtype="errorbar",
             )
             ax.set_xlabel(plot_config.xlabel if plot_config.xlabel is not None else "Data")
@@ -457,7 +482,7 @@ class MergedHistsPlotter:
         if has_signal:
             signal_colors: dict[str, str] = {}
             for i, signal_name in enumerate(signals_hists.keys()):
-                color = switch_on_label(signal_name).color
+                color = self._color(signal_name)
                 signal_colors[signal_name] = color if color is not None else f"C{i}"
 
             if not has_mc:
@@ -466,9 +491,7 @@ class MergedHistsPlotter:
                 ax.set_ylabel(ylabel)
 
             for signal_key, signal_hist in signals_hists.items():
-                signal_label = switch_on_label(signal_key)
-
-                signal_name = signal_label.latex_name
+                signal_name = self._label(signal_key)
                 signal_color = signal_colors[signal_key]
 
                 plot_hist(
@@ -685,7 +708,7 @@ class MergedHistsPlotter:
                 z_disp = z / scale
                 z_unc_disp = z_unc / scale
 
-                s_label = switch_on_label(signal_name).latex_name
+                s_label = self._label(signal_name)
                 significance_lines.append(rf"Z({s_label}) = {z_disp:.3f} $\pm$ {z_unc_disp:.3f}")
 
                 if z <= 0.0:
@@ -830,6 +853,7 @@ class MergedHistsPlotter:
         neff_threshold: float | None = None,
         sb_threshold: float | None = None,
         save_path: str | None = None,
+        progress: Progress | None = None,
     ) -> str:
         """Plot multiple variables with their respective configurations.
 
@@ -874,6 +898,9 @@ class MergedHistsPlotter:
             combined with neff_threshold, bins are merged until both hold.
         save_path : str | None, optional
             Path to save PDF file with all plots. If None, plots are not saved.
+        progress : Progress | None, optional
+            A running progress display of the caller. The bar of the plots goes below its bars and is removed
+            at the end. If None, the plots get their own progress display.
         """
         if save_path is None:
             raise ValueError("save_path must be provided for multi_plot!")
@@ -894,8 +921,11 @@ class MergedHistsPlotter:
         if len(variables) == 0:
             raise ValueError("No variables defined in plotting config to plot!")
 
-        progress = get_progress()
-        progress.start()
+        own_progress = progress is None
+        if progress is None:
+            progress = get_progress()
+            progress.start()
+
         task = progress.add_task("Creating plots", total=len(variables))
 
         multi_yields_str = ""
@@ -933,7 +963,10 @@ class MergedHistsPlotter:
 
                 progress.advance(task)
 
-        progress.stop()
+        if own_progress:
+            progress.stop()
+        else:
+            progress.remove_task(task)
 
         # blocks are joined with "\n\n" separators, leave exactly one final newline
         return multi_yields_str.rstrip("\n") + "\n" if multi_yields_str else multi_yields_str

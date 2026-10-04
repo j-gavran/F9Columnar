@@ -26,6 +26,7 @@ class ProcessorsGraph:
         identifier: str | dict[str, str] = "",
         prune_last_node: bool = True,
         collect_metadata: bool = True,
+        payloads_at_end: bool = False,
     ) -> None:
         """Directed Acyclic Graph (DAG) composer for data processing pipelines.
 
@@ -57,6 +58,11 @@ class ProcessorsGraph:
             Useful when the final output is not needed and does not need to be retained in memory.
         collect_metadata : bool, optional
             Disables collection of metadata at the end of fit.
+        payloads_at_end : bool, optional
+            Send the save payloads of a worker once, after its last chunk, and not after every chunk, by
+            default False. A payload holds the whole state of a processor, for example all its histograms,
+            and the main process unpickles every payload it gets. The last item of each worker then holds
+            only the `metadata` of `end_results`.
 
         Attributes
         ----------
@@ -96,6 +102,7 @@ class ProcessorsGraph:
         self.identifier = identifier
         self.prune_last_node = prune_last_node
         self.collect_metadata = collect_metadata
+        self.payloads_at_end = payloads_at_end
 
         self.processors: dict[str, Processor] = {}
         self.processors_edges: list[tuple[str, str]] = []
@@ -152,6 +159,7 @@ class ProcessorsGraph:
             identifier=new_identifier,
             prune_last_node=self.prune_last_node,
             collect_metadata=self.collect_metadata,
+            payloads_at_end=self.payloads_at_end,
         )
 
         new_graph.add(*self.processors.values())
@@ -461,12 +469,10 @@ class ProcessorsGraph:
                 self.processors[node]._results = None
 
         if self.collect_metadata:
-            save_name = f"ds_{reports.get('name', 'unknown')}_id_{self.worker_id}"
+            # with `payloads_at_end` the worker sends its payloads once
             save_payloads: dict[str, Any] = {}
-            for proc in self.processors.values():
-                payload = proc.save_payload(save_name)
-                if payload:
-                    save_payloads.update(payload)
+            if not self.payloads_at_end:
+                save_payloads = self.save_payloads(reports.get("name", "unknown"))
 
             leaf_results["metadata"] = {
                 "worker_id": self.worker_id,
@@ -487,6 +493,30 @@ class ProcessorsGraph:
             proc.previous_processors = {}
 
         return leaf_results
+
+    def save_payloads(self, dataset_name: str) -> dict[str, Any]:
+        """The save payloads of all processors of this worker, by file name."""
+        save_name = f"ds_{dataset_name}_id_{self.worker_id}"
+        save_payloads: dict[str, Any] = {}
+        for proc in self.processors.values():
+            payload = proc.save_payload(save_name)
+            if payload:
+                save_payloads.update(payload)
+
+        return save_payloads
+
+    def end_results(self, dataset_name: str) -> dict[str, Any]:
+        """The item that a worker sends after its last chunk with `payloads_at_end`."""
+        return {
+            "metadata": {
+                "worker_id": self.worker_id,
+                "reports": {"name": dataset_name},
+                "n_events": {},
+                "delta_time": {name: proc.delta_time for name, proc in self.processors.items()},
+                "delta_n": {name: proc.delta_n for name, proc in self.processors.items() if proc.has_event_count},
+                "save_payloads": self.save_payloads(dataset_name),
+            }
+        }
 
     def style_graph(self, fillcolor: str, identifier: str | None = None) -> ProcessorsGraph:
         for node in self.graph.nodes:

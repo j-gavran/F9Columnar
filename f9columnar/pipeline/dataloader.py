@@ -921,6 +921,9 @@ class ChunkIterableDataset(IterableDataset):
         if resumable and base_seed is None and self._shuffle_is_on():
             raise ValueError(f"Dataset {name!r}: a resumable dataset that shuffles needs a base_seed.")
 
+        if resumable and isinstance(processors, ProcessorsGraph) and processors.payloads_at_end:
+            raise ValueError(f"Dataset {name!r}: a resumable dataset cannot send its payloads at the end.")
+
         # worker -> position, each worker continues from its position once, see `ResumableDataLoader.resume`
         self.resume_positions: dict[int, dict[str, Any]] | None = None
 
@@ -1000,6 +1003,9 @@ class ChunkIterableDataset(IterableDataset):
         if self.resumable:
             return self._items_with_positions(iterator, worker_id)
 
+        if isinstance(processors, ProcessorsGraph) and processors.payloads_at_end:
+            return self._items_with_end_results(iterator, processors, worker_id)
+
         return iterator
 
     @staticmethod
@@ -1009,6 +1015,19 @@ class ChunkIterableDataset(IterableDataset):
         """Give each item of `iterator` with the worker and the position of the iterator after the item."""
         for item in iterator:
             yield item, (worker_id, iterator.position)
+
+    def _items_with_end_results(
+        self,
+        iterator: ChunkLoaderIterator | PartitionedChunkLoaderIterator,
+        processors: ProcessorsGraph,
+        worker_id: int,
+    ) -> Iterator[Any]:
+        """Give each item of `iterator`, then the end results of the processors of this worker."""
+        yield from iterator
+
+        # a worker without rows never ran the processors, so they do not have its id yet
+        processors.set_worker_id(worker_id)
+        yield processors.end_results(self.name)
 
     def _shuffle_is_on(self) -> bool:
         """Whether the iterator needs a per-worker, per-epoch seed."""

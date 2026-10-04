@@ -1,6 +1,7 @@
 import glob
 import os
 from pathlib import Path
+from typing import Any
 
 import awkward as ak
 import h5py
@@ -19,6 +20,7 @@ from f9columnar.pipeline.dataloader import (
 from f9columnar.pipeline.planner import ChunkPlanner, DivideStrategy
 from f9columnar.pipeline.readers import ChunkReader, ParquetChunkReader, Hdf5ChunkReader, get_chunk_reader
 from f9columnar.analysis.dataset_builder import ReaderPhysicsDataset
+from f9columnar.analysis.histograms import HistogramProcessor
 from f9columnar.pipeline.pile_writer import PileWriterProcessor
 from f9columnar.pipeline.processors import CheckpointProcessor, ProcessorsGraph
 from f9columnar.analysis.run import ColumnarEventLoop
@@ -247,3 +249,60 @@ def test_reader_dataset_writes_piles_through_the_event_loop(
 def test_get_chunk_reader_builds_a_working_reader(raw_hdf5_files: list[str]) -> None:
     reader = get_chunk_reader("hdf5", fields=["label"], layout=RAW_LAYOUT)
     assert reader.num_entries(raw_hdf5_files[1]) == 20
+
+
+class IndexHistogram(HistogramProcessor):
+    """Count the events by their `index`."""
+
+    def __init__(self) -> None:
+        super().__init__(prefix="index")
+        # one bin per index, centred on it
+        self.make_hist1d("index", nbins=N_EVENTS, lower=-0.5, upper=N_EVENTS - 0.5)
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        self.fill_hist1d("index", ak.to_numpy(arrays["index"]))
+        return {"arrays": arrays}
+
+
+@pytest.mark.parametrize("num_workers", [0, 2])
+def test_payloads_at_end_sends_the_payloads_once_after_the_last_chunk(
+    raw_hdf5_files: list[str], num_workers: int
+) -> None:
+    graph = ProcessorsGraph(payloads_at_end=True)
+    graph.add(CheckpointProcessor("input"), IndexHistogram())
+    graph.chain()
+
+    dataset = ReaderPhysicsDataset("t", raw_hdf5_files, is_data=False, reader=Hdf5ChunkReader(RAW_LAYOUT))
+    dataset.setup_dataloader(step_size=7, num_workers=num_workers)
+    dataset.init_dataloader(processors=graph)
+    assert dataset.dataloader is not None
+
+    n_events = 0
+    counts = np.zeros(N_EVENTS)
+    finished: list[int] = []
+    for leaf_results in dataset.dataloader:
+        metadata: dict[str, Any] = leaf_results["metadata"]
+        worker = int(metadata["worker_id"])
+        assert worker not in finished
+
+        n_events += metadata["n_events"].get("input", 0)
+
+        # the chunks send no payloads, the last item of a worker sends them all and counts no events
+        if metadata["save_payloads"]:
+            assert metadata["n_events"] == {}
+            for payload in metadata["save_payloads"].values():
+                counts += payload["hists"]["nominal"]["index"].values()
+
+            finished.append(worker)
+
+    assert sorted(finished) == list(range(max(num_workers, 1)))
+    assert n_events == N_EVENTS
+    assert counts.tolist() == [1.0] * N_EVENTS
+
+
+def test_a_resumable_dataset_refuses_payloads_at_end(raw_hdf5_files: list[str]) -> None:
+    graph = ProcessorsGraph(payloads_at_end=True)
+    graph.add(CheckpointProcessor("input"))
+
+    with pytest.raises(ValueError, match="resumable"):
+        get_chunk_dataloader("t", raw_hdf5_files, Hdf5ChunkReader(RAW_LAYOUT), 7, 0, processors=graph, resumable=True)

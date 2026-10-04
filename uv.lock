@@ -1161,7 +1161,7 @@ wheels = [
 
 [[package]]
 name = "f9columnar"
-version = "0.8.2"
+version = "0.9.0"
 source = { editable = "." }
 dependencies = [
     { name = "act-client" },
