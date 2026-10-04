@@ -1,288 +1,281 @@
-from dataclasses import dataclass, field
+import dataclasses
 from typing import Any
 
 import awkward as ak
 import numpy as np
 import torch
 
+from f9columnar.ml.collate import CollateConfig
 from f9columnar.ml.discriminants import DiscriminantConfig, LabelParser, MLDiscriminants, PriorWeightsParser
 from f9columnar.ml.inference_server import InferenceServer
 from f9columnar.pipeline.processors import Processor
 
 
-@dataclass(frozen=True)
-class FlatModalityLayout:
-    """One flat modality slot inside the concatenated `X` tensor.
-
-    The tensor `X` is the column-wise concatenation of every
-    `FlatModalityLayout` listed under `ModelInputSpec.flat`.
-
-    Parameters
-    ----------
-    modality : str
-        Awkward field this modality reads from (e.g. `"events"`).
-    columns : list[str]
-        Column names within `modality` to read, in declaration order.
-        Their values are stacked column-wise into `X` in this order.
-    """
-
-    modality: str
-    columns: list[str]
-
-
-@dataclass(frozen=True)
-class JaggedModalityLayout:
-    """One jagged modality, packed into `Xs[i]` with shape `(B, max_length, len(columns) + 1)`.
-
-    Parameters
-    ----------
-    modality : str
-        Awkward field this modality reads from (e.g. `"jet"`, `"el"`).
-    columns : list[str]
-        Feature column names within `modality`, in declaration order.
-        Become the leading `len(columns)` channels of the per-event
-        `(N, F+1)` tensor.
-    max_length : int
-        Per-event slot budget. The post-filter, post-sort awkward array
-        is padded with `pad_value` (or clipped) to this length.
-    valid_type_field : str | None
-        Optional integer-valued column that the wrapper converts to a
-        boolean valid mask. When set, this field's value populates the
-        trailing column of `Xs[i]`. When `None`, the trailing column is
-        a pre-computed boolean mask built from `ak.num`.
-    valid_type_values : list[int] | None
-        Set of values on `valid_type_field` that count as "valid". When
-        both `valid_type_field` and `valid_type_values` are set, the
-        processor filters the awkward array down to particles whose
-        type is in this set before sort/pad — so invalid particles
-        never consume `max_length` slots. Should match the wrapper's
-        `valid_type_values` exactly.
-    sort_by_variable : str | None
-        Column name to sort each event's particle list by, descending,
-        after the valid-type filter and *before* padding. Mirrors the
-        training collator's `sort_by_variable` so closure inference
-        sees the same top-N selection training did. `None` keeps ROOT
-        order.
-    pad_value : float
-        Fill value used by `ak.fill_none` for both feature columns and
-        the trailing column on padded slots. Choose a value that is
-        NOT in `valid_type_values` so the wrapper marks padded slots
-        invalid.
-    """
-
-    modality: str
-    columns: list[str]
-    max_length: int
-    valid_type_field: str | None = None
-    valid_type_values: list[int] | None = None
-    sort_by_variable: str | None = None
-    pad_value: float = 0.0
-
-
-@dataclass(frozen=True)
-class ModelInputSpec:
-    """Per-modality flat / jagged layout consumed by `MLScoreProcessor`."""
-
-    flat: list[FlatModalityLayout] = field(default_factory=list)
-    jagged: list[JaggedModalityLayout] = field(default_factory=list)
-
-
 class MLScoreProcessor(Processor):
     def __init__(
         self,
-        input_spec: ModelInputSpec,
-        discriminants: list[DiscriminantConfig] | None = None,
-        labels: dict[str, int] | None = None,
+        collate_config: CollateConfig,
+        labels: dict[str, int],
+        outputs: list[str],
+        discriminants: dict[str, list[DiscriminantConfig]] | None = None,
         mc_class_weights: dict[str, dict[str, Any]] | None = None,
         stage: str | None = None,
         model_key: str = "model",
-        is_multiclass: bool = True,
+        model_kwargs: dict[str, Any] | None = None,
     ) -> None:
-        """Pack an awkward batch into `(X, *Xs)` tensors, run inference, compute discriminants.
+        """Score the events with a served model that takes the batches of the training loader.
 
-        Input layout: drives how MLScoreProcessor packs an awkward batch into
-        the (X, *Xs) tensor signature served by InferenceWrapper.forward.
+        The processor collates each chunk with the collate config of the training source. So the model gets
+        the same layout as in training, varlen or padding. The augmentations are off.
 
-        Inference runs through the `InferenceServer` set on the graph's
-        `global_attributes` (`{"inference_server": server}`). The server's model
-        must accept `forward(X, *Xs)` where `X` is the concatenated flat tensor
-        and `Xs[i]` is the `(B, max_length, len(cols)+1)` tensor for jagged
-        modality `i`.
+        The inference runs on the `InferenceServer` of the graph's `global_attributes`
+        (`{"inference_server": server}`). The served model takes the collated `ModalitiesDict` and returns a
+        dict with the class logits of each output, `[B, K]`, or `[B, 1]` for a binary head. One forward pass
+        gives all the outputs.
+
+        For each output, the processor writes the softmax probability of each class into the field
+        `{output}_{class}`, and each discriminant of the output into the field `{output}_{name}`.
 
         Parameters
         ----------
-        input_spec : ModelInputSpec
-            Per-modality flat / jagged layout. Drives how each event's
-            awkward array is filtered (`valid_type_values`), sorted
-            (`sort_by_variable`), padded (`max_length`, `pad_value`) and
-            stacked into the `(X, *Xs)` tensor tuple consumed by the
-            served model.
-        discriminants : list[DiscriminantConfig] | None
-            Public `DiscriminantConfig` list naming which discriminants
-            to compute from the model's logits (e.g. `groups_log_ratio`,
-            `entropy`, `top1_probability`). `None` skips discriminant
-            computation; `MLScoreProcessor` then only emits the raw
-            inference call.
-        labels : dict[str, int] | None
-            `{class_name: class_idx}` map used by `LabelParser` to
-            resolve `class_name` / `signal_classes` /
-            `background_classes` strings on each `DiscriminantConfig`.
-            Required whenever any discriminant references classes by
-            name.
+        collate_config : CollateConfig
+            The collate config of the training source.
+        labels : dict[str, int]
+            The logit column of each class, `{class_name: column}`. All the outputs share it.
+        outputs : list[str]
+            The names of the logits in the dict that the model returns.
+        discriminants : dict[str, list[DiscriminantConfig]] | None
+            The discriminants of each output. Only the multiclass kinds apply: a binary head gives the
+            two class form `[0, x]`.
         mc_class_weights : dict[str, dict[str, Any]] | None
-            Per-stage MC class-weight pickle in the shape produced by
-            `seesawml weights` (`{stage: {"sum_w": {label_idx: weight}}}`).
-            Drives the prior-correction factors for
-            `prior_corrected_*` discriminants. `None` disables prior
-            correction.
+            The MC class weights of the `prior_corrected_*` discriminants, `{stage: {"sum_w": {column: weight}}}`.
         stage : str | None
-            Which stage of `mc_class_weights` to read (e.g. `"train"`,
-            `"closure"`). Required iff `mc_class_weights` is set.
+            The stage of `mc_class_weights` to read.
         model_key : str
-            Key into the `InferenceServer.models` dict for the model
-            that should serve this processor's inference requests.
-        is_multiclass : bool
-            `True` when the served model returns one logit per class
-            (softmax-style head); `False` for a binary head returning
-            a single column. Drives the multiclass / binary branch in
-            `MLDiscriminants` and the trailing-dim handling on the
-            received logits.
+            The model of the inference server.
+        model_kwargs : dict[str, Any] | None
+            Extra keyword arguments of the served model, for example the source name.
         """
         super().__init__(name="MLScoreProcessor")
-        self.input_spec = input_spec
-        self.model_key = model_key
-        self.is_multiclass = is_multiclass
 
-        label_parser = LabelParser(labels) if labels is not None else None
+        if not labels:
+            raise ValueError("MLScoreProcessor needs the class name of each logit column in `labels`.")
+
+        if not outputs:
+            raise ValueError("MLScoreProcessor needs the names of the model outputs in `outputs`.")
+
+        discriminants = discriminants or {}
+        for output, configs in discriminants.items():
+            if output not in outputs:
+                raise ValueError(f"MLScoreProcessor has discriminants for {output!r}, the outputs are {outputs}.")
+
+            for config in configs:
+                kind = config.kind or config.name
+                discriminant = MLDiscriminants.DISCRIMINANTS.get(kind)
+                if discriminant is not None and discriminant.is_binary:
+                    raise ValueError(
+                        f"Discriminant {config.name!r} has the binary kind {kind!r}, but MLScoreProcessor gives "
+                        "class probabilities. Use a multiclass kind, for example one_vs_rest_log_ratio."
+                    )
+
+        # the evaluation never augments the inputs
+        self.collate = dataclasses.replace(collate_config, augmentations=None).resolved_collate_fn()
+
+        self.labels = dict(labels)
+        self.outputs = [str(output) for output in outputs]
+        self.model_key = str(model_key)
+        self.model_kwargs = dict(model_kwargs or {})
+
+        label_parser = LabelParser(self.labels)
         weights_parser = PriorWeightsParser(mc_class_weights, stage=stage) if mc_class_weights is not None else None
 
-        self.ml_discriminants = MLDiscriminants(
-            discriminants=discriminants,
-            label_parser=label_parser,
-            weights_parser=weights_parser,
-        )
+        self.ml_discriminants: dict[str, MLDiscriminants] = {}
+        self.discriminant_names: dict[str, list[str]] = {}
+        for output, configs in discriminants.items():
+            self.ml_discriminants[output] = MLDiscriminants(
+                discriminants=configs,
+                label_parser=label_parser,
+                weights_parser=weights_parser,
+            )
+            self.discriminant_names[output] = [config.name for config in configs]
 
+        # the graph fills this from `global_attributes`, the attribute must exist
         self.inference_server: InferenceServer | None = None
 
-    @staticmethod
-    def _read_column(arrays: ak.Array, modality: str, col: str) -> ak.Array:
-        """Read `col` from `arrays`. Supports flat top-level layout (`arrays[col]`)
-        and the nested record layout (`arrays[modality][col]`) so the same
-        processor works on both ROOT-side flat awkward arrays and HDF5-side
-        nested records.
-        """
-        if modality in arrays.fields and col in ak.fields(arrays[modality]):
-            return arrays[modality][col]
-        return arrays[col]
+    def _logits(self, output: str, result: Any, n_events: int) -> torch.Tensor:
+        if output not in result:
+            raise RuntimeError(f"MLScoreProcessor: the model gave the outputs {sorted(result)}, not {output!r}.")
 
-    def _build_flat_tensor(self, arrays: ak.Array) -> torch.Tensor | None:
-        if not self.input_spec.flat:
-            return None
-
-        cols: list[np.ndarray] = []
-        for fm in self.input_spec.flat:
-            for col in fm.columns:
-                cols.append(np.asarray(ak.to_numpy(self._read_column(arrays, fm.modality, col)), dtype=np.float32))
-
-        return torch.from_numpy(np.stack(cols, axis=-1))
-
-    @staticmethod
-    def _prepare_column(
-        arrays: ak.Array,
-        modality: str,
-        col_name: str,
-        keep_mask: ak.Array | None,
-        sort_indices: ak.Array | None,
-    ) -> ak.Array:
-        """Read a single column and apply (optional) valid-type filter + sort."""
-        raw = MLScoreProcessor._read_column(arrays, modality, col_name)
-        if keep_mask is not None:
-            raw = raw[keep_mask]
-        if sort_indices is not None:
-            raw = raw[sort_indices]
-        return raw
-
-    def _build_jagged_tensor(self, arrays: ak.Array, jm: JaggedModalityLayout) -> torch.Tensor:
-        # filter by `valid_type_field
-        keep_mask: ak.Array | None = None
-        if jm.valid_type_field is not None and jm.valid_type_values:
-            type_raw = self._read_column(arrays, jm.modality, jm.valid_type_field)
-            keep_mask = type_raw == jm.valid_type_values[0]
-            for v in jm.valid_type_values[1:]:
-                keep_mask = keep_mask | (type_raw == v)
-
-        # sort by `sort_by_variable` descending so the top-N particles fill the slot budget
-        sort_indices: ak.Array | None = None
-        if jm.sort_by_variable is not None:
-            sort_field = self._read_column(arrays, jm.modality, jm.sort_by_variable)
-            if keep_mask is not None:
-                sort_field = sort_field[keep_mask]
-            sort_indices = ak.argsort(sort_field, axis=-1, ascending=False, stable=True)
-
-        feature_blocks: list[np.ndarray] = []
-        for col in jm.columns:
-            raw = self._prepare_column(arrays, jm.modality, col, keep_mask, sort_indices)
-            padded = ak.fill_none(ak.pad_none(raw, jm.max_length, clip=True), jm.pad_value)
-            feature_blocks.append(np.asarray(ak.to_numpy(padded), dtype=np.float32))
-
-        if jm.valid_type_field is not None:
-            type_raw = self._prepare_column(arrays, jm.modality, jm.valid_type_field, keep_mask, sort_indices)
-            type_pad = ak.fill_none(ak.pad_none(type_raw, jm.max_length, clip=True), jm.pad_value)
-            feature_blocks.append(np.asarray(ak.to_numpy(type_pad), dtype=np.float32))
+        values = result[output]
+        if isinstance(values, torch.Tensor):
+            logits = values.to(torch.float32)
         else:
-            ref = self._read_column(arrays, jm.modality, jm.columns[0])
-            counts = np.asarray(ak.to_numpy(ak.num(ref, axis=1)), dtype=np.int64)
-            valid = counts[:, None] > np.arange(jm.max_length)[None, :]
-            feature_blocks.append(valid.astype(np.float32, copy=False))
+            logits = torch.as_tensor(np.asarray(values), dtype=torch.float32)
 
-        return torch.from_numpy(np.stack(feature_blocks, axis=-1))
-
-    def run(self, arrays: ak.Array) -> dict[str, Any]:
-        if self.inference_server is None:
-            raise RuntimeError("inference_server is not set on MLScoreProcessor.")
-
-        X = self._build_flat_tensor(arrays)
-        Xs = [self._build_jagged_tensor(arrays, jm) for jm in self.input_spec.jagged]
-
-        if X is None and not Xs:
-            raise RuntimeError("MLScoreProcessor: input_spec has neither flat nor jagged modalities.")
-
-        if X is None:
-            result = self.inference_server.infer(*Xs, model_key=self.model_key)
-        else:
-            result = self.inference_server.infer(X, *Xs, model_key=self.model_key)
-
-        if isinstance(result, torch.Tensor):
-            logits = result.to(torch.float32)
-        else:
-            logits = torch.as_tensor(np.asarray(result), dtype=torch.float32)
-
-        if logits.ndim == 1:
-            logits = logits.unsqueeze(-1)
-
-        if logits.shape[-1] == 1 and self.is_multiclass:
+        if logits.ndim != 2 or logits.shape[0] != n_events:
             raise RuntimeError(
-                "MLScoreProcessor: is_multiclass=True but model returned a single-column tensor; "
-                "set is_multiclass=False for binary heads."
+                f"MLScoreProcessor: output {output!r} has logits of shape {tuple(logits.shape)} for {n_events} "
+                "events. It must give one row per event, [B, K] or [B, 1]."
             )
 
-        if not self.is_multiclass:
-            logits = logits.squeeze(-1)
+        # a binary head gives one logit x, the two class form [0, x] has softmax [1 - sigmoid(x), sigmoid(x)]
+        if logits.shape[1] == 1:
+            logits = torch.cat([torch.zeros_like(logits), logits], dim=1)
 
-        discr_dct = self.ml_discriminants.get(logits, is_multiclass=self.is_multiclass)
-        return {"discriminants": discr_dct, "arrays": arrays}
+        if logits.shape[1] != len(self.labels):
+            raise RuntimeError(
+                f"MLScoreProcessor: output {output!r} has {logits.shape[1]} logit columns, but `labels` names "
+                f"{len(self.labels)} classes: {sorted(self.labels)}."
+            )
+
+        return logits
+
+    def score(self, arrays: ak.Array, server: InferenceServer) -> dict[str, np.ndarray]:
+        """The model fields of the events, `{field: values}` with one value per event."""
+        fields: dict[str, np.ndarray] = {}
+
+        # a chunk can be empty after a selection, the model never sees an empty batch in training
+        if len(arrays) == 0:
+            for output in self.outputs:
+                for class_name in self.labels:
+                    fields[f"{output}_{class_name}"] = np.zeros(0, dtype=np.float32)
+
+                for name in self.discriminant_names.get(output, []):
+                    fields[f"{output}_{name}"] = np.zeros(0, dtype=np.float32)
+
+            return fields
+
+        modalities, _ = self.collate((arrays, {}))
+        if not modalities:
+            raise RuntimeError("MLScoreProcessor: the arrays hold none of the fields of the collate config.")
+
+        result = server.infer(modalities, model_key=self.model_key, **self.model_kwargs)
+        if not isinstance(result, dict):
+            raise RuntimeError(f"MLScoreProcessor: the model must return a dict of logits, it gave {type(result)}.")
+
+        for output in self.outputs:
+            logits = self._logits(output, result, len(arrays))
+
+            probabilities = torch.softmax(logits, dim=1).numpy()
+            for class_name, column in self.labels.items():
+                fields[f"{output}_{class_name}"] = probabilities[:, column]
+
+            if output not in self.ml_discriminants:
+                continue
+
+            discriminants = self.ml_discriminants[output].get(logits, is_multiclass=True)
+            if discriminants is not None:
+                for name, values in discriminants.items():
+                    fields[f"{output}_{name}"] = values
+
+        return fields
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        server = self.inference_server
+        if server is None:
+            raise RuntimeError("MLScoreProcessor needs the `inference_server` global attribute.")
+
+        for name, values in self.score(arrays, server).items():
+            arrays[name] = values
+
+        return {"arrays": arrays}
 
 
-class DiscriminantArraysSaver(Processor):
-    def __init__(self, output_key: str = "discriminants") -> None:
-        super().__init__(name="discriminantArraysSaver")
-        self.output_key = output_key
+class KFoldModelProcessor(Processor):
+    def __init__(
+        self,
+        collate_config: CollateConfig,
+        labels: dict[str, int],
+        outputs: list[str],
+        model_keys: list[str],
+        branch: str = "eventNumber",
+        discriminants: dict[str, list[DiscriminantConfig]] | None = None,
+        mc_class_weights: list[dict[str, dict[str, Any]]] | None = None,
+        stage: str | None = None,
+        model_kwargs: dict[str, Any] | None = None,
+    ) -> None:
+        """Score each event with the model of a k-fold cross validation that did not train on it.
 
-    def run(self, arrays: ak.Array, discriminants: dict[str, np.ndarray] | None = None) -> dict[str, ak.Array]:
-        if discriminants is None:
-            return {"arrays": arrays}
+        The fold of an event is `branch % n_folds`, with one model per fold: `model_keys[k]` is the model that
+        held fold `k` out of its training. This is the rule of `StageSplitProcessor` with `divisor = n_folds`,
+        and of the `fold_{k}` directories of `PileWriterProcessor`. So every event of the files gets a score
+        from a model that never saw it, and the processor writes the same fields as `MLScoreProcessor`.
 
-        for key, value in discriminants.items():
-            arrays[key] = value
+        A chunk can hold events of any folds. The processor gives the events of each fold to its model, and
+        writes the fields back in the order of the events.
+
+        Parameters
+        ----------
+        model_keys : list[str]
+            The model of the inference server for each fold, in the order of the folds. Two or more.
+        branch : str
+            The integer field that gives the fold, the `branch` of `StageSplitProcessor`.
+        mc_class_weights : list[dict[str, dict[str, Any]]] | None
+            The MC class weights of each fold, in the format of `MLScoreProcessor`. The training events of each
+            fold differ, so the `prior_corrected_*` discriminants use the weights of their own fold.
+
+        The other parameters are those of `MLScoreProcessor`, shared by all the folds.
+        """
+        super().__init__(name="KFoldModelProcessor")
+
+        if len(model_keys) < 2:
+            raise ValueError(
+                f"KFoldModelProcessor needs one model per fold and two or more folds, `model_keys` is {model_keys}. "
+                "Use MLScoreProcessor for one model."
+            )
+
+        if mc_class_weights is not None and len(mc_class_weights) != len(model_keys):
+            raise ValueError(
+                f"KFoldModelProcessor has {len(mc_class_weights)} sets of MC class weights for {len(model_keys)} "
+                "folds. Give the weights of every fold."
+            )
+
+        self.branch = str(branch)
+        self.n_folds = len(model_keys)
+
+        # one scorer per fold, they share the collate and the fields and differ in the model and its weights
+        self.fold_scorers: list[MLScoreProcessor] = []
+        for fold, model_key in enumerate(model_keys):
+            fold_weights = None if mc_class_weights is None else mc_class_weights[fold]
+            scorer = MLScoreProcessor(
+                collate_config,
+                labels,
+                outputs,
+                discriminants=discriminants,
+                mc_class_weights=fold_weights,
+                stage=stage,
+                model_key=str(model_key),
+                model_kwargs=model_kwargs,
+            )
+            self.fold_scorers.append(scorer)
+
+        # the graph fills this from `global_attributes`, the attribute must exist
+        self.inference_server: InferenceServer | None = None
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        server = self.inference_server
+        if server is None:
+            raise RuntimeError("KFoldModelProcessor needs the `inference_server` global attribute.")
+
+        if self.branch not in arrays.fields:
+            raise RuntimeError(
+                f"KFoldModelProcessor: the fold field {self.branch!r} is not in the arrays. Read it with the inputs."
+            )
+
+        folds = ak.to_numpy(arrays[self.branch]) % self.n_folds
+
+        fields: dict[str, np.ndarray] = {}
+        for fold, scorer in enumerate(self.fold_scorers):
+            selected = folds == fold
+
+            # a fold with no events in the chunk gives empty fields and no model call
+            for name, values in scorer.score(arrays[selected], server).items():
+                if name not in fields:
+                    fields[name] = np.zeros(len(arrays), dtype=values.dtype)
+
+                fields[name][selected] = values
+
+        for name, values in fields.items():
+            arrays[name] = values
 
         return {"arrays": arrays}

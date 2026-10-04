@@ -26,7 +26,7 @@ from f9columnar.pipeline.planner import ChunkPlanner
 from f9columnar.pipeline.readers import PileChunkReader, get_chunk_reader
 from f9columnar.analysis.dataset_builder import RootPhysicsDataset
 from f9columnar.ml.lightning_data_module import LightningCombinedSourcesDataModule
-from f9columnar.ml.sources import SourcesConfigBuilder
+from f9columnar.ml.sources import BaseSourcesBuilder, SourcesConfigBuilder
 from f9columnar.pipeline.pile_writer import (
     HDF5_CHUNK_MAX_ROWS,
     HDF5_CHUNK_MIN_ROWS,
@@ -909,6 +909,18 @@ def _pile_source_config(files: list[str], stage_split_piles: dict[str, Any] | No
         ],
         "mixing": {"weight_strategy": "user_specified", "combined_mode": "max_size"},
     }
+
+
+def test_a_piles_reader_reads_the_extra_fields_from_events(varlen_hdf5_files: list[str]) -> None:
+    raw = _pile_source_config(varlen_hdf5_files, None)["sources"][0]
+    raw["collate"] = {"modalities": {"el": ["el_pt"]}}
+    source = SourcesConfigBuilder.build_source(raw)
+
+    reader = BaseSourcesBuilder.reader_for_source(source, extra_fields=["generator_weight"])
+    reader.open(varlen_hdf5_files[0])
+    arrays = reader.read(0, 4)
+
+    assert sorted(arrays.fields) == ["el_pt", "generator_weight"]
 
 
 def _events_of(loader: Any) -> int:

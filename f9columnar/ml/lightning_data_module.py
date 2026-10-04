@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 import lightning as L
+import torch
+import torch.distributed as dist
 from lightning.pytorch.utilities.combined_loader import CombinedLoader
 from rich.console import Console
 from rich.panel import Panel
@@ -17,7 +19,9 @@ from f9columnar.ml.sources import (
     SourcesConfigBuilder,
     patch_stage_split_processor,
 )
+from f9columnar.pipeline.dataloader import ResumableDataLoader
 from f9columnar.pipeline.processors import Processor
+from f9columnar.utils.helpers import resolve_ddp_context
 
 Stage = Literal["train", "val", "test"]
 StageSourcesConfig = SourcesConfig | dict[str, Any] | str | Path
@@ -29,8 +33,12 @@ class LightningCombinedSourcesDataModule(L.LightningDataModule):
         name: str,
         config: StageSourcesConfig,
         extra_processors: list[type[Processor]] | None = None,
+        seed: int | None = None,
     ) -> None:
         """Build one `CombinedSourcesBuilder` loader for each stage of the config.
+
+        The train loaders are resumable. A checkpoint keeps their positions in the epoch, and a run
+        that resumes from it continues the epoch after the last trained batch.
 
         Parameters
         ----------
@@ -41,6 +49,9 @@ class LightningCombinedSourcesDataModule(L.LightningDataModule):
             OmegaConf `DictConfig`.
         extra_processors : list[type[Processor]], optional
             User-defined `Processor` classes of the `processors` blocks.
+        seed : int, optional
+            The seed of the shuffles of the train loaders. `None` takes the torch seed of this
+            process. A checkpoint keeps it, so a resumed run shuffles the same way.
         """
         super().__init__()
 
@@ -53,7 +64,12 @@ class LightningCombinedSourcesDataModule(L.LightningDataModule):
 
         self.extra_processors = list(extra_processors) if extra_processors else []
 
+        self.seed = int(torch.initial_seed()) if seed is None else int(seed)
+
         self._builders: dict[Stage, CombinedSourcesBuilder] = {}
+
+        # the train loader positions of a checkpoint, `load_state_dict` sets them
+        self._resume_state: dict[str, Any] | None = None
 
     def _stage_raw_config(self, stage: Stage) -> dict[str, Any]:
         """Deep-copy the raw config and patch per-source state for `stage`."""
@@ -153,6 +169,63 @@ class LightningCombinedSourcesDataModule(L.LightningDataModule):
 
         return raw
 
+    def _trained_batches(self) -> int:
+        """The batches that training used since it started, a fetched batch that waits is not part of it."""
+        if self.trainer is None:
+            raise RuntimeError("The data module counts the trained batches only while a trainer fits it.")
+
+        return int(self.trainer.fit_loop.epoch_loop.batch_progress.total.processed)  # type: ignore[attr-defined]
+
+    @staticmethod
+    def _upcoming_fit_epoch(trainer: L.Trainer) -> int:
+        """Index of the fit epoch about to run, valid at dataloader-build time."""
+        fit_loop = getattr(trainer, "fit_loop", None)
+        if fit_loop is None:
+            return int(trainer.current_epoch)
+
+        epoch = int(fit_loop.epoch_progress.current.processed)
+
+        # a checkpoint saved at the end of the last batch of an epoch: the resumed run closes that
+        # epoch and trains the next one on the loader built now
+        epochs = fit_loop.epoch_progress.total
+        batches = fit_loop.epoch_loop.batch_progress
+        in_epoch = epochs.started == epochs.ready and epochs.processed == epochs.started - 1
+        if in_epoch and batches.is_last_batch and batches.total.completed == batches.total.processed - 1:
+            epoch += 1
+
+        return epoch
+
+    def _prepare_train_loaders(self, epoch: int) -> None:
+        """Count the trained batches for the train loaders, and continue the epoch of the checkpoint if it is `epoch`."""
+        positions = None
+        if self._resume_state is not None:
+            ranks = self._resume_state["ranks"]
+            self._resume_state = None
+
+            rank, world_size = resolve_ddp_context()
+            if len(ranks) != world_size:
+                raise RuntimeError(f"The checkpoint has positions of {len(ranks)} rank(s), this run has {world_size}.")
+
+            positions = ranks[rank]
+
+        for name, dl in self._builders["train"].dataloaders.items():
+            if not isinstance(dl, ResumableDataLoader):
+                continue
+
+            dl.trained_items = self._trained_batches
+
+            if positions is None:
+                continue
+
+            if name not in positions:
+                raise RuntimeError(f"Source {name!r} has no train positions in the checkpoint.")
+
+            # a checkpoint at the end of an epoch has no positions in the epoch that starts now
+            if positions[name]["epoch"] == epoch:
+                dl.resume(positions[name])
+
+        return None
+
     def _build_dataloader(self, stage: Stage) -> CombinedLoader:
         raw = self._stage_raw_config(stage)
 
@@ -163,7 +236,12 @@ class LightningCombinedSourcesDataModule(L.LightningDataModule):
         Console(file=buffer, width=120, no_color=True).print(Panel.fit(line, border_style="blue"))
         logging.info(buffer.getvalue().strip())
 
-        builder = CombinedSourcesBuilder(raw, extra_processors=self.extra_processors)
+        builder = CombinedSourcesBuilder(
+            raw,
+            extra_processors=self.extra_processors,
+            seed=self.seed,
+            resumable=stage == "train",
+        )
 
         # the stage of a source that splits by path or by pile index, `paths_for_stage` reads it
         for source in builder.sources:
@@ -175,17 +253,51 @@ class LightningCombinedSourcesDataModule(L.LightningDataModule):
 
         trainer = getattr(self, "trainer", None)
         if trainer is not None:
-            self._set_epoch_on_stage(stage, self._upcoming_fit_epoch(trainer))
+            epoch = self._upcoming_fit_epoch(trainer)
+            self._set_epoch_on_stage(stage, epoch)
+
+            if stage == "train":
+                self._prepare_train_loaders(epoch)
 
         return loader
 
-    @staticmethod
-    def _upcoming_fit_epoch(trainer: L.Trainer) -> int:
-        """Index of the fit epoch about to run, valid at dataloader-build time."""
-        fit_loop = getattr(trainer, "fit_loop", None)
-        if fit_loop is not None:
-            return int(fit_loop.epoch_progress.current.processed)
-        return int(trainer.current_epoch)
+    def state_dict(self) -> dict[str, Any]:
+        """The seed, and the positions of the train loaders after the batches that training used.
+
+        Lightning calls this hook when it saves a checkpoint. Under DDP every rank gives its own
+        positions, so every rank must save the checkpoint at the same time.
+        """
+        state: dict[str, Any] = {"seed": self.seed}
+
+        builder = self._builders.get("train")
+        if builder is None:
+            return state
+
+        positions: dict[str, Any] = {}
+        for name, dl in builder.dataloaders.items():
+            if isinstance(dl, ResumableDataLoader) and dl.trained_items is not None:
+                positions[name] = dl.positions()
+
+        # train loaders that no trainer fitted have no positions to keep
+        if not positions:
+            return state
+
+        _, world_size = resolve_ddp_context()
+        ranks: list[Any] = [positions]
+        if world_size > 1 and dist.is_available() and dist.is_initialized():
+            ranks = [None] * world_size
+            dist.all_gather_object(ranks, positions)
+
+        state["ranks"] = ranks
+
+        return state
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        """Take the seed and the train positions of a checkpoint, the train loaders use them when they are built."""
+        self.seed = int(state_dict["seed"])
+
+        if "ranks" in state_dict:
+            self._resume_state = state_dict
 
     def builder(self, stage: Stage) -> CombinedSourcesBuilder:
         """Return the :class:`CombinedSourcesBuilder` instance built for `stage`."""

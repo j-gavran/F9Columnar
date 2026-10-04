@@ -3,12 +3,14 @@ from __future__ import annotations
 import copy
 import glob
 import logging
+import zlib
 from abc import ABC
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, Self, get_args
 
+import numpy as np
 import yaml
 from lightning.pytorch.utilities.combined_loader import CombinedLoader
 from torch.utils.data import DataLoader
@@ -1063,7 +1065,8 @@ class BaseSourcesBuilder(ABC):
 
         return cfg
 
-    def _build_processors_graph(self, source: SourceConfig) -> ProcessorsGraph | None:
+    def processors_graph(self, source: SourceConfig) -> ProcessorsGraph:
+        """The processors graph of a source: the chain of its reader, with its `SourceIdProcessor`."""
         cfg = source.processors_config or {
             "start_graph": {
                 "chain": ["CheckpointProcessor"],
@@ -1082,8 +1085,6 @@ class BaseSourcesBuilder(ABC):
 
         logging.info(str(graph))
 
-        # a training batch does not need the graph bookkeeping (event counts, timings, payloads)
-        graph.collect_metadata = False
         return graph
 
     @staticmethod
@@ -1102,14 +1103,19 @@ class BaseSourcesBuilder(ABC):
         )
 
     @staticmethod
-    def _reader_for_source(source: SourceConfig) -> ChunkReader:
-        """The `ChunkReader` of a training source, reading only the branches its collate config needs."""
+    def reader_for_source(source: SourceConfig, extra_fields: list[str] | None = None) -> ChunkReader:
+        """The `ChunkReader` of a source, reading only the branches of its collate config and `extra_fields`.
+
+        A pile holds the flat fields in its `events` dataset, so the piles reader reads `extra_fields` there.
+        """
         if source.collate_config is None:
             raise ValueError(f"Source {source.name!r}: a reader needs the branch names from the 'collate' block.")
 
         if source.data.reader == "piles":
             modalities = merge_pile_modalities(
-                source.collate_config.modalities, source.collate_config.modalities_metadata
+                source.collate_config.modalities,
+                source.collate_config.modalities_metadata,
+                {"events": extra_fields},
             )
             pad_values = source.collate_config.pad_values
 
@@ -1127,6 +1133,8 @@ class BaseSourcesBuilder(ABC):
 
         for meta_fields in (source.collate_config.modalities_metadata or {}).values():
             branches.update(meta_fields or [])
+
+        branches.update(extra_fields or [])
 
         return get_chunk_reader(
             source.data.reader,
@@ -1148,6 +1156,8 @@ class BaseSourcesBuilder(ABC):
         shuffle: bool = False,
         drop_last: bool = False,
         imbalanced_sampler: ImbalancedSampler | None = None,
+        base_seed: int | None = None,
+        resumable: bool = False,
     ) -> tuple[DataLoader, int]:
         """Build the chunk dataloader of one source, of any reader."""
         if source.collate_config is None:
@@ -1162,13 +1172,17 @@ class BaseSourcesBuilder(ABC):
         if source.data.prefetch_factor is not None and source.data.num_workers > 0:
             dl_kwargs.setdefault("prefetch_factor", source.data.prefetch_factor)
 
+        processors = self.processors_graph(source)
+        # a training batch does not need the graph bookkeeping (event counts, timings, payloads)
+        processors.collect_metadata = False
+
         result = get_chunk_dataloader(
             name or source.name,
             source.data.paths_for_stage(),
-            self._reader_for_source(source),
+            self.reader_for_source(source),
             source.data.step_size,
             source.data.num_workers,
-            processors=self._build_processors_graph(source),
+            processors=processors,
             # a pile already holds a random mix of every class, so a block of piles is as good as windows
             step_size_split=not is_piles,
             partitioned_config=partitioned,
@@ -1179,6 +1193,8 @@ class BaseSourcesBuilder(ABC):
             batch_size=None if partitioned is not None else batch_size,
             drop_last=drop_last,
             imbalanced_sampler=imbalanced_sampler,
+            base_seed=base_seed,
+            resumable=resumable,
             dataloader_kwargs=dl_kwargs,
             stage=source.data.stage if is_piles else None,
             stage_split_piles=source.data.stage_split_piles,
@@ -1197,6 +1213,8 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
         config: SourcesConfig | dict[str, Any] | str | Path | Any | None = None,
         extra_processors: list[type[Processor]] | None = None,
         batch_mode: BatchMode | None = None,
+        seed: int | None = None,
+        resumable: bool = False,
     ) -> None:
         """Build a `CombinedLoader`, from a parsed `SourcesConfig` or source by source.
 
@@ -1209,10 +1227,18 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
             User-defined `Processor` classes.
         batch_mode :
             `sub_batch` or `unified`. `None` uses `mixing.batch_mode` of the config.
+        seed :
+            The seed of the shuffles. Each source gets its own seed from this number and its name.
+            `None` lets each worker use its torch seed.
+        resumable :
+            Build `ResumableDataLoader`s, which can continue an epoch from a checkpoint. A source
+            that shuffles needs `seed` for this.
         """
         super().__init__(config, extra_processors=extra_processors)
 
         self._batch_mode = batch_mode
+        self.seed = seed
+        self.resumable = resumable
 
         self._dataloaders: dict[str, DataLoader] = {}
         self._source_sizes: dict[str, int] = {}
@@ -1302,6 +1328,11 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
         if partitioned is not None and partitioned.partition_batch_size is None:
             partitioned = replace(partitioned, partition_batch_size=batch_size)
 
+        base_seed = None
+        if self.seed is not None:
+            # the name gives each source its own seed, whatever the sequence of the sources
+            base_seed = int(np.random.SeedSequence([self.seed, zlib.crc32(source.name.encode())]).generate_state(1)[0])
+
         # a partitioned source shuffles, batches and balances its classes by cycling its partitions
         return self._chunk_dataloader(
             source,
@@ -1310,6 +1341,8 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
             shuffle=source.data.shuffle and partitioned is None,
             drop_last=source.data.drop_last and partitioned is None,
             imbalanced_sampler=None if partitioned is not None else self._make_imbalanced_sampler(source),
+            base_seed=base_seed,
+            resumable=self.resumable,
         )
 
     def _resolve_user_specified_or_default(self) -> dict[str, int]:

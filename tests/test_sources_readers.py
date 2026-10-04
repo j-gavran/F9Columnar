@@ -2,7 +2,7 @@ from typing import get_args
 
 import pytest
 
-from f9columnar.ml.sources import Reader, SourcesConfigBuilder, filter_chain_by_reader
+from f9columnar.ml.sources import BaseSourcesBuilder, Reader, SourcesConfigBuilder, filter_chain_by_reader
 
 LAYOUT = {"flat": {"labels": "y"}}
 
@@ -87,3 +87,28 @@ def test_reader_gating_rejects_entries_outside_the_chain_or_gated_to_everyone() 
 
     with pytest.raises(ValueError, match="Unknown reader"):
         filter_chain_by_reader({"g": {"chain": ["A"]}}, "csv")  # type: ignore[arg-type]
+
+
+def _collated_source(reader: str, **data: object) -> dict:
+    source = _source(reader, **data)
+    source["collate"] = {"modalities": {"el": ["el_pt"]}, "modalities_metadata": {"events": ["w"]}}
+    return source
+
+
+def test_a_root_reader_reads_the_collate_fields_and_the_extra_fields() -> None:
+    source = SourcesConfigBuilder.build_source(_collated_source("root", key="tree"))
+
+    assert BaseSourcesBuilder.reader_for_source(source).fields == ["el_pt", "w"]  # type: ignore[attr-defined]
+
+    reader = BaseSourcesBuilder.reader_for_source(source, extra_fields=["mll", "w"])
+    assert reader.fields == ["el_pt", "mll", "w"]  # type: ignore[attr-defined]
+
+
+def test_the_processors_graph_of_a_source_appends_its_source_id() -> None:
+    source = SourcesConfigBuilder.build_source(_collated_source("root", key="tree"))
+
+    graph = BaseSourcesBuilder().processors_graph(source)
+
+    assert list(graph.processors) == ["input", "sourceIdProcessor"]
+    # only the training loader drops the graph bookkeeping, an event loop needs its payloads
+    assert graph.collect_metadata

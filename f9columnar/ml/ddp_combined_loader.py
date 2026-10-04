@@ -7,6 +7,7 @@ import torch
 import torch.distributed as dist
 from lightning.pytorch.utilities.combined_loader import CombinedLoader
 
+from f9columnar.pipeline.dataloader import ResumableDataLoader
 from f9columnar.utils.helpers import resolve_ddp_context
 
 # TODO: remove this once Lightning is updated to a version that doesn't trigger this warning
@@ -32,6 +33,13 @@ class DDPEqualizedCombinedLoader(CombinedLoader):
         _, world_size = resolve_ddp_context()
         self._ddp_active = world_size > 1 and dist.is_available() and dist.is_initialized()
         super().__iter__()
+
+        # a resumed loader past its first pass ended that pass before the checkpoint, so the epoch can end without it
+        if self._mode == "max_size_cycle":
+            for index, loader in enumerate(self.flattened):
+                if isinstance(loader, ResumableDataLoader) and loader.pass_index > 0:
+                    self._iterator._consumed[index] = True  # type: ignore[union-attr]
+
         return self
 
     def __next__(self) -> Any:

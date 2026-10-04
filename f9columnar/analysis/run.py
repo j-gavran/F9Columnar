@@ -209,32 +209,40 @@ class ColumnarEventLoop:
 
         iter_total = 0
 
-        for dataset in datasets:
-            if dataset.dataloader is None:
-                logging.warning(f"Dataset {dataset.name} has no dataloader. Skipping...")
+        # an error in a dataset must stop the live display, rich allows only one at a time
+        try:
+            for dataset in datasets:
+                if dataset.dataloader is None:
+                    logging.warning(f"Dataset {dataset.name} has no dataloader. Skipping...")
+                    if progress is not None:
+                        progress.update(ds_bar, advance=1)
+                    continue
+
+                start_time = time.time()
+                total = self._iterate_processors(
+                    dataset.dataloader,
+                    dataset.num_entries,
+                    is_data,
+                    dataset.name,
+                    progress,
+                )
+
+                total_time = time.time() - start_time
+                iter_total += total
+
                 if progress is not None:
                     progress.update(ds_bar, advance=1)
-                continue
 
-            start_time = time.time()
-            total = self._iterate_processors(dataset.dataloader, dataset.num_entries, is_data, dataset.name, progress)
+                if self.use_cut_flow:
+                    only_dump = self.no_plot_cut_flow
+                    self.time_flow.plot(is_data, dataset.name, total, total_time, only_dump).reset()
+                    self.cut_flow.plot(is_data, dataset.name, only_dump).reset()
 
-            total_time = time.time() - start_time
-            iter_total += total
-
+                dataset.dataloader, dataset.file_desc_dct = None, None  # type: ignore[assignment]
+                gc.collect()
+        finally:
             if progress is not None:
-                progress.update(ds_bar, advance=1)
-
-            if self.use_cut_flow:
-                only_dump = self.no_plot_cut_flow
-                self.time_flow.plot(is_data, dataset.name, total, total_time, only_dump).reset()
-                self.cut_flow.plot(is_data, dataset.name, only_dump).reset()
-
-            dataset.dataloader, dataset.file_desc_dct = None, None  # type: ignore[assignment]
-            gc.collect()
-
-        if progress is not None:
-            progress.stop()
+                progress.stop()
 
         logging.info(f"Total number of events processed: {iter_total}")
 

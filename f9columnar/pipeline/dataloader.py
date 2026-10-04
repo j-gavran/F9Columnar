@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import copy
 import glob
+import hashlib
 import io
 import logging
 import multiprocessing as mp
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections import deque
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -20,7 +22,7 @@ import torch
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
-from torch.utils.data import DataLoader, IterableDataset
+from torch.utils.data import DataLoader, IterableDataset, default_convert
 
 from f9columnar.ml.collate import CollateConfig
 from f9columnar.ml.imbalanced_sampler import ImbalancedSampler
@@ -323,6 +325,13 @@ class ChunkLoaderIterator:
         Class resampling applied to every chunk before the processors run.
     shuffle_seed : int or None
         Seed of both shuffles, set per worker and epoch by `ChunkIterableDataset`.
+
+    Attributes
+    ----------
+    position : dict[str, Any] or None
+        Where the iterator is after its last item: the row and the entry range of the last chunk it
+        read, the number of events of that chunk still in the buffer, and the shuffle state before
+        that chunk. `resume` continues from it.
     """
 
     def __init__(
@@ -360,9 +369,18 @@ class ChunkLoaderIterator:
         self._row_idx = 0
         self._chunks: Iterator[tuple[ak.Array, int, int]] | None = None
         self._current_file: str | None = None
+        # the first entry of the next row to open, `resume` sets it
+        self._resume_start: int | None = None
 
         self._buffer_arrays: ak.Array | None = None
         self._buffer_reports: list[ReportsDict] = []
+
+        # the last chunk read: its row, its entry range and the shuffle state before its event shuffle
+        self._chunk_row = 0
+        self._chunk_range = (0, 0)
+        self._chunk_rng_state: Mapping[str, Any] | None = None
+
+        self.position: dict[str, Any] | None = None
 
     def _make_report(self, start: int, stop: int) -> ReportsDict:
         row = self.iterators_df.iloc[self._row_idx]
@@ -430,7 +448,10 @@ class ChunkLoaderIterator:
             self.reader.open(locator)
             self._current_file = locator
 
-        self._chunks = self.reader.iter_chunks(int(row["start"]), int(row["stop"]), int(row["step_size"]))
+        start = int(row["start"]) if self._resume_start is None else self._resume_start
+        self._resume_start = None
+
+        self._chunks = self.reader.iter_chunks(start, int(row["stop"]), int(row["step_size"]))
 
     def _next_chunk(self) -> tuple[ak.Array, ReportsDict] | dict[str, Any]:
         """The next chunk of this worker, as the processors returned it."""
@@ -448,6 +469,9 @@ class ChunkLoaderIterator:
                 self._chunks = None
                 self._row_idx += 1
                 continue
+
+            self._chunk_row = self._row_idx
+            self._chunk_range = (start, stop)
 
             return self._run_processors(self._transform_chunk(arrays), self._make_report(start, stop))
 
@@ -467,16 +491,25 @@ class ChunkLoaderIterator:
 
         raise TypeError(f"{self.name}: the processors returned an unsupported type {type(result).__name__}.")
 
+    def _next_buffer_chunk(self) -> tuple[ak.Array, ReportsDict]:
+        """The next chunk for the buffer, its events in a random order with `shuffle_batch`."""
+        arrays, reports = self._next_chunk_arrays()
+
+        if self.shuffle_batch:
+            # `resume` gives the chunk the same order again from this state
+            self._chunk_rng_state = self._rng.bit_generator.state
+            if len(arrays) > 0:
+                arrays = arrays[self._rng.permutation(len(arrays))]
+
+        return arrays, reports
+
     def _fill_buffer(self) -> None:
         """Read chunks until the buffer holds a full batch or the worker runs out of rows."""
         while self._buffer_arrays is None or len(self._buffer_arrays) < int(self.batch_size or 0):
             try:
-                arrays, reports = self._next_chunk_arrays()
+                arrays, reports = self._next_buffer_chunk()
             except StopIteration:
                 break
-
-            if self.shuffle_batch and len(arrays) > 0:
-                arrays = arrays[self._rng.permutation(len(arrays))]
 
             if self._buffer_arrays is None:
                 self._buffer_arrays = arrays
@@ -486,9 +519,46 @@ class ChunkLoaderIterator:
 
             self._buffer_reports.append(reports)
 
+    def _make_position(self, leftover: int) -> dict[str, Any]:
+        return {
+            "row": self._chunk_row,
+            "start": self._chunk_range[0],
+            "stop": self._chunk_range[1],
+            "leftover": leftover,
+            "rng": self._chunk_rng_state,
+        }
+
+    def resume(self, position: dict[str, Any]) -> None:
+        """Continue after the item that left an iterator at `position`.
+
+        The plan, the shuffle seed and the processors must be the same as in that iterator. The
+        iterator does not read the chunks before the last chunk of `position`. It reads that chunk
+        again and keeps its leftover events in the buffer. With an imbalanced sampler, that chunk
+        gets a new random sample.
+        """
+        self._row_idx = int(position["row"])
+        self.position = position
+
+        if self.batch_size is None:
+            # one chunk is one item, the next item is the next chunk
+            self._resume_start = int(position["stop"])
+            return None
+
+        self._resume_start = int(position["start"])
+        if position["rng"] is not None:
+            self._rng.bit_generator.state = position["rng"]
+
+        arrays, _ = self._next_buffer_chunk()
+
+        leftover = int(position["leftover"])
+        if leftover > 0:
+            self._buffer_arrays = ak.to_packed(arrays[len(arrays) - leftover :])
+
     def __next__(self) -> tuple[ak.Array, ReportsDict] | dict[str, Any]:
         if self.batch_size is None:
-            return self._next_chunk()
+            result = self._next_chunk()
+            self.position = self._make_position(0)
+            return result
 
         self._fill_buffer()
 
@@ -513,6 +583,9 @@ class ChunkLoaderIterator:
         # a batch spans several chunks, carry the report of the last one
         reports = self._buffer_reports[-1] if self._buffer_reports else {}
         self._buffer_reports = []
+
+        # the leftover is the end of the last chunk read, `resume` reads that chunk again
+        self.position = self._make_position(0 if self._buffer_arrays is None else len(self._buffer_arrays))
 
         return out_arrays, reports
 
@@ -592,6 +665,10 @@ class PartitionedChunkLoaderIterator:
 
         self._buffer_arrays: ak.Array | None = None
         self._buffer_reports: list[dict[str, ReportsDict]] = []
+
+        # the number of items given, `resume` reads as many again
+        self._items = 0
+        self.position: dict[str, Any] | None = None
 
     @staticmethod
     def _row_chunk_sizes(start: Any, stop: Any, step_size: Any) -> list[int]:
@@ -708,7 +785,27 @@ class PartitionedChunkLoaderIterator:
 
         return concatenated, reports_dct
 
+    def resume(self, position: dict[str, Any]) -> None:
+        """Continue after the item that left an iterator at `position`.
+
+        The partitions cannot skip their chunks, so the iterator reads the items before `position` again
+        and drops them.
+        """
+        for _ in range(int(position["items"])):
+            try:
+                next(self)
+            except StopIteration:
+                return None
+
     def __next__(self) -> tuple[ak.Array, dict[str, ReportsDict]]:
+        item = self._next_item()
+
+        self._items += 1
+        self.position = {"items": self._items}
+
+        return item
+
+    def _next_item(self) -> tuple[ak.Array, dict[str, ReportsDict]]:
         partition_batch_size = self.partitioned_config.partition_batch_size
 
         if partition_batch_size is None:
@@ -784,6 +881,13 @@ class PartitionedChunkLoaderIterator:
 
 
 class ChunkIterableDataset(IterableDataset):
+    """Give each worker the iterator of its rows of the plan.
+
+    With `resumable`, the dataset gives each item together with the worker and its position, for a
+    `ResumableDataLoader`. A resumable dataset that shuffles needs `base_seed`, so that a resumed
+    run reads the rows in the same order.
+    """
+
     def __init__(
         self,
         name: str,
@@ -798,6 +902,7 @@ class ChunkIterableDataset(IterableDataset):
         drop_last: bool = False,
         imbalanced_sampler: ImbalancedSampler | None = None,
         base_seed: int | None = None,
+        resumable: bool = False,
     ) -> None:
         self.name = name
         self.worker_iterators_df = worker_iterators_df
@@ -811,6 +916,13 @@ class ChunkIterableDataset(IterableDataset):
         self.drop_last = drop_last
         self.imbalanced_sampler = imbalanced_sampler
         self.base_seed = base_seed
+        self.resumable = resumable
+
+        if resumable and base_seed is None and self._shuffle_is_on():
+            raise ValueError(f"Dataset {name!r}: a resumable dataset that shuffles needs a base_seed.")
+
+        # worker -> position, each worker continues from its position once, see `ResumableDataLoader.resume`
+        self.resume_positions: dict[int, dict[str, Any]] | None = None
 
         # shuffle epoch lives in shared memory
         self._epoch_shared = torch.zeros((), dtype=torch.long).share_memory_()
@@ -821,6 +933,29 @@ class ChunkIterableDataset(IterableDataset):
         """Pin the shuffle epoch for the next iteration (reaches persistent workers)."""
         self._epoch_shared.fill_(int(epoch))
         self._epoch_is_external.fill_(True)
+
+    def pinned_epoch(self) -> int | None:
+        """The epoch that `set_epoch` pinned, or `None` if the workers count the epochs."""
+        if bool(self._epoch_is_external.item()):
+            return int(self._epoch_shared.item())
+
+        return None
+
+    def plan_hash(self) -> str:
+        """A hash of the plan and of the settings that give the item order. A resumed epoch needs the same."""
+        digest = hashlib.sha256(pd.util.hash_pandas_object(self.worker_iterators_df, index=False).to_numpy().tobytes())
+
+        settings = (
+            self.shuffle_chunks,
+            self.shuffle_batch,
+            self.batch_size,
+            self.drop_last,
+            self.base_seed,
+            self.partitioned_config,
+        )
+        digest.update(repr(settings).encode())
+
+        return digest.hexdigest()
 
     def _resolve_epoch(self) -> int:
         if bool(self._epoch_is_external.item()):
@@ -836,7 +971,7 @@ class ChunkIterableDataset(IterableDataset):
         mixed = (int(base) ^ (worker_id * 1_000_003) ^ (epoch * 1_000_033) ^ (rank * 1_000_039)) & 0xFFFF_FFFF
         return int(mixed)
 
-    def __iter__(self) -> ChunkLoaderIterator | PartitionedChunkLoaderIterator:
+    def __iter__(self) -> Iterator[Any]:
         worker_info = torch.utils.data.get_worker_info()
 
         if worker_info is None:
@@ -852,7 +987,28 @@ class ChunkIterableDataset(IterableDataset):
         if self._shuffle_is_on():
             shuffle_seed = self._shuffle_seed(worker_id, self._resolve_epoch())
 
-        return self._make_iterator(iterators_df, processors, shuffle_seed)
+        iterator = self._make_iterator(iterators_df, processors, shuffle_seed)
+
+        if self.resume_positions is not None:
+            position = self.resume_positions.get(worker_id)
+            # this is the copy of one worker, its next pass starts at the first item
+            self.resume_positions = None
+
+            if position is not None:
+                iterator.resume(position)
+
+        if self.resumable:
+            return self._items_with_positions(iterator, worker_id)
+
+        return iterator
+
+    @staticmethod
+    def _items_with_positions(
+        iterator: ChunkLoaderIterator | PartitionedChunkLoaderIterator, worker_id: int
+    ) -> Iterator[tuple[Any, tuple[int, dict[str, Any] | None]]]:
+        """Give each item of `iterator` with the worker and the position of the iterator after the item."""
+        for item in iterator:
+            yield item, (worker_id, iterator.position)
 
     def _shuffle_is_on(self) -> bool:
         """Whether the iterator needs a per-worker, per-epoch seed."""
@@ -897,6 +1053,130 @@ class ChunkIterableDataset(IterableDataset):
         )
 
 
+class PositionCollate:
+    """Collate the item of an `(item, position)` pair and keep the position with it."""
+
+    def __init__(self, collate_fn: Callable[..., Any] | None) -> None:
+        self.collate_fn = collate_fn
+
+    def __call__(self, data: tuple[Any, Any]) -> tuple[Any, Any]:
+        item, position = data
+
+        if self.collate_fn is None:
+            return default_convert(item), position
+
+        return self.collate_fn(item), position
+
+
+class ResumableDataLoader(DataLoader):
+    """A `DataLoader` of a resumable `ChunkIterableDataset` that knows where each worker is in the epoch.
+
+    An epoch starts when `set_epoch` of the dataset sets a new epoch. A combined loader can start
+    this loader again in the same epoch, that is a new pass of the same epoch.
+    """
+
+    dataset: ChunkIterableDataset
+
+    def __init__(self, dataset: ChunkIterableDataset, **kwargs: Any) -> None:
+        super().__init__(dataset, **kwargs)
+
+        # the number of items that training used since it started, over all epochs
+        self.trained_items: Callable[[], int] | None = None
+
+        self._epoch: int | None = None
+        self.pass_index = 0
+        self._pass_ended = False
+
+        # the items of this epoch count from 0, `trained_items` was `_base` before the first one
+        self._base = 0
+        self._next_item = 0
+
+        # the worker positions after the trained items, and the pass they are in
+        self._trained: dict[int, dict[str, Any]] = {}
+        self._trained_pass = 0
+
+        # `(item, pass, worker, position)` of the items that training did not use yet
+        self._waiting: deque[tuple[int, int, int, dict[str, Any]]] = deque()
+
+        self._resume_state: dict[str, Any] | None = None
+
+    def __iter__(self) -> Iterator[Any]:  # type: ignore[override]
+        epoch = self.dataset.pinned_epoch()
+
+        # a combined loader starts this loader again after a pass of the epoch ends, any other start begins an epoch
+        if self._resume_state is None and epoch is not None and epoch == self._epoch and self._pass_ended:
+            self.pass_index += 1
+        else:
+            state = self._resume_state
+
+            self._epoch = epoch
+            self.pass_index = 0 if state is None else int(state["pass"])
+            self._base = 0 if self.trained_items is None else self.trained_items()
+            self._next_item = 0
+            self._trained = {} if state is None else dict(state["workers"])
+            self._trained_pass = self.pass_index
+            self._waiting.clear()
+
+        self._resume_state = None
+        self._pass_ended = False
+
+        iterator = super().__iter__()
+
+        # every worker holds its own copy of the positions now
+        self.dataset.resume_positions = None
+
+        return self._record_positions(iterator)
+
+    def _record_positions(self, iterator: Iterator[Any]) -> Iterator[Any]:
+        for item, (worker, position) in iterator:
+            if self.trained_items is not None:
+                self._waiting.append((self._next_item, self.pass_index, worker, position))
+                self._next_item += 1
+                self._update_trained()
+
+            yield item
+
+        self._pass_ended = True
+
+    def _update_trained(self) -> None:
+        if self.trained_items is None:
+            raise RuntimeError(f"Dataset {self.dataset.name!r}: set `trained_items` before asking for positions.")
+
+        trained = self.trained_items() - self._base
+
+        while self._waiting and self._waiting[0][0] < trained:
+            _, pass_index, worker, position = self._waiting.popleft()
+
+            if pass_index != self._trained_pass:
+                self._trained = {}
+                self._trained_pass = pass_index
+
+            self._trained[worker] = position
+
+    def positions(self) -> dict[str, Any]:
+        """The epoch, the pass, the plan hash and the worker positions after the trained items."""
+        self._update_trained()
+
+        return {
+            "epoch": self._epoch,
+            "pass": self._trained_pass,
+            "plan_hash": self.dataset.plan_hash(),
+            "workers": dict(self._trained),
+        }
+
+    def resume(self, state: dict[str, Any]) -> None:
+        """Continue the epoch of `state` from its worker positions. Call it before `iter`."""
+        if state["plan_hash"] != self.dataset.plan_hash():
+            raise RuntimeError(f"Dataset {self.dataset.name!r}: the plan or the batching changed since the checkpoint.")
+
+        self.dataset.resume_positions = dict(state["workers"])
+        self._resume_state = state
+
+        logging.info(
+            f"Dataset {self.dataset.name!r}: {len(state['workers'])} worker(s) continue epoch {state['epoch']}."
+        )
+
+
 def _make_dataloader(
     name: str,
     dataset: IterableDataset,
@@ -917,6 +1197,15 @@ def _make_dataloader(
     if dataloader_kwargs:
         logging.info(f"DataLoader({name!r}) extra kwargs: {dataloader_kwargs}.")
 
+    if isinstance(dataset, ChunkIterableDataset) and dataset.resumable:
+        return ResumableDataLoader(
+            dataset,
+            batch_size=None,
+            num_workers=num_workers,
+            collate_fn=PositionCollate(collate_fn),
+            **dataloader_kwargs,
+        )
+
     return DataLoader(
         dataset,
         batch_size=None,
@@ -929,7 +1218,8 @@ def _make_dataloader(
 def resolve_pile_files(files: str | list[str]) -> list[str]:
     """The pile files to read, expanding a wildcard that ends with `*`."""
     if type(files) is str and files.endswith("*"):
-        files = glob.glob(f"{files}.hdf5")
+        # sorted, so that every run makes the same plan
+        files = sorted(glob.glob(f"{files}.hdf5"))
         logging.info(f"Wildcard found {len(files)} pile files.")
 
     if type(files) is not list:
@@ -1061,6 +1351,7 @@ def get_chunk_dataloader(
     drop_last: bool = False,
     imbalanced_sampler: ImbalancedSampler | None = None,
     base_seed: int | None = None,
+    resumable: bool = False,
     prepare_num_workers: int | None = None,
     dataloader_kwargs: dict[str, Any] | None = None,
     stage: str | None = None,
@@ -1114,6 +1405,9 @@ def get_chunk_dataloader(
         Makes the classes of each chunk equal before the processors run. DDP does not permit it.
     base_seed : int | None
         The seed of the shuffles. Each worker and each epoch gets its own seed from this number.
+    resumable : bool
+        Give a `ResumableDataLoader`, which can continue an epoch from a checkpoint. A loader that
+        shuffles needs `base_seed` for this.
     prepare_num_workers : int | None
         The number of processes that count the entries of the files. The `piles` reader uses 1,
         because a pile gives its count in its metadata.
@@ -1251,6 +1545,7 @@ def get_chunk_dataloader(
         drop_last=drop_last,
         imbalanced_sampler=imbalanced_sampler,
         base_seed=base_seed,
+        resumable=resumable,
     )
 
     if single_threaded:

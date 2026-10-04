@@ -176,14 +176,17 @@ class ReaderPhysicsDataset(PhysicsDataset):
 
     def setup_dataloader(
         self,
-        step_size: int,
+        step_size: int | None,
         num_workers: int = 0,
         step_size_split: bool = False,
         file_entry_ranges: dict[str, tuple[int, int]] | None = None,
         partitioned_config: PartitionedConfig | None = None,
         **dataloader_kwargs: Any,
     ) -> ReaderPhysicsDataset:
-        """Set up the loader of this dataset. The reader gives the tree and the branches itself."""
+        """Set up the loader of this dataset. The reader gives the tree and the branches itself.
+
+        `step_size=None` reads each pile in one chunk, the other readers need a step size.
+        """
         self.dataloader_config = DatasetLoaderConfig(
             step_size=step_size,
             num_workers=num_workers,

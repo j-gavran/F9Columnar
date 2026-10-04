@@ -23,6 +23,7 @@ test:
         - tests/test_dataloader.py
         - tests/test_dataloader_ddp.py
         - tests/test_histograms.py
+        - tests/test_ml_score.py
         - tests/test_ml_score_discriminants.py
         - tests/test_nn_scalers.py
         - tests/test_pile_shuffler.py
@@ -30,6 +31,7 @@ test:
         - tests/test_planner.py
         - tests/test_processors.py
         - tests/test_readers.py
+        - tests/test_resume.py
         - tests/test_root_import.py
         - tests/test_root_loading.py
         - tests/test_root_writer.py
