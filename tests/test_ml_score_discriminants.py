@@ -9,7 +9,7 @@ must serve as both the type lookup and the output array name.
 import numpy as np
 import pytest
 import torch
-from f9columnar.ml.discriminants import DiscriminantConfig, LabelParser, MLDiscriminants
+from f9columnar.ml.discriminants import DiscriminantConfig, LabelParser, MLDiscriminants, PriorWeightsParser
 
 LABELS = {"sigA": 0, "sigB": 1, "bkg0": 2, "bkg1": 3}
 
@@ -87,3 +87,63 @@ class TestValidation:
         """Backward-compat path: `name` doubles as `kind`, so an unknown name is an invalid kind."""
         with pytest.raises(ValueError, match="Invalid discriminant kind"):
             _md([DiscriminantConfig(name="not_a_real_discriminant")])
+
+
+def _yields(sum_w: dict[str, float]) -> PriorWeightsParser:
+    return PriorWeightsParser({"plot": {"sum_w": sum_w}}, stage="plot")
+
+
+class TestArgmax:
+    def test_argmax_gives_the_label_of_the_most_probable_class_of_classes(self) -> None:
+        """`sigA` is the most probable class of the first event, but it is not one of `classes`."""
+        md = _md([DiscriminantConfig(name="region", kind="argmax", classes=["sigB", "bkg0"])])
+        out = md.get(_logits([[3.0, 1.0, 2.0, 0.0], [0.0, 5.0, 2.0, 4.0]]), is_multiclass=True)
+
+        assert out is not None
+        np.testing.assert_array_equal(out["region"], [2.0, 1.0])
+
+    def test_prior_free_argmax_divides_the_probabilities_by_the_yields(self) -> None:
+        """The most probable class is `bkg0`, but per unit of yield `sigA` is the most probable."""
+        configs = [
+            DiscriminantConfig(name="physical", kind="argmax", classes=list(LABELS)),
+            DiscriminantConfig(name="prior_free", kind="prior_free_argmax", classes=list(LABELS)),
+        ]
+        weights = _yields({"0": 1.0, "1": 1.0, "2": 100.0, "3": 100.0})
+        md = MLDiscriminants(configs, label_parser=LabelParser(LABELS), weights_parser=weights)
+        out = md.get(_logits([[0.5, 0.0, 2.0, 0.0]]), is_multiclass=True)
+
+        assert out is not None
+        np.testing.assert_array_equal(out["physical"], [2.0])
+        np.testing.assert_array_equal(out["prior_free"], [0.0])
+
+    def test_prior_free_argmax_needs_the_yields(self) -> None:
+        with pytest.raises(ValueError, match="class_priors"):
+            _md([DiscriminantConfig(name="region", kind="prior_free_argmax", classes=["sigA", "bkg0"])])
+
+    def test_prior_free_argmax_refuses_a_class_without_yield(self) -> None:
+        configs = [DiscriminantConfig(name="region", kind="prior_free_argmax", classes=["sigA", "bkg0"])]
+        weights = _yields({"0": 0.0, "1": 1.0, "2": 1.0, "3": 1.0})
+        with pytest.raises(ValueError, match="finite and positive"):
+            MLDiscriminants(configs, label_parser=LabelParser(LABELS), weights_parser=weights)
+
+    def test_event_counts_argmax_divides_the_probabilities_by_the_mean_weights(self) -> None:
+        """Per unit of yield `sigA` wins, but `sigA` has the largest mean weight, so per MC event `sigB` wins."""
+        configs = [
+            DiscriminantConfig(name="prior_free", kind="prior_free_argmax", classes=list(LABELS)),
+            DiscriminantConfig(name="event_counts", kind="event_counts_argmax", classes=list(LABELS)),
+        ]
+        sum_w = {"0": 1.0, "1": 2.0, "2": 100.0, "3": 100.0}
+        mean_w = {"0": 1.0, "1": 0.01, "2": 0.1, "3": 0.1}
+        weights = PriorWeightsParser({"plot": {"sum_w": sum_w, "mean_w": mean_w}}, stage="plot")
+        md = MLDiscriminants(configs, label_parser=LabelParser(LABELS), weights_parser=weights)
+        out = md.get(_logits([[0.5, 0.0, 2.0, 0.0]]), is_multiclass=True)
+
+        assert out is not None
+        np.testing.assert_array_equal(out["prior_free"], [0.0])
+        np.testing.assert_array_equal(out["event_counts"], [1.0])
+
+    def test_event_counts_argmax_needs_the_mean_weights(self) -> None:
+        configs = [DiscriminantConfig(name="region", kind="event_counts_argmax", classes=["sigA", "bkg0"])]
+        weights = _yields({"0": 1.0, "1": 1.0, "2": 1.0, "3": 1.0})
+        with pytest.raises(ValueError, match="class_means"):
+            MLDiscriminants(configs, label_parser=LabelParser(LABELS), weights_parser=weights)

@@ -56,7 +56,7 @@ class MergedHistsPlotter:
         main_size_inch: tuple[float, float] = (4.4, 3.2),
         lower_panel_height_inch: float = 0.8,
         panel_gap_inch: float = 0.3,
-        margins_inch: tuple[float, float, float, float] = (1.1, 0.5, 0.5, 0.8),
+        margins_inch: tuple[float, float, float, float] = (1.1, 0.5, 0.5, 1.0),
     ) -> None:
         """Enforce fixed absolute inch sizes for the main panel and any lower panels."""
         lower_axes = lower_axes or []

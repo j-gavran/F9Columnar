@@ -20,6 +20,7 @@ class DiscriminantConfig:
     signal_classes: list[str] | None = None
     background_classes: list[str] | None = None
     kind: str | None = None
+    classes: list[str] | None = None
 
 
 @dataclass
@@ -239,6 +240,78 @@ class ConditionalSignalProbability(DiscriminantBase):
 
 
 @dataclass
+class Argmax(DiscriminantBase):
+    """The label index of the most probable class of `classes`, for the regions of the largest score."""
+
+    key: ClassVar[str] = "argmax"
+    is_multiclass: ClassVar[bool] = True
+    classes: list[int]
+
+    def __post_init__(self) -> None:
+        if not self.classes:
+            raise ValueError(f"{self.key}: `classes` is empty, give the classes to compare.")
+
+    def _scores(self, probabilities: torch.Tensor) -> torch.Tensor:
+        return probabilities[:, self.classes]
+
+    def compute(self, probabilities: torch.Tensor) -> torch.Tensor:
+        best = torch.argmax(self._scores(probabilities), dim=1)
+        return torch.tensor(self.classes, dtype=probabilities.dtype)[best]
+
+
+@dataclass
+class PriorFreeArgmax(Argmax):
+    """The label index of the largest p_k / Y_k of `classes`, with Y_k the MC weight sum of class k.
+
+    For a physical posterior p_k ~ Y_k f_k(x), this is the class of the largest density f_k(x): every class is
+    equally likely before the event is seen.
+    """
+
+    key: ClassVar[str] = "prior_free_argmax"
+    class_priors: list[float]
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+
+        for prior in self.class_priors:
+            if not np.isfinite(prior) or prior <= 0.0:
+                raise ValueError(
+                    f"{self.key}: the MC weight sums of the classes {self.classes} are {self.class_priors}, each must "
+                    "be finite and positive to divide by it."
+                )
+
+    def _scores(self, probabilities: torch.Tensor) -> torch.Tensor:
+        priors = torch.tensor(self.class_priors, dtype=probabilities.dtype)
+        return probabilities[:, self.classes] / priors
+
+
+@dataclass
+class EventCountsArgmax(Argmax):
+    """The label index of the largest p_k / Z_k of `classes`, with Z_k = E[W | k] the mean MC event weight of class k.
+
+    For a physical posterior p_k ~ Y_k f_k(x) = N_k Z_k f_k(x), this weights every class by its number of MC events
+    N_k instead of its yield Y_k.
+    """
+
+    key: ClassVar[str] = "event_counts_argmax"
+    class_means: list[float]
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+
+        for mean in self.class_means:
+            if not np.isfinite(mean) or mean <= 0.0:
+                raise ValueError(
+                    f"{self.key}: the mean MC weights of the classes {self.classes} are {self.class_means}, each must "
+                    "be finite and positive to divide by it."
+                )
+
+    def _scores(self, probabilities: torch.Tensor) -> torch.Tensor:
+        means = torch.tensor(self.class_means, dtype=probabilities.dtype)
+        return probabilities[:, self.classes] / means
+
+
+@dataclass
 class Top1Probability(DiscriminantBase):
     key: ClassVar[str] = "top1_probability"
     is_multiclass: ClassVar[bool] = True
@@ -295,6 +368,8 @@ class LabelParser:
 class PriorWeightsParser:
     def __init__(self, mc_class_weights: dict[str, dict[str, Any]], stage: str | None = None) -> None:
         self.mc_class_weights: dict[int, float] = {}
+        # the mean MC event weight of each class, E[W | k], when the stage gives one (`mean_w`)
+        self.mc_class_means: dict[int, float] = {}
 
         if mc_class_weights is not None:
             self._setup_weights(mc_class_weights, stage)
@@ -304,6 +379,10 @@ class PriorWeightsParser:
             stage_weights = mc_class_weights[stage]
             sum_w = stage_weights["sum_w"]
             self.mc_class_weights = {int(label): weight for label, weight in sum_w.items()}
+
+            # means do not add up over stages, so only a single stage gives them
+            mean_w = stage_weights.get("mean_w", None) or {}
+            self.mc_class_means = {int(label): mean for label, mean in mean_w.items()}
         else:
             for stage_weights in mc_class_weights.values():
                 sum_w = stage_weights["sum_w"]
@@ -324,6 +403,15 @@ class PriorWeightsParser:
     def get_sum_weights(self, label_indices: list[int]) -> float:
         return sum(self.get_weights(label_indices))
 
+    def has_means(self) -> bool:
+        return len(self.mc_class_means) > 0
+
+    def get_means(self, label_indices: list[int]) -> list[float]:
+        missing = [idx for idx in label_indices if idx not in self.mc_class_means]
+        if missing:
+            raise ValueError(f"Label indices {missing} have no mean MC weight (`mean_w`) in the MC class weights.")
+        return [self.mc_class_means[idx] for idx in label_indices]
+
 
 @dataclass(frozen=True)
 class _DiscriminantConfig:
@@ -339,6 +427,9 @@ class _DiscriminantConfig:
     background_priors: list[float] | None = None
     signal_weight_sum: float | None = None
     background_weight_sum: float | None = None
+    classes: list[int] | None = None
+    class_priors: list[float] | None = None
+    class_means: list[float] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         config = asdict(self)
@@ -372,6 +463,9 @@ class MLDiscriminants:
         PriorCorrectedGroupsRatio.key: PriorCorrectedGroupsRatio,
         PriorCorrectedGroupsLogRatio.key: PriorCorrectedGroupsLogRatio,
         ConditionalSignalProbability.key: ConditionalSignalProbability,
+        Argmax.key: Argmax,
+        PriorFreeArgmax.key: PriorFreeArgmax,
+        EventCountsArgmax.key: EventCountsArgmax,
         Top1Probability.key: Top1Probability,
         MarginTop2.key: MarginTop2,
         Entropy.key: Entropy,
@@ -423,11 +517,20 @@ class MLDiscriminants:
                 )
             background_classes = label_parser.get_class_indices(config.background_classes)
 
+        classes: list[int] | None = None
+        if config.classes is not None:
+            if label_parser is None:
+                raise ValueError(
+                    f"Discriminant '{config.name}' uses classes but labels were not provided to MLScoreProcessor."
+                )
+            classes = label_parser.get_class_indices(config.classes)
+
         return _DiscriminantConfig(
             name=config.name,
             class_idx=class_idx,
             signal_classes=signal_classes,
             background_classes=background_classes,
+            classes=classes,
         )
 
     def _all_class_indices(self, label_parser: LabelParser | None) -> list[int] | None:
@@ -473,6 +576,14 @@ class MLDiscriminants:
                 config_kwargs["background_priors"] = weights_parser.get_weights(background_classes)
             if config.background_weight_sum is None:
                 config_kwargs["background_weight_sum"] = weights_parser.get_sum_weights(background_classes)
+
+        classes = config_kwargs.get("classes", None)
+        if weights_parser is not None and classes is not None and config.class_priors is None:
+            config_kwargs["class_priors"] = weights_parser.get_weights(classes)
+
+        if weights_parser is not None and classes is not None and config.class_means is None:
+            if weights_parser.has_means():
+                config_kwargs["class_means"] = weights_parser.get_means(classes)
 
         return config_kwargs
 
