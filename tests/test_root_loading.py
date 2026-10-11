@@ -1391,3 +1391,26 @@ def test_stage_config_keeps_the_row_shuffle_in_eval_only_when_asked(shuffle_in_e
         evaluated = dm._stage_raw_config(stage)["sources"][0]["partitioned"]
         assert evaluated["shuffle_partitions"] is False
         assert evaluated["shuffle_batch_partitions"] is shuffle_in_eval
+
+
+def test_stage_config_drops_the_last_batch_in_train_only() -> None:
+    """`drop_last` and `partition_drop_last_batch` stay on for train and go off for val and test.
+
+    The data block is shared by all stages, and val and test evaluate every event exactly once: a
+    dropped last batch would leave out the same events at every validation.
+    """
+    from f9columnar.ml.lightning_data_module import LightningCombinedSourcesDataModule
+
+    config = _sources_config_with_partition_shuffle(shuffle_in_eval=False)
+    config["sources"][0]["data"]["drop_last"] = True
+    config["sources"][0]["partitioned"]["partition_drop_last_batch"] = True
+    dm = LightningCombinedSourcesDataModule(name="probe", config=config)
+
+    train = dm._stage_raw_config("train")["sources"][0]
+    assert train["data"]["drop_last"] is True
+    assert train["partitioned"]["partition_drop_last_batch"] is True
+
+    for stage in ("val", "test"):
+        evaluated = dm._stage_raw_config(stage)["sources"][0]
+        assert evaluated["data"]["drop_last"] is False
+        assert evaluated["partitioned"]["partition_drop_last_batch"] is False

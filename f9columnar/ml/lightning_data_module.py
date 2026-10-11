@@ -101,6 +101,10 @@ class LightningCombinedSourcesDataModule(L.LightningDataModule):
                     logging.info(f"Disabling shuffle for stage '{stage}'.")
                     data["shuffle"] = False
 
+                if isinstance(data, dict) and data.get("drop_last"):
+                    logging.info(f"Disabling drop_last for stage '{stage}' (every event evaluated exactly once).")
+                    data["drop_last"] = False
+
                 partitioned = source.get("partitioned")
                 if isinstance(partitioned, dict):
                     if partitioned.get("shuffle_partitions"):
@@ -121,6 +125,10 @@ class LightningCombinedSourcesDataModule(L.LightningDataModule):
                             f"(every event evaluated exactly once)."
                         )
                         partitioned["partition_mode"] = "max_size"
+
+                    if partitioned.get("partition_drop_last_batch"):
+                        logging.info(f"Disabling partition_drop_last_batch for stage '{stage}'.")
+                        partitioned["partition_drop_last_batch"] = False
 
                 collate = source.get("collate")
                 if isinstance(collate, dict) and collate.get("augmentations") is not None:

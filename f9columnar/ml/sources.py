@@ -787,7 +787,7 @@ class SourcesConfigBuilder:
               step_size: 8192            # the entries in one read step, necessary except for piles
               num_workers: 0             # the dataloader workers, `0` reads here, `-1` uses all cores
               shuffle: false             # read the chunks and the events of a batch in a random order
-              drop_last: false           # drop the last batch if it has fewer events
+              drop_last: false           # drop the last batch of each worker if it has fewer events, train only
               prefetch_factor: 2         # these five go to the torch `DataLoader` as they are,
               pin_memory: false          #   `prefetch_factor` works only with workers
               persistent_workers: false
@@ -823,7 +823,7 @@ class SourcesConfigBuilder:
               shuffle_partitions: true   # read the partitions in a random order
               shuffle_batch_partitions: false     # mix the events of the partitions inside a batch
               shuffle_batch_partitions_in_eval: false  # the same, outside the training stage
-              partition_drop_last_batch: false    # drop the last batch if it is small
+              partition_drop_last_batch: false    # drop the last batch if it is small, train only
               equalize_partition_chunks: false    # give each worker the same chunks of each partition
 
             imbalanced_sampler:          # make the classes of each chunk equal
