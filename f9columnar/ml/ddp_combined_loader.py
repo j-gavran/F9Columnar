@@ -20,18 +20,23 @@ class DDPEqualizedCombinedLoader(CombinedLoader):
     Each `__next__` here reduces a "do I still have a batch" flag with `MIN` across ranks. The
     moment any rank's loader is exhausted, every rank raises `StopIteration` on the same step,
     so all ranks run an identical number of steps (and an identical number of control
-    collectives, so the control collective itself never deadlocks). The longer rank discards
-    its one extra batch.
+    collectives, so the control collective itself never deadlocks). The longer ranks discard
+    their extra batches.
+
+    Training needs this, because every step all-reduces the gradients. Validation and test run
+    no collective per step, so they pass `equalize_ranks=False` and every rank reads all of its
+    events instead of dropping them.
     """
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, equalize_ranks: bool = True, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        self.equalize_ranks = bool(equalize_ranks)
         self._ddp_active = False
 
     def __iter__(self) -> DDPEqualizedCombinedLoader:
         # recompute each epoch
         _, world_size = resolve_ddp_context()
-        self._ddp_active = world_size > 1 and dist.is_available() and dist.is_initialized()
+        self._ddp_active = self.equalize_ranks and world_size > 1 and dist.is_available() and dist.is_initialized()
         super().__iter__()
 
         # a resumed loader past its first pass ended that pass before the checkpoint, so the epoch can end without it

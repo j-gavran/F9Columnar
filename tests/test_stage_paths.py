@@ -8,6 +8,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from f9columnar.ml.ddp_combined_loader import DDPEqualizedCombinedLoader
 from f9columnar.ml.lightning_data_module import LightningCombinedSourcesDataModule
 from f9columnar.ml.sources import SourcesConfigBuilder
 
@@ -104,6 +105,17 @@ def test_a_prefix_in_one_directory(split_files: dict[str, list[str]]) -> None:
 
     assert len(_events(dm.train_dataloader())) == STAGE_SIZES["train"]
     assert len(_events(dm.val_dataloader())) == STAGE_SIZES["val"]
+
+
+def test_only_the_train_loader_equalizes_the_ranks(split_files: dict[str, list[str]]) -> None:
+    dm = LightningCombinedSourcesDataModule("t", _config({stage: split_files[stage] for stage in STAGE_SIZES}))
+
+    loaders = {"train": dm.train_dataloader(), "val": dm.val_dataloader(), "test": dm.test_dataloader()}
+
+    # under DDP a val or test rank stopped at the shortest rank would drop its remaining events
+    for stage, loader in loaders.items():
+        assert isinstance(loader, DDPEqualizedCombinedLoader)
+        assert loader.equalize_ranks is (stage == "train")
 
 
 def test_stage_paths_replaces_paths(split_files: dict[str, list[str]]) -> None:

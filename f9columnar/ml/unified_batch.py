@@ -269,6 +269,8 @@ class UnifiedCombinedLoader(DDPEqualizedCombinedLoader):
         The `source_id` of each source, for the per-event id tensor of the merged batch.
     shuffle : bool, optional
         Give the merged events a random order, not one block per source.
+    equalize_ranks : bool, optional
+        Stop every DDP rank at the shortest rank, which training needs. See `DDPEqualizedCombinedLoader`.
     """
 
     def __init__(
@@ -277,8 +279,9 @@ class UnifiedCombinedLoader(DDPEqualizedCombinedLoader):
         mode: str = "min_size",
         source_ids: dict[str, int] | None = None,
         shuffle: bool = False,
+        equalize_ranks: bool = True,
     ) -> None:
-        super().__init__(iterables, mode)
+        super().__init__(iterables, mode, equalize_ranks=equalize_ranks)
 
         self._source_ids = dict(source_ids or {})
         self._unified_shuffle = shuffle

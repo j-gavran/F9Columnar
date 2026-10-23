@@ -249,6 +249,8 @@ class LightningCombinedSourcesDataModule(L.LightningDataModule):
             extra_processors=self.extra_processors,
             seed=self.seed,
             resumable=stage == "train",
+            # only training all-reduces every step, val and test ranks read all of their events
+            equalize_ranks=stage == "train",
         )
 
         # the stage of a source that splits by path or by pile index, `paths_for_stage` reads it

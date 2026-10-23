@@ -781,16 +781,20 @@ def _spawn_with_timeout(fn, args: tuple, nprocs: int, timeout: float = 120.0) ->
             pytest.fail(f"gloo workers did not finish within {timeout}s (possible DDP deadlock)")
 
 
-def _gloo_truncate_combined_loader_worker(rank: int, world_size: int, port: int, lengths: list[int], ret: dict) -> None:
+def _gloo_combined_loader_worker(
+    rank: int, world_size: int, port: int, lengths: list[int], equalize_ranks: bool, ret: dict
+) -> None:
     """Each rank builds a DDPEqualizedCombinedLoader over a single source of a
-    rank-specific length, then iterates to exhaustion. Pre-fix this would deadlock
-    (ranks yield different counts); post-fix every rank yields the global minimum.
+    rank-specific length, then iterates to exhaustion. With `equalize_ranks` every rank
+    yields the global minimum, without it every rank yields all of its own batches.
     """
     os.environ["MASTER_ADDR"] = "127.0.0.1"
     os.environ["MASTER_PORT"] = str(port)
     dist.init_process_group(backend="gloo", rank=rank, world_size=world_size)
     try:
-        loader = DDPEqualizedCombinedLoader({"a": list(range(lengths[rank]))}, mode="max_size")
+        loader = DDPEqualizedCombinedLoader(
+            {"a": list(range(lengths[rank]))}, mode="max_size", equalize_ranks=equalize_ranks
+        )
         # two epochs: the per-epoch __iter__ refresh and statelessness must both hold
         ret[rank] = [sum(1 for _ in loader) for _ in range(2)]
     finally:
@@ -809,11 +813,16 @@ class TestDDPEqualizedCombinedLoader:
         manager = torch_mp.Manager()
         ret = manager.dict()
         # rank 0 has one more batch than rank 1 - the exact 1387-vs-1386 shape, shrunk.
-        _spawn_with_timeout(
-            _gloo_truncate_combined_loader_worker, (2, _free_port(), [5, 3], ret), nprocs=2, timeout=60.0
-        )
+        _spawn_with_timeout(_gloo_combined_loader_worker, (2, _free_port(), [5, 3], True, ret), nprocs=2, timeout=60.0)
         # both ranks yield the global minimum (3), both epochs, with no deadlock
         assert ret[0] == ret[1] == [3, 3], f"ranks disagreed / not truncated to min: {dict(ret)}"
+
+    def test_unequalized_ranks_yield_every_batch(self) -> None:
+        manager = torch_mp.Manager()
+        ret = manager.dict()
+        # validation and test run no collective per step, so a rank stopped early would only drop events
+        _spawn_with_timeout(_gloo_combined_loader_worker, (2, _free_port(), [5, 3], False, ret), nprocs=2, timeout=60.0)
+        assert ret[0] == [5, 5] and ret[1] == [3, 3], f"a rank dropped batches: {dict(ret)}"
 
 
 # ---------------------------------------------------------------------------

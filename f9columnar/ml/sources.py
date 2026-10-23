@@ -1215,6 +1215,7 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
         batch_mode: BatchMode | None = None,
         seed: int | None = None,
         resumable: bool = False,
+        equalize_ranks: bool = True,
     ) -> None:
         """Build a `CombinedLoader`, from a parsed `SourcesConfig` or source by source.
 
@@ -1233,12 +1234,16 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
         resumable :
             Build `ResumableDataLoader`s, which can continue an epoch from a checkpoint. A source
             that shuffles needs `seed` for this.
+        equalize_ranks :
+            Stop every DDP rank at the step count of the shortest rank, which training needs.
+            Validation and test turn it off, so that every rank reads all of its events.
         """
         super().__init__(config, extra_processors=extra_processors)
 
         self._batch_mode = batch_mode
         self.seed = seed
         self.resumable = resumable
+        self.equalize_ranks = bool(equalize_ranks)
 
         self._dataloaders: dict[str, DataLoader] = {}
         self._source_sizes: dict[str, int] = {}
@@ -1418,9 +1423,12 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
                 mode=self.config.mixing.combined_mode,
                 source_ids={s.name: s.source_id for s in self.sources},
                 shuffle=self.config.mixing.unified_shuffle,
+                equalize_ranks=self.equalize_ranks,
             )
 
-        return DDPEqualizedCombinedLoader(self._dataloaders, mode=self.config.mixing.combined_mode)
+        return DDPEqualizedCombinedLoader(
+            self._dataloaders, mode=self.config.mixing.combined_mode, equalize_ranks=self.equalize_ranks
+        )
 
 
 class StaticCombinedSourcesBuilder(BaseSourcesBuilder):
