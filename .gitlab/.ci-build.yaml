@@ -8,14 +8,16 @@ build-image:
     STORAGE_DRIVER: vfs
     BUILDAH_FORMAT: docker
     BUILDAH_ISOLATION: chroot
+    CONTAINERS_STORAGE_CONF: /tmp/storage.conf
   before_script:
+    - printf '[storage]\ndriver = "vfs"\n' > "$CONTAINERS_STORAGE_CONF"
     - buildah login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+    - dnf -y install skopeo
   script:
-    # Build the image with both tags
-    - buildah bud -t $DOCKER_IMAGE_TAG -t $DOCKER_IMAGE .
-    # Push both tags to registry
-    - buildah push $DOCKER_IMAGE_TAG
-    - buildah push $DOCKER_IMAGE
+    # Commit straight to the registry
+    - buildah bud -t docker://$DOCKER_IMAGE_TAG .
+    # Add the latest tag in the registry
+    - skopeo copy --src-creds "$CI_REGISTRY_USER:$CI_REGISTRY_PASSWORD" --dest-creds "$CI_REGISTRY_USER:$CI_REGISTRY_PASSWORD" docker://$DOCKER_IMAGE_TAG docker://$DOCKER_IMAGE
   rules:
     - if: '$CI_PROJECT_NAMESPACE != "ijs-f9-ljubljana"'
       when: never
@@ -23,6 +25,7 @@ build-image:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       changes:
         - Dockerfile
+        - .gitlab/.ci-build.yaml
         - pyproject.toml
         - uv.lock
     # On the other branches, rebuild when the dependencies differ from the default branch.
@@ -32,5 +35,6 @@ build-image:
         compare_to: 'refs/heads/main'
         paths:
           - Dockerfile
+          - .gitlab/.ci-build.yaml
           - pyproject.toml
           - uv.lock
