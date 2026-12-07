@@ -1,160 +1,165 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import h5py
+import hdf5plugin
 import numpy as np
-from f9columnar.utils.pile_shuffler import PileShuffler, shuffle_pile
+import pytest
+from f9columnar.utils.pile_shuffler import BUCKETS, COMPLETE, LAYOUT, PileShuffler
 
 
-def _create_flat_pile(path: Path, n_events: int = 100) -> dict[str, np.ndarray]:
-    """Create a pile with flat events + padded jagged datasets."""
-    rng = np.random.default_rng(0)
+def _write_pile(path: Path, ids: np.ndarray, padded: bool = False) -> None:
+    """A pile as the pile writer writes it, of the events `ids`: event `id` has `id % 4` jets, which carry its id."""
+    events = np.zeros(len(ids), dtype=[("id", "i8"), ("weight", "f4")])
+    events["id"] = ids
+    events["weight"] = 0.5
+    n_jets = ids % 4
 
-    events_dtype = np.dtype([("label", "i4"), ("weight", "f4"), ("pt", "f4")])
-    events = np.zeros(n_events, dtype=events_dtype)
-    events["label"] = np.arange(n_events)  # unique IDs for tracking
-    events["weight"] = rng.random(n_events).astype("f4")
-    events["pt"] = rng.random(n_events).astype("f4")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with h5py.File(path, "w") as file:
+        lz4 = {"compression": hdf5plugin.LZ4(), "shuffle": True}
+        file.create_dataset("events", data=events, chunks=(64,), maxshape=(None,), **lz4)
+        file["events"].attrs["note"] = "kept"
 
-    jets = rng.random((n_events, 6)).astype("f4")
+        if padded:
+            jets = np.where(np.arange(4) < n_jets[:, None], ids[:, None], -1)
+            file.create_dataset("jets", data=jets, chunks=(64, 4), maxshape=(None, 4), **lz4)
+        else:
+            culens = np.concatenate([[0], np.cumsum(n_jets)])
+            file.create_dataset("jets", data=np.repeat(ids, n_jets), chunks=(64,), maxshape=(None,), **lz4)
+            file.create_dataset("jets_culens", data=culens, chunks=(64,), maxshape=(None,), **lz4)
 
-    with h5py.File(path, "w") as f:
-        f.create_dataset("events", data=events)
-        f.create_dataset("jets", data=jets)
-
-    return {"events": events, "jets": jets}
-
-
-def _create_varlen_pile(path: Path, n_events: int = 100) -> dict[str, np.ndarray]:
-    """Create a pile with flat events + varlen packed datasets."""
-    rng = np.random.default_rng(0)
-
-    events_dtype = np.dtype([("label", "i4"), ("weight", "f4")])
-    events = np.zeros(n_events, dtype=events_dtype)
-    events["label"] = np.arange(n_events)
-    events["weight"] = rng.random(n_events).astype("f4")
-
-    # Variable-length jets: 1-5 jets per event
-    lengths = rng.integers(1, 6, size=n_events)
-    culens = np.zeros(n_events + 1, dtype="i8")
-    np.cumsum(lengths, out=culens[1:])
-    total = int(culens[-1])
-    packed = rng.random(total).astype("f4")
-
-    with h5py.File(path, "w") as f:
-        f.create_dataset("events", data=events)
-        f.create_dataset("jets", data=packed, maxshape=(None,))
-        f.create_dataset("jets_culens", data=culens, maxshape=(None,))
-
-    return {"events": events, "jets": packed, "jets_culens": culens}
+        file.create_dataset("metadata", data=json.dumps({"padded": padded}))
 
 
-class TestShufflePileFlat:
-    """Tests for shuffle_pile with flat + padded jagged data."""
+def _read_piles(folder: Path) -> dict[str, np.ndarray]:
+    """The ids of the events of every pile of a folder, once checked that every event has its own jets."""
+    ids = {}
+    for path in sorted(folder.glob("p*.hdf5")):
+        with h5py.File(path) as file:
+            events, jets = file["events"][:], file["jets"][:]
+            if "jets_culens" in file:
+                culens = file["jets_culens"][:]
+                assert culens[0] == 0 and culens[-1] == len(jets)
+                jets_of = [jets[start:end] for start, end in zip(culens[:-1], culens[1:])]
+            else:
+                jets_of = [row[row >= 0] for row in jets]
 
-    def test_all_events_preserved(self, tmp_path):
-        original = _create_flat_pile(tmp_path / "p0.hdf5")
-        shuffle_pile(tmp_path / "p0.hdf5", seed=42)
+        for event, its_jets in zip(events, jets_of):
+            assert len(its_jets) == event["id"] % 4
+            assert np.all(its_jets == event["id"])
 
-        with h5py.File(tmp_path / "p0.hdf5") as f:
-            shuffled_events = f["events"][:]
+        ids[path.name] = events["id"]
 
-        # Same set of labels
-        assert set(original["events"]["label"]) == set(shuffled_events["label"])
-
-    def test_order_changed(self, tmp_path):
-        _create_flat_pile(tmp_path / "p0.hdf5")
-        shuffle_pile(tmp_path / "p0.hdf5", seed=42)
-
-        with h5py.File(tmp_path / "p0.hdf5") as f:
-            shuffled_labels = f["events"]["label"]
-
-        assert not np.array_equal(shuffled_labels, np.arange(100))
-
-    def test_features_aligned_with_labels(self, tmp_path):
-        original = _create_flat_pile(tmp_path / "p0.hdf5")
-        shuffle_pile(tmp_path / "p0.hdf5", seed=42)
-
-        with h5py.File(tmp_path / "p0.hdf5") as f:
-            shuffled_events = f["events"][:]
-            shuffled_jets = f["jets"][:]
-
-        # For each shuffled event, check that jets match the original
-        for i, label in enumerate(shuffled_events["label"]):
-            np.testing.assert_array_equal(shuffled_jets[i], original["jets"][label])
-
-    def test_deterministic_with_same_seed(self, tmp_path):
-        _create_flat_pile(tmp_path / "p0.hdf5")
-        _create_flat_pile(tmp_path / "p1.hdf5")
-
-        shuffle_pile(tmp_path / "p0.hdf5", seed=42)
-        shuffle_pile(tmp_path / "p1.hdf5", seed=42)
-
-        with h5py.File(tmp_path / "p0.hdf5") as f0, h5py.File(tmp_path / "p1.hdf5") as f1:
-            np.testing.assert_array_equal(f0["events"][:], f1["events"][:])
+    return ids
 
 
-class TestShufflePileVarlen:
-    """Tests for shuffle_pile with varlen packed data."""
-
-    def test_all_events_preserved(self, tmp_path):
-        original = _create_varlen_pile(tmp_path / "p0.hdf5")
-        shuffle_pile(tmp_path / "p0.hdf5", seed=42)
-
-        with h5py.File(tmp_path / "p0.hdf5") as f:
-            shuffled_events = f["events"][:]
-
-        assert set(original["events"]["label"]) == set(shuffled_events["label"])
-
-    def test_culens_consistent(self, tmp_path):
-        _create_varlen_pile(tmp_path / "p0.hdf5", n_events=50)
-        shuffle_pile(tmp_path / "p0.hdf5", seed=42)
-
-        with h5py.File(tmp_path / "p0.hdf5") as f:
-            culens = f["jets_culens"][:]
-            packed = f["jets"][:]
-
-        # culens should start at 0 and end at len(packed)
-        assert culens[0] == 0
-        assert culens[-1] == len(packed)
-        # culens should be monotonically non-decreasing
-        assert np.all(np.diff(culens) >= 0)
-
-    def test_varlen_data_aligned(self, tmp_path):
-        original = _create_varlen_pile(tmp_path / "p0.hdf5", n_events=20)
-        shuffle_pile(tmp_path / "p0.hdf5", seed=42)
-
-        with h5py.File(tmp_path / "p0.hdf5") as f:
-            shuffled_events = f["events"][:]
-            shuffled_culens = f["jets_culens"][:]
-            shuffled_packed = f["jets"][:]
-
-        orig_culens = original["jets_culens"]
-        orig_packed = original["jets"]
-
-        for i, label in enumerate(shuffled_events["label"]):
-            orig_jets = orig_packed[orig_culens[label] : orig_culens[label + 1]]
-            shuf_jets = shuffled_packed[shuffled_culens[i] : shuffled_culens[i + 1]]
-            np.testing.assert_array_equal(shuf_jets, orig_jets)
+def _all(ids: dict[str, np.ndarray]) -> list[int]:
+    return sorted(np.concatenate(list(ids.values())).tolist())
 
 
-class TestPileShuffler:
-    """Tests for the PileShuffler class."""
+@pytest.mark.parametrize("padded", [False, True])
+def test_every_pile_is_a_sample_of_the_folder(tmp_path: Path, padded: bool) -> None:
+    sizes = [400, 120, 3, 77]  # pile 2 has fewer events than there are piles
+    originals = [1000 * i + np.arange(size) for i, size in enumerate(sizes)]  # the thousands tell the pile
+    for i, ids in enumerate(originals):
+        _write_pile(tmp_path / f"p{i}.hdf5", ids, padded)
 
-    def test_shuffles_all_piles(self, tmp_path):
-        originals = {}
+    PileShuffler(str(tmp_path), seed=1, n_workers=2).run()
+
+    mixed = _read_piles(tmp_path)
+    assert _all(mixed) == sorted(np.concatenate(originals).tolist())
+    for ids in mixed.values():
+        # an equal share of every old pile
+        assert np.all(np.abs(np.bincount(ids // 1000, minlength=4) - np.array(sizes) / 4) < 1)
+        assert not np.all(np.diff(ids) > 0)  # and shuffled
+
+    assert not (tmp_path / BUCKETS).exists()
+
+
+def test_folds_mix_on_their_own(tmp_path: Path) -> None:
+    for fold in range(2):
         for i in range(3):
-            name = f"p{i}.hdf5"
-            originals[name] = _create_flat_pile(tmp_path / name, n_events=50)
+            _write_pile(tmp_path / f"fold_{fold}" / f"p{i}.hdf5", 10_000 * fold + 1000 * i + np.arange(50))
 
-        shuffler = PileShuffler(str(tmp_path), seed=42, n_workers=1, overwrite=True)
-        shuffler.run()
+    PileShuffler(str(tmp_path), n_workers=2, glob_pattern="fold_*/p*.hdf5").run()
 
+    for fold in range(2):
+        mixed = _read_piles(tmp_path / f"fold_{fold}")
+        assert _all(mixed) == sorted((10_000 * fold + 1000 * np.arange(3)[:, None] + np.arange(50)).ravel().tolist())
+        for ids in mixed.values():
+            assert set(ids % 10_000 // 1000) == {0, 1, 2}
+
+
+def test_same_seed_same_mix(tmp_path: Path) -> None:
+    for folder, seed in (("a", 7), ("b", 7), ("c", 8)):
         for i in range(3):
-            with h5py.File(tmp_path / f"p{i}.hdf5") as f:
-                labels = f["events"]["label"]
-                # Order should be changed
-                assert not np.array_equal(labels, np.arange(50))
-                # All events preserved
-                assert set(labels) == set(range(50))
+            _write_pile(tmp_path / folder / f"p{i}.hdf5", 1000 * i + np.arange(40))
+
+        PileShuffler(str(tmp_path / folder), seed=seed, n_workers=2).run()
+
+    a, b, c = (_read_piles(tmp_path / folder) for folder in "abc")
+    assert all(np.array_equal(a[name], b[name]) for name in a)
+    assert not all(np.array_equal(a[name], c[name]) for name in a)
+
+
+def test_mix_keeps_the_layout_and_metadata(tmp_path: Path) -> None:
+    for i in range(2):
+        _write_pile(tmp_path / f"p{i}.hdf5", 1000 * i + np.arange(100))
+
+    PileShuffler(str(tmp_path), n_workers=1).run()
+
+    with h5py.File(tmp_path / "p0.hdf5") as file:
+        assert json.loads(file["metadata"][()]) == {"padded": False}
+        events = file["events"]
+        assert events.chunks == (64,) and events.maxshape == (None,) and events.shuffle
+        assert events.attrs["note"] == "kept"
+        plist = events.id.get_create_plist()
+        assert hdf5plugin.LZ4.filter_id in [plist.get_filter(k)[0] for k in range(plist.get_nfilters())]
+
+
+def test_leftovers_of_a_stopped_run_are_cleared(tmp_path: Path) -> None:
+    for i in range(2):
+        _write_pile(tmp_path / f"p{i}.hdf5", 1000 * i + np.arange(30))
+
+    # a run that stopped in the scatter
+    (tmp_path / BUCKETS).mkdir()
+    (tmp_path / BUCKETS / "p0.hdf5").write_text("written in part")
+
+    PileShuffler(str(tmp_path), n_workers=1).run()
+
+    assert _all(_read_piles(tmp_path)) == list(range(30)) + list(range(1000, 1030))
+    assert not (tmp_path / BUCKETS).exists()
+
+
+def test_a_run_stopped_in_the_gather_gathers_again(tmp_path: Path) -> None:
+    # every bucket and the layout written, p0 written over in part, p1 not yet
+    for i in range(2):
+        _write_pile(tmp_path / BUCKETS / f"p{i}.hdf5", 1000 * i + np.arange(30))
+
+    _write_pile(tmp_path / BUCKETS / LAYOUT, np.arange(0))
+    (tmp_path / BUCKETS / COMPLETE).touch()
+    (tmp_path / "p0.hdf5").write_text("written in part")
+    _write_pile(tmp_path / "p1.hdf5", 5000 + np.arange(10))
+
+    PileShuffler(str(tmp_path), n_workers=1).run()
+
+    mixed = _read_piles(tmp_path)
+    assert _all(mixed) == list(range(30)) + list(range(1000, 1030))
+    assert all(len(ids) == 30 for ids in mixed.values())
+    assert not (tmp_path / BUCKETS).exists()
+
+
+def test_piles_of_other_datasets_stay_as_they_were(tmp_path: Path) -> None:
+    _write_pile(tmp_path / "p0.hdf5", np.arange(20))
+    _write_pile(tmp_path / "p1.hdf5", 1000 + np.arange(20), padded=True)
+
+    with pytest.raises(ValueError, match="same datasets"):
+        PileShuffler(str(tmp_path), n_workers=1).run()
+
+    old = _read_piles(tmp_path)
+    np.testing.assert_array_equal(old["p0.hdf5"], np.arange(20))
+    np.testing.assert_array_equal(old["p1.hdf5"], 1000 + np.arange(20))
+    assert not (tmp_path / BUCKETS / COMPLETE).exists()  # so the next run starts from the piles
