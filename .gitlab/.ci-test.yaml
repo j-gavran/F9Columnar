@@ -36,9 +36,13 @@ test:
         - tests/test_root_loading.py
         - tests/test_root_writer.py
         - tests/test_significance.py
+        - tests/test_sources_builder.py
         - tests/test_sources_readers.py
         - tests/test_stage_paths.py
         - tests/test_train_any_reader.py
+        - tests/test_unified_batch.py
+        - tests/test_worker_batch.py
+        - tests/test_worker_cpus.py
   rules:
     - if: '$CI_COMMIT_BRANCH'
   artifacts:

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from typing import cast
+import math
+from typing import Any, cast
 
 import awkward as ak
 import numpy as np
 import pytest
 import torch
-from f9columnar.ml.collate import AwkwardCollate, ModalityBatch, SourceBatch
+from f9columnar.ml.collate import AwkwardCollate, ModalitiesDict, ModalityBatch, SourceBatch
 
 from tests.conftest import ArrayDataset
 
@@ -558,6 +559,94 @@ class TestCombineVarlen:
         )
         out, _ = c((jagged_ak_array, {}))
         assert "metadata" not in out
+
+
+# ---------------------------------------------------------------------------
+# AwkwardCollate — filler rows
+# ---------------------------------------------------------------------------
+
+
+class TestFill:
+    MODALITIES = {"jets": ["jet_pt", "jet_eta"], "leptons": ["lep_pt"], "events": ["met_pt"]}
+
+    @staticmethod
+    def _events(n_events: int, seed: int, max_objects: int = 6) -> ak.Array:
+        rng = np.random.default_rng(seed)
+        n_jets, n_leps = rng.integers(0, max_objects, n_events), rng.integers(1, 3, n_events)
+        return ak.Array(
+            {
+                "jet_pt": ak.unflatten(rng.random(n_jets.sum()).astype(np.float32), n_jets),
+                "jet_eta": ak.unflatten(rng.random(n_jets.sum()).astype(np.float32), n_jets),
+                "lep_pt": ak.unflatten(rng.random(n_leps.sum()).astype(np.float32), n_leps),
+                "met_pt": rng.random(n_events).astype(np.float32),
+            }
+        )
+
+    @staticmethod
+    def _sizes(batch: ModalitiesDict) -> tuple[int, ...]:
+        layout = cast(dict[str, Any], batch["metadata"][1])
+        rows = [batch[name][0][field].shape[0] for name, field in (("jets", "jet_pt"), ("leptons", "lep_pt"))]
+        return (*rows, layout["combined_perm"].shape[0], layout["combined_max_seqlen"], layout["combined_num_pairs"])
+
+    @pytest.mark.parametrize("n_events", [1, 50])
+    def test_the_filler_follows_the_objects(self, n_events: int) -> None:
+        arrays = self._events(n_events, seed=0)
+        plain, _ = AwkwardCollate(self.MODALITIES)((arrays, {}))
+        filled, _ = AwkwardCollate(self.MODALITIES, fill=True)((arrays, {}))
+
+        for name in ("jets", "leptons"):
+            cu_seqlens = cast(torch.Tensor, filled[name][1]["cu_seqlens"])
+            assert torch.equal(cu_seqlens, cast(torch.Tensor, plain[name][1]["cu_seqlens"]))
+
+            for field, column in filled[name][0].items():
+                n_objects = int(cu_seqlens[-1])
+                assert torch.equal(column[:n_objects], plain[name][0][field])
+                assert column.shape[0] == math.ceil(1.05 * n_objects) + 8
+                assert (column[n_objects:] == column[n_objects - 1]).all()
+
+        assert torch.equal(filled["events"][0]["met_pt"], plain["events"][0]["met_pt"])
+
+        # the packed stream of all objects is the same, and all filler rows come after it
+        exact, layout = cast(dict[str, Any], plain["metadata"][1]), cast(dict[str, Any], filled["metadata"][1])
+        assert torch.equal(layout["combined_cu_seqlens"], exact["combined_cu_seqlens"])
+
+        n_objects = exact["combined_perm"].shape[0]
+        streams = []
+        for batch in (plain, filled):
+            rows = torch.cat([batch["jets"][0]["jet_pt"], batch["leptons"][0]["lep_pt"]])
+            streams.append(rows[cast(torch.Tensor, batch["metadata"][1]["combined_perm"])])
+
+        assert torch.equal(streams[1][:n_objects], streams[0])
+        assert layout["combined_perm"].sort().values.tolist() == list(range(streams[1].shape[0]))
+        assert layout["combined_max_seqlen"] == exact["combined_max_seqlen"]
+        assert layout["combined_num_pairs"] == math.ceil(1.05 * exact["combined_num_pairs"]) + 8
+
+    def test_batches_share_their_sizes(self) -> None:
+        collate = AwkwardCollate(self.MODALITIES, fill=True)
+        largest, _ = collate((self._events(200, seed=0, max_objects=9), {}))
+
+        for seed in range(1, 5):
+            batch, _ = collate((self._events(200, seed=seed), {}))
+            assert self._sizes(batch) == self._sizes(largest)
+
+        # a larger batch raises them, and they stay there
+        larger, _ = collate((self._events(400, seed=5, max_objects=9), {}))
+        assert self._sizes(larger) > self._sizes(largest)
+
+        batch, _ = collate((self._events(200, seed=6), {}))
+        assert self._sizes(batch) == self._sizes(larger)
+
+    def test_batch_without_objects(self) -> None:
+        arrays = ak.Array({"jet_pt": ak.values_astype(ak.Array([[], []]), np.float32)})
+        batch, _ = AwkwardCollate({"jets": ["jet_pt"]}, fill=True)((arrays, {}))
+
+        assert batch["jets"][0]["jet_pt"].tolist() == [0.0] * 8
+        assert cast(torch.Tensor, batch["jets"][1]["cu_seqlens"]).tolist() == [0, 0, 0]
+        assert batch["metadata"][1]["combined_max_seqlen"] == 1
+
+    def test_fill_needs_packed_tensors(self) -> None:
+        with pytest.raises(ValueError, match="layout: varlen"):
+            AwkwardCollate(self.MODALITIES, layout="padding", fill=True)
 
 
 # ---------------------------------------------------------------------------

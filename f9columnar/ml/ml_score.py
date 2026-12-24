@@ -78,8 +78,8 @@ class MLScoreProcessor(Processor):
                         "class probabilities. Use a multiclass kind, for example one_vs_rest_log_ratio."
                     )
 
-        # the evaluation never augments the inputs
-        self.collate = dataclasses.replace(collate_config, augmentations=None).resolved_collate_fn()
+        # the evaluation takes the events as they are
+        self.collate = dataclasses.replace(collate_config, augmentations=None, fill=False).resolved_collate_fn()
 
         self.labels = dict(labels)
         self.outputs = [str(output) for output in outputs]

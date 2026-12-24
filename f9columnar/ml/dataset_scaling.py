@@ -75,9 +75,9 @@ class DatasetScaler:
     `NumericalFeatureScaler` + one `CategoricalFeatureScaler` per modality,
     classifying fields by tensor dtype.
 
-    `field_kinds` is `{modality: (numerical_fields, categorical_fields)}`. A listed modality fits
-    exactly these fields instead of every declared field classified by dtype, so the saved column
-    list matches what the model loads.
+    `field_kinds` is `{modality: (numerical_fields, categorical_fields)}`, the fields that a model
+    reads. A listed modality fits those of them that `modalities` declares, instead of every declared
+    field classified by dtype, so the saved column list matches what the model loads.
     """
 
     def __init__(
@@ -124,9 +124,16 @@ class DatasetScaler:
         lines = [f"DatasetScaler: saving scalers to {self.scaler_save_path}."]
 
         for modality, (numer, categ) in (field_kinds or {}).items():
-            self.numer_fields[modality] = sorted(numer)
-            self.categ_fields[modality] = sorted(categ)
-            lines.append(f"  {modality!r:<{width}}  numerical={sorted(numer)}, categorical={sorted(categ)}")
+            if modality not in self.modalities:
+                continue
+
+            declared = set(self.modalities[modality])
+            numer_fields = sorted(declared.intersection(numer))
+            categ_fields = sorted(declared.intersection(categ))
+
+            self.numer_fields[modality] = numer_fields
+            self.categ_fields[modality] = categ_fields
+            lines.append(f"  {modality!r:<{width}}  numerical={numer_fields}, categorical={categ_fields}")
 
         logging.info("\n".join(lines))
 
@@ -272,7 +279,23 @@ class DatasetScaler:
 
         self._save_all()
 
+    def _require_objects(self) -> None:
+        """Raise if a modality had no objects in the events that were read, so there was nothing to fit."""
+        for modality in self.numer_scalers:
+            numer = self.numer_scalers[modality]
+            categ = self.categ_scalers[modality]
+
+            no_numer = numer is not None and numer.n_total == 0
+            no_categ = categ is not None and not categ.is_fitted
+            if no_numer or no_categ:
+                raise RuntimeError(
+                    f"{self.postfix_prefix or 'DatasetScaler'}: the events that were read have no {modality!r}. If the "
+                    "source has none at all, remove the modality from its `collate`."
+                )
+
     def _save_all(self) -> None:
+        self._require_objects()
+
         lines: list[str] = []
 
         for modality in self.numer_scalers:

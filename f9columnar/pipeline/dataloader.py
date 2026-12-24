@@ -29,6 +29,7 @@ from f9columnar.ml.imbalanced_sampler import ImbalancedSampler
 from f9columnar.pipeline.planner import ChunkPlanner, DivideStrategy
 from f9columnar.pipeline.processors import ProcessorsGraph
 from f9columnar.pipeline.readers import ChunkReader, PileChunkReader
+from f9columnar.pipeline.worker_batch import WorkerCollate
 from f9columnar.utils.helpers import (
     dataloader_worker_init_fn,
     get_file_size,
@@ -1212,6 +1213,9 @@ def _make_dataloader(
         dataloader_kwargs.pop("persistent_workers", None)
     else:
         dataloader_kwargs.setdefault("worker_init_fn", dataloader_worker_init_fn)
+
+        if collate_fn is not None:
+            collate_fn = WorkerCollate(collate_fn)
 
     if dataloader_kwargs:
         logging.info(f"DataLoader({name!r}) extra kwargs: {dataloader_kwargs}.")

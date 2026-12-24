@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import Any, Callable, Iterable, Literal, Mapping
@@ -8,6 +9,7 @@ from typing import Any, Callable, Iterable, Literal, Mapping
 import awkward as ak
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from f9columnar.ml.augmentation import AwkwardAugment, ModalityAugmentationSpec
 from f9columnar.utils.array_utils import torch_compute_varlen_reorder_perm
@@ -175,6 +177,27 @@ class SourceBatch:
         return f"SourceBatch with modalities: {self.keys()}"
 
 
+class SharedSizes:
+    """Sizes that the batches of all dataloader workers share. A size grows when a batch needs more."""
+
+    def __init__(self, names: Iterable[str]) -> None:
+        self._slots = {name: slot for slot, name in enumerate(names)}
+        # every worker gets a copy of the collate function, but all copies read the same memory
+        self._sizes = torch.full((len(self._slots),), -1, dtype=torch.int64).share_memory_()
+
+    def at_least(self, name: str, count: int, room: bool = True) -> int:
+        """The size of `name`, at least `count`. With `room`, a size that grows gets 5% more than the batch needs."""
+        slot = self._slots[name]
+        size = int(self._sizes[slot])
+
+        if count > size:
+            # never 0 or 1, `torch.compile` compiles these sizes on their own
+            size = math.ceil(1.05 * count) + 8 if room else max(count, 1)
+            self._sizes[slot] = size
+
+        return size
+
+
 class AwkwardCollate:
     """Collate callable: awkward batch to tuple `(ModalitiesDict, ReportsDict)`.
 
@@ -193,6 +216,7 @@ class AwkwardCollate:
         packed varlen tensors + `cu_seqlens` or dense padded tensors + `valid`
         depending on `layout`.
       - Build per-modality metadata from `modalities_metadata`.
+      - With `fill`, add filler rows to the packed tensors of each modality, see `_fill_modalities`.
       - When `combine_varlen_objects` is set and the batch is varlen, attach a
         cross-modality reorder permutation under `SourceBatch.metadata`.
       - Return a `SourceBatchTuple` containing one `ModalityBatch` per modality,
@@ -210,9 +234,13 @@ class AwkwardCollate:
         pad_values: dict[str, float] | float = 0.0,
         combine_varlen_objects: bool = True,
         augmentator: Callable[[ak.Array], ak.Array] | None = None,
+        fill: bool = False,
     ) -> None:
         if layout not in ("padding", "varlen"):
             raise ValueError(f"Invalid layout {layout!r}; expected 'padding' or 'varlen'.")
+
+        if fill and layout != "varlen":
+            raise ValueError("`fill` adds filler rows to packed tensors, it needs `layout: varlen`.")
 
         self.modalities = modalities
         self.sort_by_variable = sort_by_variable or {}
@@ -222,6 +250,7 @@ class AwkwardCollate:
         self.pad_values = pad_values
         self.combine_varlen_objects = combine_varlen_objects
         self.augmentator = augmentator
+        self.sizes = SharedSizes([*modalities, "combined_max_seqlen", "combined_num_pairs"]) if fill else None
 
     def _max_length_for(self, modality: str) -> int | None:
         if self.max_lengths is None:
@@ -423,6 +452,28 @@ class AwkwardCollate:
 
         return dataset_batch
 
+    @staticmethod
+    def _fill_modalities(batch: SourceBatch, sizes: SharedSizes) -> None:
+        """Add filler rows to the packed columns, so that a modality has as many rows in every batch.
+
+        The filler comes after the last event, in the rows from `cu_seqlens[-1]` on. It repeats the last object,
+        because every transform of a column takes the values of a real object.
+        """
+        for name, modality in batch.items():
+            if modality.cu_seqlens is None:
+                continue
+
+            n_objects = int(modality.cu_seqlens[-1])
+            n_rows = sizes.at_least(name, n_objects)
+
+            for field, column in modality.items():
+                filled = column.new_zeros((n_rows, *column.shape[1:]))
+                filled[:n_objects] = column
+                if n_objects > 0:
+                    filled[n_objects:] = column[-1]
+
+                modality[field] = filled
+
     def _apply_combine_varlen_objects(self, batch: SourceBatch) -> None:
         """Compute a reorder permutation across varlen object modalities and attach it to metadata.
 
@@ -471,22 +522,37 @@ class AwkwardCollate:
           partial particle-attention participation) to derive a
           participating-only sub-perm without re-doing the original
           permutation arithmetic.
+
+        With `fill`, the filler rows of all modalities come after the last
+        event, and `total` counts them too. `combined_max_seqlen` and
+        `combined_num_pairs` are then sizes that all batches share, which
+        can be larger than the values of this batch.
         """
         jagged_culens: list[torch.Tensor] = []
         modality_names: list[str] = []
         for ds_name in batch.keys():
             mod = batch[ds_name]
             if mod.cu_seqlens is not None:
-                jagged_culens.append(mod.cu_seqlens)
+                # the filler rows are one more event, so they come after the events of all modalities
+                first_column = mod.keys()[0]
+                n_rows = len(mod[first_column])
+                jagged_culens.append(F.pad(mod.cu_seqlens, (0, 1), value=n_rows))
                 modality_names.append(ds_name)
 
         if len(jagged_culens) == 0:
             return
 
         perm, new_culens = torch_compute_varlen_reorder_perm(jagged_culens)
+        new_culens = new_culens[:-1]
+
         lengths = new_culens[1:] - new_culens[:-1]
         combined_max_seqlen = int(lengths.max().item()) if lengths.numel() > 0 else 0
         combined_num_pairs = int((lengths * (lengths + 1) // 2).sum().item())
+
+        if self.sizes is not None:
+            # no room for the longest event, because a pair bias grows with the square of it
+            combined_max_seqlen = self.sizes.at_least("combined_max_seqlen", combined_max_seqlen, room=False)
+            combined_num_pairs = self.sizes.at_least("combined_num_pairs", combined_num_pairs)
 
         sizes: list[int] = []
         for c in jagged_culens:
@@ -516,6 +582,9 @@ class AwkwardCollate:
         if dataset_batch is None:
             return {}, reports
 
+        if self.sizes is not None:
+            self._fill_modalities(dataset_batch, self.sizes)
+
         if self.combine_varlen_objects:
             self._apply_combine_varlen_objects(dataset_batch)
 
@@ -543,6 +612,7 @@ class CollateConfig:
     max_lengths: dict[str, int] | int | None = None
     pad_values: dict[str, float] | float = 0.0
     combine_varlen_objects: bool = True
+    fill: bool = False
     augmentations: dict[str, dict[str, Any]] | None = None
     augmentation_strength: float = 1.0
 
@@ -654,6 +724,7 @@ class CollateConfig:
             pad_values=self.pad_values,
             combine_varlen_objects=self.combine_varlen_objects,
             augmentator=self._resolved_augmentator(),
+            fill=self.fill,
         )
 
     def make_filter_fn(self) -> CollateBranchFilter | None:

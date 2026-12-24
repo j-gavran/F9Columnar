@@ -430,6 +430,7 @@ class SourcesConfigBuilder:
             max_lengths=raw.get("max_lengths"),
             pad_values=raw.get("pad_values", 0.0),
             combine_varlen_objects=raw.get("combine_varlen_objects", True),
+            fill=bool(raw.get("fill", False)),
             augmentations=raw.get("augmentations"),
             augmentation_strength=float(raw.get("augmentation_strength", 1.0)),
         )
@@ -806,6 +807,8 @@ class SourcesConfigBuilder:
               max_lengths: {part: 128}   # `padding` only: the objects to keep, one number for all
               pad_values: 0.0            #   modalities or a number for each one
               combine_varlen_objects: true  # put every jagged modality in one packed tensor
+              fill: false                # `varlen` only: add filler rows after the last event, so that all
+                                         #   batches have the same sizes, for the CUDA graphs of a model
               augmentations:             # the augmentations of the training batches, per modality
                 part: {rotate: {}}
               augmentation_strength: 1.0
@@ -1369,6 +1372,10 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
         if reference.collate_config is None:
             raise ValueError(f"Source {reference.name!r}: batch_mode='unified' needs a 'collate' block.")
 
+        for source in self.sources:
+            if source.collate_config is not None and source.collate_config.fill:
+                raise ValueError(f"Source {source.name!r}: batch_mode='unified' cannot merge batches with filler rows.")
+
         for source in self.sources[1:]:
             if source.collate_config is None:
                 raise ValueError(f"Source {source.name!r}: batch_mode='unified' needs a 'collate' block.")
@@ -1447,7 +1454,8 @@ class StaticCombinedSourcesBuilder(BaseSourcesBuilder):
         config :
             One of: a parsed `SourcesConfig`, a YAML file path, a plain `dict`,
             or an OmegaConf `DictConfig`. Note that a passed `SourcesConfig` is
-            modified in place by the `stage` and `disable_augmentations` handling.
+            modified in place: it gets the `stage`, no filler rows, and no
+            augmentations with `disable_augmentations`.
         extra_hash :
             Extra string for the cache keys of the fitters, to separate the fits
             of different configs.
@@ -1463,9 +1471,11 @@ class StaticCombinedSourcesBuilder(BaseSourcesBuilder):
         """
         super().__init__(config, extra_processors=extra_processors)
 
-        if disable_augmentations:
-            for src in self.config.sources:
-                if src.collate_config is not None:
+        for src in self.config.sources:
+            if src.collate_config is not None:
+                # a fit reads every row of a batch
+                src.collate_config.fill = False
+                if disable_augmentations:
                     src.collate_config.augmentations = None
 
         self.extra_hash = extra_hash

@@ -21,6 +21,7 @@ from f9columnar.ml.sources import (
 )
 from f9columnar.pipeline.dataloader import ResumableDataLoader
 from f9columnar.pipeline.processors import Processor
+from f9columnar.pipeline.worker_cpus import leave_cache_to_main_thread
 from f9columnar.utils.helpers import resolve_ddp_context
 
 Stage = Literal["train", "val", "test"]
@@ -260,6 +261,7 @@ class LightningCombinedSourcesDataModule(L.LightningDataModule):
 
         loader = builder.build()
         self._builders[stage] = builder
+        leave_cache_to_main_thread(list(builder.dataloaders.values()))
 
         trainer = getattr(self, "trainer", None)
         if trainer is not None:

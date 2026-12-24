@@ -316,6 +316,8 @@ class NNCategoricalScaler(NNFeatureScaler):
     Forward maps original category values to sequential indices.
     Inverse maps indices back to original category values.
     Preserves invalid_categ_token (-2147483648) in both directions.
+
+    Both look up all columns at once. A loop over them would read the column numbers back from the GPU.
     """
 
     invalid_categ_token: int = int(INVALID_CATEG_TOKEN)
@@ -361,33 +363,11 @@ class NNCategoricalScaler(NNFeatureScaler):
         return self._forward_by_indices(x, indices)
 
     def _forward_by_indices(self, x: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
-        out = torch.full(x.shape, self.invalid_categ_token, dtype=torch.long, device=x.device)
-        for j, col_i in enumerate(indices.tolist()):
-            x_col = x[..., j]
-            keys = self.category_keys[col_i]
-
-            invalid_mask = (x_col == self.invalid_categ_token) | ~torch.isfinite(x_col)
-            matches = x_col.unsqueeze(-1) == keys
-            matched_any = matches.any(dim=-1)
-
-            col_indices = matches.to(torch.long).argmax(dim=-1)
-            col_indices[~matched_any | invalid_mask] = self.invalid_categ_token
-
-            out[..., j] = col_indices
-
-        return out
+        matches = x.unsqueeze(-1) == self.category_keys[indices]  # (..., n_columns, n_categories)
+        known = matches.any(dim=-1) & (x != self.invalid_categ_token) & torch.isfinite(x)
+        return torch.where(known, matches.to(torch.long).argmax(dim=-1), self.invalid_categ_token)
 
     def _inverse_by_indices(self, x: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
-        max_cat = self.category_keys.shape[-1] - 1
-        out = torch.full(x.shape, self.float_invalid_categ_token, dtype=torch.float32, device=x.device)
-        for j, col_i in enumerate(indices.tolist()):
-            x_col = x[..., j].long()
-            keys = self.category_keys[col_i]
-
-            valid_mask = x_col != self.invalid_categ_token
-            safe_indices = x_col.clamp(0, max_cat)
-
-            out[..., j] = keys[safe_indices]
-            out[..., j][~valid_mask] = self.float_invalid_categ_token
-
-        return out
+        category = x.long()
+        values = self.category_keys[indices, category.clamp(0, self.category_keys.shape[-1] - 1)]
+        return torch.where(category != self.invalid_categ_token, values, self.float_invalid_categ_token)

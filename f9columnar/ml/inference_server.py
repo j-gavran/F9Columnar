@@ -277,7 +277,7 @@ class InferenceServer:
         self._sharing_strategy = sharing_strategy
         self._compile_kwargs = compile_kwargs
         self._server_id = server_id
-        self._owner_pid = os.getpid()
+        self._owner_pid: int | None = os.getpid()
         self._ctx = ctx
 
         queues = {

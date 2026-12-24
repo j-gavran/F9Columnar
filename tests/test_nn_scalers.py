@@ -297,6 +297,36 @@ class TestNNCategoricalScaler:
         expected = torch.tensor([[[0, 0], [2, 2]], [[1, 3], [2, 1]]], dtype=torch.long)
         torch.testing.assert_close(result, expected)
 
+    def test_unknown_and_missing_values_give_the_invalid_token(self, categ_scaler: CategoricalFeatureScaler) -> None:
+        nn_scaler = NNCategoricalScaler(categ_scaler, ["c0", "c1"])
+
+        # 2 is a category of c1, but not of c0
+        x = torch.tensor([[2.0, 2.0], [float("nan"), float("inf")], [0.5, float("-inf")]])
+        invalid = int(INVALID_CATEG_TOKEN)
+        assert nn_scaler(x).tolist() == [[invalid, 3], [invalid, invalid], [invalid, invalid]]
+
+    def test_batch_with_some_of_the_columns(self, categ_scaler: CategoricalFeatureScaler) -> None:
+        nn_scaler = NNCategoricalScaler(categ_scaler, ["c0", "c1"])
+
+        batch = {"other": torch.tensor([0.5, 1.5]), "c1": torch.tensor([2.0, -2.0])}
+        scaled = nn_scaler.forward_batch(batch)
+        assert scaled["c1"].tolist() == [3, 0]
+        torch.testing.assert_close(scaled["other"], batch["other"])
+        torch.testing.assert_close(nn_scaler.inverse_batch(scaled)["c1"], batch["c1"])
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="only a GPU can be waited for")
+    def test_does_not_wait_for_the_gpu(self, categ_scaler: CategoricalFeatureScaler) -> None:
+        nn_scaler = NNCategoricalScaler(categ_scaler, ["c0", "c1"]).cuda()
+        x = torch.tensor([[-1.0, 1.0], [1.0, -2.0]], device="cuda")
+
+        torch.cuda.set_sync_debug_mode("error")
+        try:
+            recovered = nn_scaler.inverse(nn_scaler(x))
+        finally:
+            torch.cuda.set_sync_debug_mode("default")
+
+        torch.testing.assert_close(recovered, x)
+
     def test_buffers_in_state_dict(self, categ_scaler: CategoricalFeatureScaler) -> None:
         nn_scaler = NNCategoricalScaler(categ_scaler, ["c0", "c1"])
         state = nn_scaler.state_dict()
@@ -449,6 +479,50 @@ class TestDatasetScaler:
         # the pickle is named after the seeded list, which is what a model loading `["pt"]` looks for
         file_hash = hashlib.md5(("pt" + "h").encode()).hexdigest()
         assert (tmp_path / f"standard_{file_hash}_events.p").exists()
+
+    def test_a_source_fits_only_the_fields_it_declares(self, tmp_path: Path) -> None:
+        """`field_kinds` holds the fields of a model, of which this source has no `ftag` and no electrons."""
+        ev_cols, ev_layout = _events_modality(B=32, seed=0)
+        loader = _StubLoader([{"events": ({"pt": ev_cols["pt"], "eta": ev_cols["eta"]}, ev_layout, {})}])
+
+        ds = DatasetScaler(
+            dataloader=loader,  # type: ignore[arg-type]
+            modalities={"events": ["pt", "eta"]},
+            numer_scaler_type="standard",
+            categ_scaler_type="categorical",
+            scaler_save_path=str(tmp_path),
+            field_kinds={"events": (["eta", "pt"], ["ftag"]), "electrons": (["el_pt"], ["el_type"])},
+        )
+        ds.feature_scale()
+
+        assert ds.numer_fields == {"events": ["eta", "pt"]}
+        assert ds.categ_fields == {"events": []}
+        file_hash = hashlib.md5(b"etapt").hexdigest()
+        assert [path.name for path in tmp_path.iterdir()] == [f"standard_{file_hash}_events.p"]
+
+    @pytest.mark.parametrize("partial_fit", [False, True])
+    @pytest.mark.parametrize(("numer", "categ"), [("standard", None), (None, "categorical")])
+    def test_a_modality_without_objects_is_named(
+        self, tmp_path: Path, numer: str | None, categ: str | None, partial_fit: bool
+    ) -> None:
+        ev_cols, ev_layout = _events_modality(B=2)
+        el_cols = {"el_pt": _t([]), "el_type": _t([], dtype=torch.int64)}
+        el_layout = {"cu_seqlens": _t([0, 0, 0], dtype=torch.int32), "max_seqlen": 0}
+        loader = _StubLoader([{"events": (ev_cols, ev_layout, {}), "electrons": (el_cols, el_layout, {})}])
+
+        ds = DatasetScaler(
+            dataloader=loader,  # type: ignore[arg-type]
+            modalities={"events": ["pt", "ftag"], "electrons": ["el_pt", "el_type"]},
+            numer_scaler_type=numer,
+            categ_scaler_type=categ,
+            scaler_save_path=str(tmp_path),
+            postfix_prefix="run3",
+            scaler_kwargs={"partial_fit": partial_fit},
+        )
+        with pytest.raises(RuntimeError, match=r"run3: .* have no 'electrons'"):
+            ds.feature_scale()
+
+        assert not list(tmp_path.iterdir())
 
     def test_padded_modality_uses_valid_mask_for_fit(self, tmp_path: Path) -> None:
         cols, layout = _padded_modality(B=4, N=3, n_valid=[2, 1, 3, 0])  # 6 valid rows

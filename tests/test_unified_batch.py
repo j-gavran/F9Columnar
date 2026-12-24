@@ -9,7 +9,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import torch
-from f9columnar.ml.sources import CombinedSourcesBuilder, SourcesConfigBuilder
+from f9columnar.ml.sources import CombinedSourcesBuilder, SourcesConfigBuilder, StaticCombinedSourcesBuilder
 from f9columnar.ml.unified_batch import ModalityTuple, merge_source_batches
 from f9columnar.utils.array_utils import unpack_to_ak
 
@@ -159,6 +159,19 @@ def test_unified_needs_the_same_collate_everywhere(source_files: dict[str, str])
 
     with pytest.raises(ValueError, match="cannot merge source"):
         CombinedSourcesBuilder(config).build()
+
+
+def test_unified_refuses_filler_rows(source_files: dict[str, str]) -> None:
+    config = _config(source_files)
+    config.sources[1].collate_config.fill = True
+
+    with pytest.raises(ValueError, match="filler rows"):
+        CombinedSourcesBuilder(config).build()
+
+    # a fit reads every row, so it never gets them
+    collate_config = StaticCombinedSourcesBuilder(config, stage=None).config.sources[1].collate_config
+    assert collate_config is not None
+    assert not collate_config.fill
 
 
 def test_batch_mode_and_shuffle_are_validated() -> None:
