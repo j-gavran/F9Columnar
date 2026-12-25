@@ -61,6 +61,28 @@ class LogitTransform(BaseEstimator, TransformerMixin):
         return self.logistic_transform(X)
 
 
+class LogStandardScaler(StandardScaler):
+    """A `StandardScaler` of the logarithm, ln(max(x, 1e-6))."""
+
+    @staticmethod
+    def _log(X: np.ndarray) -> np.ndarray:
+        return np.log(np.maximum(X, 1e-6))
+
+    def fit(self, X: np.ndarray, y=None, sample_weight=None) -> LogStandardScaler:
+        # the `fit` of scikit-learn calls `partial_fit` only before 1.10, this one takes the logarithm once in all
+        self._reset()
+        return self.partial_fit(X, y, sample_weight)
+
+    def partial_fit(self, X: np.ndarray, y=None, sample_weight=None) -> LogStandardScaler:
+        return super().partial_fit(self._log(X), y, sample_weight)
+
+    def transform(self, X: np.ndarray, copy: bool | None = None) -> np.ndarray:
+        return super().transform(self._log(X), copy)
+
+    def inverse_transform(self, X: np.ndarray, copy: bool | None = None) -> np.ndarray:
+        return np.exp(super().inverse_transform(X, copy))
+
+
 class FeatureScaler(ABC):
     def __init__(self, scaler_type: str | None, save_path: str | None = None, **scaler_kwargs: Any):
         """Base class for feature scalers.
@@ -158,7 +180,7 @@ class NumericalFeatureScaler(FeatureScaler):
         super().__init__(scaler_type, save_path, **scaler_kwargs)
 
         if partial_fit:
-            if self.scaler_type not in ["minmax", "maxabs", "standard", "logit", "standard_logit"]:
+            if self.scaler_type not in ["minmax", "maxabs", "standard", "log_standard", "logit", "standard_logit"]:
                 raise ValueError(f"Invalid scale type: {self.scaler_type} for partial fit!")
 
         self.partial_fit = partial_fit
@@ -183,6 +205,8 @@ class NumericalFeatureScaler(FeatureScaler):
             return MaxAbsScaler(**self.scaler_kwargs)
         elif self.scaler_type == "standard":
             return StandardScaler(**self.scaler_kwargs)
+        elif self.scaler_type == "log_standard":
+            return LogStandardScaler(**self.scaler_kwargs)
         elif self.scaler_type == "robust":
             return RobustScaler(**self.scaler_kwargs)
         elif self.scaler_type == "quantile":

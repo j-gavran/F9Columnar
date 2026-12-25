@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import torch
 from f9columnar.ml.dataset_scaling import DatasetScaler, _classify_fields, _flatten_modality_fields
-from f9columnar.ml.nn_scalers import NNCategoricalScaler, NNMinMaxScaler, NNStandardScaler
+from f9columnar.ml.nn_scalers import NNCategoricalScaler, NNLogStandardScaler, NNMinMaxScaler, NNStandardScaler
 from f9columnar.ml.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 from f9columnar.utils.helpers import INVALID_CATEG_TOKEN
 
@@ -148,6 +148,56 @@ class TestNNStandardScaler:
         out = nn_scaler.forward_batch(batch)
         assert out["c0"].shape == (2, 2)
         assert out["c1"].shape == (2, 2)
+
+
+# NNLogStandardScaler
+
+
+class TestNNLogStandardScaler:
+    @pytest.mark.parametrize("partial_fit", [False, True])
+    def test_equals_the_standard_scaler_of_the_logarithm(self, partial_fit: bool) -> None:
+        data = np.random.default_rng(0).lognormal(4.0, 1.0, size=(1000, 2))
+        scaler = NumericalFeatureScaler("log_standard", partial_fit=partial_fit)
+        standard = NumericalFeatureScaler("standard", partial_fit=partial_fit)
+        for chunk in np.split(data, 4):
+            scaler.fit(chunk)
+            standard.fit(np.log(chunk))
+        if not partial_fit:
+            scaler.force_fit()
+            standard.force_fit()
+
+        expected = standard.transform(np.log(data))
+        np.testing.assert_allclose(scaler.transform(data), expected, atol=1e-9)
+
+        nn_scaler = NNLogStandardScaler(scaler, column_names=["c0", "c1"])
+        x = torch.tensor(data, dtype=torch.float32)
+        np.testing.assert_allclose(nn_scaler(x).numpy(), expected, atol=1e-5)
+        np.testing.assert_allclose(nn_scaler.inverse(nn_scaler(x)).numpy(), data, rtol=1e-4)
+
+        out = nn_scaler.forward_batch({"c1": x[:, 1]})  # one column of the two
+        np.testing.assert_allclose(out["c1"].numpy(), expected[:, 1], atol=1e-5)
+        np.testing.assert_allclose(nn_scaler.inverse_batch(out)["c1"].numpy(), data[:, 1], rtol=1e-4)
+
+    def test_values_without_a_logarithm(self) -> None:
+        """Zero and negative values count as 1e-6, invalid ones become 0 as in every scaler."""
+        scaler = NumericalFeatureScaler("log_standard", partial_fit=True)
+        scaler.fit(np.array([[1.0], [10.0], [100.0]]))
+        nn_scaler = NNLogStandardScaler(scaler, column_names=["c0"])
+
+        x = torch.tensor([[1e-6], [0.0], [-5.0], [float("nan")], [float("inf")], [float("-inf")]])
+        out = nn_scaler(x)
+        torch.testing.assert_close(out[1:3], out[:1].expand(2, 1))
+        assert torch.isfinite(out).all()
+        assert out[0] < -5.0
+        assert (out[3:] == 0.0).all()
+
+    def test_save_and_load(self, tmp_path: Path) -> None:
+        scaler = NumericalFeatureScaler("log_standard", partial_fit=True, save_path=str(tmp_path))
+        scaler.fit(np.array([[1.0], [10.0], [100.0]]))
+        scaler.save(["c0"])
+        loaded = NumericalFeatureScaler("log_standard", save_path=str(tmp_path)).load(["c0"])
+        assert loaded is not None
+        np.testing.assert_array_equal(loaded.transform(np.array([[5.0]])), scaler.transform(np.array([[5.0]])))
 
 
 # NNMinMaxScaler

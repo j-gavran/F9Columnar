@@ -236,6 +236,14 @@ def _config(parquet_files: list[str], combined_mode: str) -> dict[str, Any]:
             _source("short", 1, parquet_files[1:2], parquet_files[2]),
         ]
 
+    if combined_mode == "proportional":
+        # an epoch ends with the first source that ends, the other one has batches left
+        for source in sources:
+            source["data"]["drop_last"] = True
+
+        mixing = {"weight_strategy": "proportional_to_size", "combined_mode": "max_size", "total_batch_size": 25}
+        return {"sources": sources, "mixing": mixing}
+
     return {"sources": sources, "mixing": {"weight_strategy": "user_specified", "combined_mode": combined_mode}}
 
 
@@ -370,7 +378,7 @@ def _reference(config: dict[str, Any], ckpt_dir: Path, max_epochs: int, model: _
     return model.trained
 
 
-@pytest.mark.parametrize("combined_mode", ["min_size", "max_size", "max_size_cycle"])
+@pytest.mark.parametrize("combined_mode", ["min_size", "max_size", "max_size_cycle", "proportional"])
 def test_a_chain_of_short_runs_trains_like_one_run(
     parquet_files: list[str], tmp_path: Path, combined_mode: str
 ) -> None:

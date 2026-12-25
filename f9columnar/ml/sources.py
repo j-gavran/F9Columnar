@@ -788,7 +788,8 @@ class SourcesConfigBuilder:
               step_size: 8192            # the entries in one read step, necessary except for piles
               num_workers: 0             # the dataloader workers, `0` reads here, `-1` uses all cores
               shuffle: false             # read the chunks and the events of a batch in a random order
-              drop_last: false           # drop the last batch of each worker if it has fewer events, train only
+              drop_last: false           # drop the last batch of each worker if it has fewer events, train only.
+                                         #   With `proportional_to_size` also the last batches that miss a source
               prefetch_factor: 2         # these five go to the torch `DataLoader` as they are,
               pin_memory: false          #   `prefetch_factor` works only with workers
               persistent_workers: false
@@ -868,7 +869,10 @@ class SourcesConfigBuilder:
             nothing.
           - `uniform`: every source gets the same part.
           - `proportional_to_weight`: each source gets a part of the size of its `sampling.weight`.
-          - `proportional_to_size`: each source gets a part of the size of its number of events.
+          - `proportional_to_size`: each source gets a part of the size of its number of events, rounded
+            down. With `drop_last` in every source, a training epoch stops at the first one that ends, so
+            that no batch misses a source and no event repeats. The events that are left out are less
+            than one per batch and source, the log gives the part of each source that an epoch reads.
 
         """
         raw = cls.to_plain_dict(config)
@@ -1266,6 +1270,18 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
 
         return self._dataloaders
 
+    @property
+    def _ends_with_first_source(self) -> bool:
+        """Whether an epoch stops at the first source that ends. `drop_last` is only on in training."""
+        if self.config.mixing.weight_strategy != "proportional_to_size":
+            return False
+
+        for source in self.sources:
+            if not source.data.drop_last or source.partitioned_config is not None:
+                return False
+
+        return True
+
     def _resolve_batch_sizes(self) -> dict[str, int]:
         mixing = self.config.mixing
         strategy = mixing.weight_strategy
@@ -1298,27 +1314,33 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
         if norm <= 0:
             raise ValueError(f"weight_strategy={strategy!r} produced non-positive total weight.")
 
-        raw_sizes = [total * (w / norm) for w in weights]
+        raw_sizes = [total * w / norm for w in weights]
 
-        # round down then distribute remainder to highest fractional parts to keep total exact
+        if self._ends_with_first_source and min(raw_sizes) < 1.0:
+            smallest = self.sources[raw_sizes.index(min(raw_sizes))].name
+            raise ValueError(f"Source {smallest!r} has less than one event per batch, increase 'total_batch_size'!")
+
+        # round down then give the missing events to the highest fractional parts to keep total exact, a
+        # proportional size stays rounded down, a source that is rounded up would end before the others
         floor_sizes = [max(1, int(rs)) for rs in raw_sizes]
-        remainder = total - sum(floor_sizes)
-        fractional = sorted(
-            range(len(self.sources)),
-            key=lambda i: raw_sizes[i] - int(raw_sizes[i]),
-            reverse=True,
-        )
-
-        for i in fractional[: max(0, remainder)]:
-            floor_sizes[i] += 1
+        if strategy != "proportional_to_size":
+            fractions = [rs - int(rs) for rs in raw_sizes]
+            while sum(floor_sizes) < total:
+                i = fractions.index(max(fractions))
+                floor_sizes[i] += 1
+                fractions[i] = 0.0
 
         if strategy == "proportional_to_size":
+            steps = min(size // bs for size, bs in zip(weights, floor_sizes, strict=True))
             lines = [f"Resolved batch sizes (strategy={strategy!r}, total={total}):"]
             for i, s in enumerate(self.sources):
                 size = int(weights[i])
                 bs = floor_sizes[i]
                 frac = 100.0 * bs / total
-                lines.append(f"  {s.name}: size={size}, batch_size={bs} ({frac:.1f}%)")
+                line = f"  {s.name}: size={size}, batch_size={bs} ({frac:.1f}%)"
+                if self._ends_with_first_source:
+                    line += f", an epoch reads {100.0 * steps * bs / size:.1f}% of it"
+                lines.append(line)
             logging.info("\n".join(lines))
 
         return {self.sources[i].name: floor_sizes[i] for i in range(len(self.sources))}
@@ -1419,23 +1441,24 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
             for source in self.sources:
                 self._build_one(source, batch_sizes[source.name])
 
+        # the sizes are whole numbers, so the sources end at slightly different steps, and later batches miss a source
+        mode = "min_size" if self._ends_with_first_source else self.config.mixing.combined_mode
+
         logging.info(
             f"CombinedSourcesBuilder: built {len(self._dataloaders)} sources with weight_strategy "
-            f"'{strategy}' (combined_mode '{self.config.mixing.combined_mode}')."
+            f"'{strategy}' (combined_mode '{mode}')."
         )
 
         if self.batch_mode == "unified":
             return UnifiedCombinedLoader(
                 self._dataloaders,
-                mode=self.config.mixing.combined_mode,
+                mode=mode,
                 source_ids={s.name: s.source_id for s in self.sources},
                 shuffle=self.config.mixing.unified_shuffle,
                 equalize_ranks=self.equalize_ranks,
             )
 
-        return DDPEqualizedCombinedLoader(
-            self._dataloaders, mode=self.config.mixing.combined_mode, equalize_ranks=self.equalize_ranks
-        )
+        return DDPEqualizedCombinedLoader(self._dataloaders, mode=mode, equalize_ranks=self.equalize_ranks)
 
 
 class StaticCombinedSourcesBuilder(BaseSourcesBuilder):

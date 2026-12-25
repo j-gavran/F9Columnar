@@ -9,7 +9,7 @@ import torch.nn as nn
 from f9columnar.ml.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 from f9columnar.utils.helpers import INVALID_CATEG_TOKEN
 
-SUPPORTED_NN_SCALERS = {"standard", "minmax", "logit", "standard_logit", "categorical"}
+SUPPORTED_NN_SCALERS = {"standard", "log_standard", "minmax", "logit", "standard_logit", "categorical"}
 
 ModalityDict = dict[str, torch.Tensor]
 BatchDict = dict[str, ModalityDict]
@@ -140,6 +140,32 @@ class NNStandardScaler(NNFeatureScaler):
 
         x = self._inf_to_nan(x)
         return self._nan_to_zero((x - mean) / scale)
+
+
+class NNLogStandardScaler(NNStandardScaler):
+    """Wraps a fitted NumericalFeatureScaler with LogStandardScaler in a torch nn.Module.
+
+    Applies: X_scaled = (ln(max(X, 1e-6)) - mean) / scale
+    """
+
+    @staticmethod
+    def _log(x: torch.Tensor) -> torch.Tensor:
+        # NaN and Inf stay invalid, whatever the clamp makes of them
+        return torch.where(torch.isfinite(x), torch.log(x.clamp(min=1e-6)), float("nan"))
+
+    @torch.no_grad()
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return super().forward(self._log(x))
+
+    @torch.no_grad()
+    def inverse(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.exp(super().inverse(x))
+
+    def _apply_by_indices(self, x: torch.Tensor, indices: torch.Tensor, inverse: bool = False) -> torch.Tensor:
+        if inverse:
+            return torch.exp(super()._apply_by_indices(x, indices, inverse=True))
+
+        return super()._apply_by_indices(self._log(x), indices)
 
 
 class NNMinMaxScaler(NNFeatureScaler):

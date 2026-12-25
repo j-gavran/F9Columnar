@@ -146,6 +146,46 @@ def test_incremental_combined_builder_trains(parquet_source_files: list[str]) ->
     assert sorted(seen) == EVENT_NUMBER.tolist()  # every event exactly once
 
 
+def _proportional_builder(files: list[str], total_batch_size: int, drop_last: bool) -> CombinedSourcesBuilder:
+    builder = CombinedSourcesBuilder()
+    for name, path in zip(("long", "short"), files, strict=True):  # 250 and 150 events
+        data = {"reader": "parquet", "paths": [path], "step_size": 64, "drop_last": drop_last}
+        builder.add_source(name, data=data, collate={"modalities": {"events": ["eventNumber"]}, "layout": "varlen"})
+
+    return builder.set_mixing(
+        weight_strategy="proportional_to_size", combined_mode="max_size", total_batch_size=total_batch_size
+    )
+
+
+@pytest.mark.parametrize("drop_last", [True, False])
+def test_no_training_batch_misses_a_proportional_source(
+    parquet_source_files: list[str], drop_last: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    # the parts of a batch are 4.375 and 2.625 events, so `short` ends after 75 steps of 2 events and `long` after 63
+    loader = _proportional_builder(parquet_source_files, total_batch_size=7, drop_last=drop_last).build()
+
+    seen: dict[str, list[list[int]]] = {"long": [], "short": []}
+    for batch, _, _ in loader:
+        for name, source_batch in batch.items():
+            seen[name].append([] if source_batch is None else source_batch[0]["events"][0]["eventNumber"].tolist())
+
+    if drop_last:
+        assert [len(events) for events in seen["long"]] == [4] * 62
+        assert [len(events) for events in seen["short"]] == [2] * 62
+        assert "short: size=150, batch_size=2 (28.6%), an epoch reads 82.7% of it" in caplog.text
+    else:
+        assert len(seen["short"]) == 75
+        assert sorted(sum(seen["long"] + seen["short"], [])) == EVENT_NUMBER.tolist()  # every event exactly once
+
+
+def test_a_proportional_source_without_an_event_per_batch_is_refused(parquet_source_files: list[str]) -> None:
+    with pytest.raises(ValueError, match="'short' has less than one event per batch"):
+        _proportional_builder(parquet_source_files, total_batch_size=2, drop_last=True).build()
+
+    _proportional_builder(parquet_source_files, total_batch_size=2, drop_last=False).build()
+
+
 def test_a_finalized_or_config_built_builder_rejects_new_sources() -> None:
     incremental = CombinedSourcesBuilder().add_source("src", data=dict(DATA), collate=dict(COLLATE))
     _ = incremental.config  # finalize
