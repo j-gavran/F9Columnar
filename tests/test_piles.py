@@ -967,6 +967,33 @@ def test_stage_paths_read_piles_with_other_names(varlen_hdf5_files: list[str], t
     assert _events_of(by_path.train_dataloader()) == _events_of(by_index.train_dataloader()) > 0
 
 
+def test_pile_index_split_reads_the_names_of_a_rucio_dataset(varlen_hdf5_files: list[str], tmp_path: Path) -> None:
+    renamed = []
+    for path in varlen_hdf5_files:
+        target = tmp_path / f"v4.r1.fold_0.{Path(path).name}"
+        target.symlink_to(path)
+        renamed.append(str(target))
+
+    split: dict[str, Any] = {"train": [0], "val": [1]}
+    expected = LightningCombinedSourcesDataModule("t", _pile_source_config(varlen_hdf5_files, split))
+    module = LightningCombinedSourcesDataModule("t", _pile_source_config(renamed, split))
+
+    assert _events_of(module.train_dataloader()) == _events_of(expected.train_dataloader()) > 0
+    assert _events_of(module.val_dataloader()) == _events_of(expected.val_dataloader()) > 0
+
+
+def test_pile_index_split_needs_an_index(varlen_hdf5_files: list[str], tmp_path: Path) -> None:
+    target = tmp_path / "events.hdf5"
+    target.symlink_to(varlen_hdf5_files[0])
+
+    with pytest.raises(ValueError, match="needs files named"):
+        _events_of(
+            LightningCombinedSourcesDataModule(
+                "t", _pile_source_config([str(target)], {"train": [0], "val": [1]})
+            ).train_dataloader()
+        )
+
+
 def test_pile_index_split_is_only_for_piles(varlen_hdf5_files: list[str]) -> None:
     config = _pile_source_config(varlen_hdf5_files, {"train": [0], "val": [1]})
     config["sources"][0]["data"]["reader"] = "parquet"

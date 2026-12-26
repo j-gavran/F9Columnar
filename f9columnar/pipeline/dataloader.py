@@ -1301,9 +1301,12 @@ def _select_stage_piles(
             continue
 
         if stage_idx is not None:
-            # a pile file is named p<index>.hdf5 by the writer
-            pile_idx = int(os.path.basename(file_name).split(".")[0][1:])
-            if pile_idx not in stage_idx:
+            # p<index>.hdf5 from the writer, an upload to rucio puts the folders in front
+            pile_name = re.search(r"(?:^|\.)p(\d+)\.\w+$", os.path.basename(file_name))
+            if pile_name is None:
+                raise ValueError(f"stage_split_piles needs files named p<index>.hdf5, got {file_name}.")
+
+            if int(pile_name[1]) not in stage_idx:
                 continue
 
         stage_files.append(file_name)
