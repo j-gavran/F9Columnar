@@ -1300,10 +1300,11 @@ def _select_stage_piles(
             logging.warning(f"Datasets {missing} not found in {file_name}. Skipping!")
             continue
 
-        # a pile file is named p<index>.hdf5 by the writer
-        pile_idx = int(os.path.basename(file_name).split(".")[0][1:])
-        if stage_idx is not None and pile_idx not in stage_idx:
-            continue
+        if stage_idx is not None:
+            # a pile file is named p<index>.hdf5 by the writer
+            pile_idx = int(os.path.basename(file_name).split(".")[0][1:])
+            if pile_idx not in stage_idx:
+                continue
 
         stage_files.append(file_name)
 

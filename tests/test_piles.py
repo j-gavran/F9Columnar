@@ -1,6 +1,7 @@
 import glob
 import json
 import os
+from pathlib import Path
 from typing import Any, cast
 
 import awkward as ak
@@ -943,6 +944,27 @@ def test_pile_index_split_gives_every_stage_its_own_piles(varlen_hdf5_files: lis
     assert train_events > 0 and val_events > 0
     # every event is read once, by exactly one stage
     assert train_events + val_events == _events_of(both.train_dataloader())
+
+
+def test_stage_paths_read_piles_with_other_names(varlen_hdf5_files: list[str], tmp_path: Path) -> None:
+    """The files of a rucio dataset have unique names, so they do not start with the pile index."""
+    renamed = []
+    for path in varlen_hdf5_files:
+        target = tmp_path / f"dataset.fold_0.{Path(path).name}"
+        target.symlink_to(path)
+        renamed.append(str(target))
+
+    config = _pile_source_config(renamed, None)
+    data = config["sources"][0]["data"]
+    del data["paths"]
+    data["stage_paths"] = {"train": [renamed[0]], "val": [renamed[1]]}
+
+    by_index = LightningCombinedSourcesDataModule(
+        "t", _pile_source_config(varlen_hdf5_files, {"train": [0], "val": [1]})
+    )
+    by_path = LightningCombinedSourcesDataModule("t", config)
+
+    assert _events_of(by_path.train_dataloader()) == _events_of(by_index.train_dataloader()) > 0
 
 
 def test_pile_index_split_is_only_for_piles(varlen_hdf5_files: list[str]) -> None:
