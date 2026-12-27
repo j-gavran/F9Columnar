@@ -809,6 +809,29 @@ class TestDDPEqualizedCombinedLoader:
         assert sum(1 for _ in loader) == 3
         assert loader._ddp_active is False
 
+    def test_agrees_on_a_batch_during_the_step_before_it(self) -> None:
+        reductions: list[Mock] = []
+
+        def all_reduce(*args: Any, **kwargs: Any) -> Mock:
+            reductions.append(Mock())
+            return reductions[-1]
+
+        module = "f9columnar.ml.ddp_combined_loader"
+        with (
+            patch(f"{module}.resolve_ddp_context", return_value=(0, 2)),
+            patch(f"{module}.dist.is_initialized", return_value=True),
+            patch(f"{module}.dist.get_backend", return_value="gloo"),
+            patch(f"{module}.dist.all_reduce", all_reduce),
+        ):
+            loader = iter(DDPEqualizedCombinedLoader({"a": [0, 1]}, mode="max_size"))
+            next(loader)
+            assert [r.wait.called for r in reductions] == [True, False]
+
+            next(loader)
+            assert [r.wait.called for r in reductions] == [True, True, False]
+            with pytest.raises(StopIteration):
+                next(loader)
+
     def test_truncates_to_global_min_no_deadlock(self) -> None:
         manager = torch_mp.Manager()
         ret = manager.dict()

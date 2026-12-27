@@ -30,6 +30,7 @@ from f9columnar.pipeline.dataloader import (
 )
 from f9columnar.pipeline.processors import Processor, ProcessorsGraph
 from f9columnar.pipeline.readers import ChunkReader, get_chunk_reader
+from f9columnar.utils.helpers import resolve_ddp_context
 
 _DATALOADER_KEYS = {"prefetch_factor", "multiprocessing_context", "pin_memory", "persistent_workers", "timeout"}
 
@@ -857,7 +858,7 @@ class SourcesConfigBuilder:
 
         mixing:                          # how the sources go into one batch
           combined_mode: min_size        # `min_size`, `max_size` or `max_size_cycle`
-          total_batch_size: 1024         # the events of one batch, divided between the sources
+          total_batch_size: 1024         # the events of one batch, divided between the sources and the GPUs
           weight_strategy: user_specified
           batch_mode: sub_batch          # `sub_batch` keeps one sub-batch per source, `unified`
           unified_shuffle: false         #   concatenates them into one batch, shuffled if wanted
@@ -874,6 +875,8 @@ class SourcesConfigBuilder:
             that no batch misses a source and no event repeats. The events that are left out are less
             than one per batch and source, the log gives the part of each source that an epoch reads.
 
+        Under DDP the ranks divide the batch, so `total_batch_size` and `sampling.batch_size` count the
+        events of one step on all the GPUs together.
         """
         raw = cls.to_plain_dict(config)
 
@@ -1156,7 +1159,7 @@ class BaseSourcesBuilder(ABC):
     def _chunk_dataloader(
         self,
         source: SourceConfig,
-        batch_size: int,
+        batch_size: int | None,
         *,
         name: str | None = None,
         partitioned: PartitionedConfig | None = None,
@@ -1283,8 +1286,10 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
         return True
 
     def _resolve_batch_sizes(self) -> dict[str, int]:
+        """The events of every source in the batch of one DDP rank, the config gives the batch of all ranks."""
         mixing = self.config.mixing
         strategy = mixing.weight_strategy
+        _, world_size = resolve_ddp_context()
 
         if strategy == "user_specified":
             out: dict[str, int] = {}
@@ -1293,13 +1298,17 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
                     raise ValueError(
                         f"weight_strategy='user_specified' requires 'sampling.batch_size' for source {s.name!r}!"
                     )
-                out[s.name] = int(s.sampling.batch_size)
+
+                out[s.name] = int(s.sampling.batch_size) // world_size
+                if out[s.name] == 0:
+                    raise ValueError(f"Source {s.name!r} has less than one event per batch for {world_size} GPUs!")
+
             return out
 
         if mixing.total_batch_size is None:
             raise ValueError(f"weight_strategy={strategy!r} requires 'mixing.total_batch_size' to be set!")
 
-        total = int(mixing.total_batch_size)
+        total = int(mixing.total_batch_size) // world_size
 
         if strategy == "uniform":
             weights = [1.0 for _ in self.sources]
@@ -1352,7 +1361,7 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
 
         raise RuntimeError(f"Source size for {source.name!r} not known yet!")
 
-    def _build_chunk_dataloader(self, source: SourceConfig, batch_size: int) -> tuple[DataLoader, int]:
+    def _build_chunk_dataloader(self, source: SourceConfig, batch_size: int | None) -> tuple[DataLoader, int]:
         """Build the training loader of one source, of any reader."""
         partitioned = source.partitioned_config
         if partitioned is not None and partitioned.partition_batch_size is None:
@@ -1375,14 +1384,7 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
             resumable=self.resumable,
         )
 
-    def _resolve_user_specified_or_default(self) -> dict[str, int]:
-        """For 'proportional_to_size': pick a provisional batch_size per source for the first build."""
-        out: dict[str, int] = {}
-        for s in self.sources:
-            out[s.name] = int(s.sampling.batch_size) if s.sampling.batch_size is not None else 1
-        return out
-
-    def _build_one(self, source: SourceConfig, batch_size: int) -> None:
+    def _build_one(self, source: SourceConfig, batch_size: int | None) -> None:
         dl, total = self._build_chunk_dataloader(source, batch_size)
 
         self._dataloaders[source.name] = dl
@@ -1424,9 +1426,8 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
                 "event counts. Building each dataloader twice (first pass to measure sizes, then final "
                 "pass with size-proportional batch sizes)."
             )
-            placeholder_sizes = self._resolve_user_specified_or_default()
             for source in self.sources:
-                self._build_one(source, placeholder_sizes[source.name])
+                self._build_one(source, None)
 
             batch_sizes = self._resolve_batch_sizes()
             logging.info(
@@ -1440,6 +1441,10 @@ class CombinedSourcesBuilder(BaseSourcesBuilder):
             batch_sizes = self._resolve_batch_sizes()
             for source in self.sources:
                 self._build_one(source, batch_sizes[source.name])
+
+        _, world_size = resolve_ddp_context()
+        if world_size > 1:
+            logging.info(f"CombinedSourcesBuilder: {sum(batch_sizes.values()):,} events per GPU on {world_size} GPUs.")
 
         # the sizes are whole numbers, so the sources end at slightly different steps, and later batches miss a source
         mode = "min_size" if self._ends_with_first_source else self.config.mixing.combined_mode

@@ -27,7 +27,7 @@ from f9columnar.pipeline.planner import ChunkPlanner
 from f9columnar.pipeline.readers import PileChunkReader, get_chunk_reader
 from f9columnar.analysis.dataset_builder import RootPhysicsDataset
 from f9columnar.ml.lightning_data_module import LightningCombinedSourcesDataModule
-from f9columnar.ml.sources import BaseSourcesBuilder, SourcesConfigBuilder
+from f9columnar.ml.sources import BaseSourcesBuilder, CombinedSourcesBuilder, SourcesConfigBuilder
 from f9columnar.pipeline.pile_writer import (
     HDF5_CHUNK_MAX_ROWS,
     HDF5_CHUNK_MIN_ROWS,
@@ -1007,6 +1007,32 @@ def test_pile_index_split_is_only_for_piles(varlen_hdf5_files: list[str]) -> Non
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("strategy", ["user_specified", "proportional_to_size"])
+def test_the_ranks_divide_the_batch(
+    varlen_hdf5_files: list[str], strategy: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    raw = _pile_source_config(varlen_hdf5_files, None)  # a batch has 32 events
+    raw["mixing"] = {"weight_strategy": strategy, "combined_mode": "max_size", "total_batch_size": 32}
+
+    monkeypatch.setenv("F9_DDP_WORLD_SIZE", "4")
+    for rank in range(4):
+        monkeypatch.setenv("F9_DDP_RANK", str(rank))
+        batch, _, _ = next(iter(CombinedSourcesBuilder(raw, equalize_ranks=False).build()))
+        assert len(batch["piles"][0]["events"][0]["run_number"]) == 8
+
+    assert "8 events per GPU on 4 GPUs" in caplog.text
+
+
+def test_a_rank_without_an_event_per_batch_is_refused(
+    varlen_hdf5_files: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("F9_DDP_WORLD_SIZE", "64")
+    monkeypatch.setenv("F9_DDP_RANK", "0")
+    with pytest.raises(ValueError, match="'piles' has less than one event per batch for 64 GPUs"):
+        CombinedSourcesBuilder(_pile_source_config(varlen_hdf5_files, None)).build()
+
+
 def _write_coded_piles(output_dir: Any, n_events: int = 3000, **writer_kwargs: Any) -> tuple[list[str], np.ndarray]:
     """Piles whose jagged slot `j` of global event `g` holds `g * 64 + j` (exact in float32)."""
     rng = np.random.default_rng(7)
@@ -1074,6 +1100,23 @@ def test_varlen_batches_carry_exact_packed_values(tmp_path: Any) -> None:
         n_seen += len(gids)
 
     assert n_seen == len(counts)
+
+
+def test_filled_batches_have_one_size_on_all_ranks(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    files, counts = _write_coded_piles(tmp_path)
+    collate = CollateConfig(modalities={"events": ["event_id"], "part": ["part_code"]}, fill=True)
+
+    sizes = set()
+    monkeypatch.setenv("F9_DDP_WORLD_SIZE", "3")
+    for rank in range(3):
+        monkeypatch.setenv("F9_DDP_RANK", str(rank))
+        loader, _ = _pile_dataloader("coded", files, collate, batch_size=40, shuffle_batch=True, base_seed=rank)
+        for out, _ in loader:
+            combined = out["metadata"][1]
+            sizes.add((len(out["part"][0]["part_code"]), combined["combined_num_pairs"]))
+            assert combined["combined_max_seqlen"] == counts.max() + 2
+
+    assert len(sizes) == 1
 
 
 def test_hdf5_chunk_rows_target_one_chunk_size(tmp_path: Any) -> None:

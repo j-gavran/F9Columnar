@@ -23,6 +23,9 @@ class DDPEqualizedCombinedLoader(CombinedLoader):
     collectives, so the control collective itself never deadlocks). The longer ranks discard
     their extra batches.
 
+    The ranks agree on a batch while they train on the one before it. Otherwise, every step would
+    wait for the rank that comes last.
+
     Training needs this, because every step all-reduces the gradients. Validation and test run
     no collective per step, so they pass `equalize_ranks=False` and every rank reads all of its
     events instead of dropping them.
@@ -33,10 +36,14 @@ class DDPEqualizedCombinedLoader(CombinedLoader):
         self.equalize_ranks = bool(equalize_ranks)
         self._ddp_active = False
 
+        # the next batch, whether every rank has one, and the reduction that finds it out
+        self._ahead: tuple[Any, torch.Tensor, Any] | None = None
+
     def __iter__(self) -> DDPEqualizedCombinedLoader:
         # recompute each epoch
         _, world_size = resolve_ddp_context()
         self._ddp_active = self.equalize_ranks and world_size > 1 and dist.is_available() and dist.is_initialized()
+        self._ahead = None
         super().__iter__()
 
         # a resumed loader past its first pass ended that pass before the checkpoint, so the epoch can end without it
@@ -51,6 +58,18 @@ class DDPEqualizedCombinedLoader(CombinedLoader):
         if not self._ddp_active:
             return super().__next__()
 
+        out, flag, reduction = self._ahead or self._load_ahead()
+        reduction.wait()
+
+        if int(flag.item()) == 0:
+            # some rank is exhausted: every rank stops on this same step
+            raise StopIteration
+
+        self._ahead = self._load_ahead()
+        return out
+
+    def _load_ahead(self) -> tuple[Any, torch.Tensor, Any]:
+        """Take the next batch, and start to ask whether every rank has one."""
         try:
             out = super().__next__()
             has_batch = 1
@@ -62,10 +81,4 @@ class DDPEqualizedCombinedLoader(CombinedLoader):
         if torch.cuda.is_available() and dist.get_backend() == "nccl":
             flag = flag.cuda()
 
-        dist.all_reduce(flag, op=dist.ReduceOp.MIN)  # default group
-
-        if int(flag.item()) == 0:
-            # some rank is exhausted: every rank stops on this same step
-            raise StopIteration
-
-        return out
+        return out, flag, dist.all_reduce(flag, op=dist.ReduceOp.MIN, async_op=True)  # default group

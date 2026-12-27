@@ -11,7 +11,7 @@ import torch
 from f9columnar.ml.collate import CollateConfig
 from f9columnar.pipeline.dataloader import get_chunk_dataloader
 from f9columnar.pipeline.readers import ParquetChunkReader
-from f9columnar.pipeline.worker_batch import WorkerBatch, _map_leaves, pack_tensors, unpack_tensors
+from f9columnar.pipeline.worker_batch import PackedBatch, WorkerBatch, _map_leaves, pack_tensors, unpack_tensors
 
 N_EVENTS, BATCH_SIZE, N_WORKERS = 480, 40, 2
 
@@ -72,10 +72,31 @@ def test_other_tensors_travel_on_their_own() -> None:
     assert buffer.numel() == 0
 
 
-def test_the_pickle_gives_the_batch() -> None:
+def test_the_pickle_gives_the_packed_batch() -> None:
     batch = {"x": torch.arange(3)}
     function, arguments = WorkerBatch(batch).__reduce__()
-    _assert_same(function(*arguments), batch)
+    packed = function(*arguments)
+    assert isinstance(packed, PackedBatch)
+    _assert_same(packed.unpack(), batch)
+
+
+def test_pinning_copies_the_buffer_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def pin(tensor: torch.Tensor) -> torch.Tensor:
+        calls.append(tensor)
+        return tensor.clone()
+
+    monkeypatch.setattr(torch.Tensor, "pin_memory", pin)
+
+    batch = {"events": [torch.arange(3), torch.ones(4)], "jets": (torch.zeros(2, 3), 5)}
+    pinned = PackedBatch(*pack_tensors(batch)).pin_memory()
+    got = pinned.unpack()
+
+    _assert_same(got, batch)
+    assert len(calls) == 1
+    tensors = [*got["events"], got["jets"][0]]
+    assert {t.untyped_storage().data_ptr() for t in tensors} == {pinned.buffer.untyped_storage().data_ptr()}
 
 
 @pytest.fixture

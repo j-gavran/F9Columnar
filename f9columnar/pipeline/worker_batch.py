@@ -57,21 +57,42 @@ def pack_tensors(batch: Any) -> tuple[Any, torch.Tensor]:
     return places, torch.cat(parts) if parts else torch.empty(0, dtype=torch.uint8)
 
 
-def unpack_tensors(places: Any, buffer: torch.Tensor) -> Any:
-    """The batch that `pack_tensors` packed."""
+def unpack_tensors(places: Any, buffer: torch.Tensor, copy: bool = True) -> Any:
+    """The batch that `pack_tensors` packed. Without `copy`, its tensors are views of `buffer`."""
 
     def unpack(leaf: Any) -> Any:
         if not isinstance(leaf, TensorPlace):
             return leaf
 
-        # a copy, otherwise one tensor that somebody keeps would keep the shared memory of the whole batch
-        return buffer[leaf.start : leaf.stop].view(leaf.dtype).view(leaf.shape).clone()
+        tensor = buffer[leaf.start : leaf.stop].view(leaf.dtype).view(leaf.shape)
+        return tensor.clone() if copy else tensor
 
     return _map_leaves(places, unpack)
 
 
+class PackedBatch:
+    """A batch that arrived in the main process, with its tensors still in one piece, see `pack_tensors`.
+
+    With `pin_memory`, the dataloader receives the batches in a thread next to the training loop. Only one of the two
+    runs Python at a time, and every call of torch in the thread costs the loop a turn. So the thread pins one buffer
+    instead of every tensor, and the loop itself unpacks the batch.
+    """
+
+    def __init__(self, places: Any, buffer: torch.Tensor, pinned: bool = False) -> None:
+        self.places, self.buffer, self.pinned = places, buffer, pinned
+
+    def pin_memory(self) -> PackedBatch:
+        """The same batch in pinned memory. The dataloader calls it."""
+        return PackedBatch(self.places, self.buffer.pin_memory(), pinned=True)
+
+    def unpack(self) -> Any:
+        """The batch itself."""
+        # without pinning, copy the tensors: a tensor that is kept would hold the shared memory of the whole batch
+        return unpack_tensors(self.places, self.buffer, copy=not self.pinned)
+
+
 class WorkerBatch:
-    """A batch on its way to the main process, where its pickle gives the batch itself.
+    """A batch on its way to the main process, where its pickle gives a `PackedBatch`.
 
     The tensors travel in one piece of shared memory, see `pack_tensors`.
     """
@@ -80,7 +101,7 @@ class WorkerBatch:
         self.places, self.buffer = pack_tensors(batch)
 
     def __reduce__(self) -> tuple[Callable[..., Any], tuple[Any, torch.Tensor]]:
-        return unpack_tensors, (self.places, self.buffer)
+        return PackedBatch, (self.places, self.buffer)
 
 
 class WorkerCollate:

@@ -5,11 +5,12 @@ import glob
 import hashlib
 import io
 import logging
+import math
 import multiprocessing as mp
 import os
 import re
 from collections import deque
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -24,12 +25,12 @@ from rich.panel import Panel
 from rich.table import Table
 from torch.utils.data import DataLoader, IterableDataset, default_convert
 
-from f9columnar.ml.collate import CollateConfig
+from f9columnar.ml.collate import AwkwardCollate, CollateConfig, SharedSizes
 from f9columnar.ml.imbalanced_sampler import ImbalancedSampler
 from f9columnar.pipeline.planner import ChunkPlanner, DivideStrategy
 from f9columnar.pipeline.processors import ProcessorsGraph
 from f9columnar.pipeline.readers import ChunkReader, PileChunkReader
-from f9columnar.pipeline.worker_batch import WorkerCollate
+from f9columnar.pipeline.worker_batch import PackedBatch, WorkerCollate
 from f9columnar.utils.helpers import (
     dataloader_worker_init_fn,
     get_file_size,
@@ -1088,6 +1089,18 @@ class PositionCollate:
         return self.collate_fn(item), position
 
 
+class UnpackingDataLoader(DataLoader):
+    """A `DataLoader` that unpacks the batches of its workers, see `PackedBatch`."""
+
+    def __iter__(self) -> Iterator[Any]:  # type: ignore[override]
+        # the workers start here and not at the first batch, so those of several loaders start together
+        return self._unpack(super().__iter__())
+
+    def _unpack(self, iterator: Iterator[Any]) -> Iterator[Any]:
+        for item in iterator:
+            yield item.unpack() if isinstance(item, PackedBatch) else item
+
+
 class ResumableDataLoader(DataLoader):
     """A `DataLoader` of a resumable `ChunkIterableDataset` that knows where each worker is in the epoch.
 
@@ -1154,7 +1167,7 @@ class ResumableDataLoader(DataLoader):
                 self._next_item += 1
                 self._update_trained()
 
-            yield item
+            yield item.unpack() if isinstance(item, PackedBatch) else item
 
         self._pass_ended = True
 
@@ -1229,7 +1242,7 @@ def _make_dataloader(
             **dataloader_kwargs,
         )
 
-    return DataLoader(
+    return UnpackingDataLoader(
         dataset,
         batch_size=None,
         num_workers=num_workers,
@@ -1358,6 +1371,35 @@ def _total_pile_entries(reader: ChunkReader, files: list[str]) -> int:
             total += entries
 
     return max(total, 1)
+
+
+def _size_pile_batches(sizes: SharedSizes, modalities: Iterable[str], files: list[str], batch_size: int) -> None:
+    """Set the sizes that batches of packed piles are filled to, from the objects per event of a few piles.
+
+    A size that grows during the training makes a compiled model record its graph again, and under DDP all
+    ranks wait for the one that does. The files are the same on every rank, and so are these sizes.
+    """
+    # every pile is a random mix of all the events, so about eight of them say what a batch needs
+    for file_name in files[:: max(1, len(files) // 8)]:
+        objects: dict[str, np.ndarray] = {}
+        with h5py.File(file_name, "r") as handle:
+            for modality in modalities:
+                if f"{modality}_culens" in handle:
+                    objects[modality] = np.diff(handle[f"{modality}_culens"][:])
+
+        if not objects:
+            continue
+
+        combined = np.sum(list(objects.values()), axis=0)
+        # the piles that are not read can have a slightly longer event
+        sizes.at_least("combined_max_seqlen", int(combined.max()) + 2, room=False)
+        objects["combined_num_pairs"] = combined * (combined + 1) // 2
+
+        for name, counts in objects.items():
+            # a batch of random events practically never has more than six standard deviations above the mean
+            n_events = min(batch_size, len(counts))
+            size = n_events * counts.mean() + 6.0 * math.sqrt(n_events) * counts.std()
+            sizes.at_least(name, math.ceil(size) + 8, room=False)
 
 
 def get_chunk_dataloader(
@@ -1558,6 +1600,10 @@ def get_chunk_dataloader(
 
         logging.warning(f"No valid files with entries found for dataset {name}. Returning None.")
         return None
+
+    if isinstance(reader, PileChunkReader) and isinstance(collate_fn, AwkwardCollate) and batch_size is not None:
+        if collate_fn.sizes is not None:
+            _size_pile_batches(collate_fn.sizes, collate_fn.modalities, list(entries.entry_ranges_dct), batch_size)
 
     dataset = ChunkIterableDataset(
         name,
