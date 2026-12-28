@@ -19,7 +19,7 @@ from f9columnar.ml.sources import (
     SourcesConfigBuilder,
     patch_stage_split_processor,
 )
-from f9columnar.pipeline.dataloader import ResumableDataLoader
+from f9columnar.pipeline.dataloader import ResumableDataLoader, UnpackingDataLoader
 from f9columnar.pipeline.processors import Processor
 from f9columnar.pipeline.worker_cpus import leave_cache_to_main_thread
 from f9columnar.utils.helpers import resolve_ddp_context
@@ -270,6 +270,13 @@ class LightningCombinedSourcesDataModule(L.LightningDataModule):
 
             if stage == "train":
                 self._prepare_train_loaders(epoch)
+
+            # Lightning would move every tensor of a batch on its own, the loaders move the batch in one piece
+            device = trainer.strategy.root_device
+            if device.type == "cuda":
+                for dl in builder.dataloaders.values():
+                    if isinstance(dl, (ResumableDataLoader, UnpackingDataLoader)):
+                        dl.device = device
 
         return loader
 

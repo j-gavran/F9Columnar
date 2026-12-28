@@ -1,6 +1,7 @@
 """The batches of dataloader workers: one buffer for all tensors, and the filler sizes that all workers share."""
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pyarrow as pa
@@ -9,6 +10,7 @@ import pytest
 import torch
 
 from f9columnar.ml.collate import CollateConfig
+from f9columnar.ml.lightning_data_module import LightningCombinedSourcesDataModule
 from f9columnar.pipeline.dataloader import get_chunk_dataloader
 from f9columnar.pipeline.readers import ParquetChunkReader
 from f9columnar.pipeline.worker_batch import PackedBatch, WorkerBatch, _map_leaves, pack_tensors, unpack_tensors
@@ -95,8 +97,31 @@ def test_pinning_copies_the_buffer_once(monkeypatch: pytest.MonkeyPatch) -> None
 
     _assert_same(got, batch)
     assert len(calls) == 1
+
+    # with a storage of its own, a tensor would lose its memory to the next batch while it still moves to the GPU
     tensors = [*got["events"], got["jets"][0]]
     assert {t.untyped_storage().data_ptr() for t in tensors} == {pinned.buffer.untyped_storage().data_ptr()}
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_a_batch_moves_to_the_gpu_in_one_piece() -> None:
+    batch = {"events": [torch.arange(3), torch.ones(4), torch.empty(0)], "jets": (torch.zeros(2, 3), 5)}
+    pinned = PackedBatch(*pack_tensors(batch)).pin_memory()
+
+    torch.cuda.synchronize()
+    before = torch.cuda.memory_stats()["allocation.all.allocated"]
+    got = pinned.unpack(torch.device("cuda"))
+    assert torch.cuda.memory_stats()["allocation.all.allocated"] == before + 1
+
+    # `torch.compile` must not see that the tensors share their memory
+    for tensor in (*got["events"], got["jets"][0]):
+        assert tensor.storage_offset() == 0 and not tensor._is_view()
+        assert tensor.untyped_storage().nbytes() == tensor.nbytes
+
+    # the tensors keep the memory
+    del pinned
+    torch.full((1024,), 7, dtype=torch.uint8, device="cuda")
+    _assert_same(_map_leaves(got, lambda leaf: leaf.cpu() if isinstance(leaf, torch.Tensor) else leaf), batch)
 
 
 @pytest.fixture
@@ -180,3 +205,32 @@ def test_workers_share_the_filler_sizes(files: list[str]) -> None:
         assert torch.equal(jets["jet_pt"][:n_jets], plain[first]["jets"][0]["jet_pt"])
 
     assert len(sizes) == 1
+
+
+@pytest.mark.parametrize(("root_device", "expected"), [("cuda", torch.device("cuda")), ("cpu", None)])
+def test_the_loaders_of_a_gpu_trainer_move_the_batches(
+    files: list[str], root_device: str, expected: torch.device | None
+) -> None:
+    source = {
+        "name": "t",
+        "id": 0,
+        "data": {
+            "reader": "parquet",
+            "stage_paths": {"train": files[:1], "val": files[1:]},
+            "step_size": 120,
+            "num_workers": 1,
+        },
+        "collate": {"modalities": {"events": ["index"]}, "layout": "varlen"},
+        "sampling": {"batch_size": BATCH_SIZE},
+        "processors": {"start_graph": {"chain": ["CheckpointProcessor"], "CheckpointProcessor": {"name": "input"}}},
+    }
+    config = {"sources": [source], "mixing": {"weight_strategy": "user_specified", "combined_mode": "min_size"}}
+    dm = LightningCombinedSourcesDataModule("t", config, seed=0)
+
+    strategy = SimpleNamespace(root_device=torch.device(root_device))
+    dm.trainer = SimpleNamespace(current_epoch=0, strategy=strategy)  # type: ignore[assignment]
+    dm.train_dataloader()
+    dm.val_dataloader()
+
+    for stage in ("train", "val"):
+        assert dm.builder(stage).dataloaders["t"].device == expected  # type: ignore[arg-type, attr-defined]

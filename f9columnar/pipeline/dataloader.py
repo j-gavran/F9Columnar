@@ -1092,13 +1092,16 @@ class PositionCollate:
 class UnpackingDataLoader(DataLoader):
     """A `DataLoader` that unpacks the batches of its workers, see `PackedBatch`."""
 
+    # the GPU that gets the batches of the workers, `None` leaves them on the CPU
+    device: torch.device | None = None
+
     def __iter__(self) -> Iterator[Any]:  # type: ignore[override]
         # the workers start here and not at the first batch, so those of several loaders start together
         return self._unpack(super().__iter__())
 
     def _unpack(self, iterator: Iterator[Any]) -> Iterator[Any]:
         for item in iterator:
-            yield item.unpack() if isinstance(item, PackedBatch) else item
+            yield item.unpack(self.device) if isinstance(item, PackedBatch) else item
 
 
 class ResumableDataLoader(DataLoader):
@@ -1109,6 +1112,9 @@ class ResumableDataLoader(DataLoader):
     """
 
     dataset: ChunkIterableDataset
+
+    # as in `UnpackingDataLoader`
+    device: torch.device | None = None
 
     def __init__(self, dataset: ChunkIterableDataset, **kwargs: Any) -> None:
         super().__init__(dataset, **kwargs)
@@ -1167,7 +1173,7 @@ class ResumableDataLoader(DataLoader):
                 self._next_item += 1
                 self._update_trained()
 
-            yield item.unpack() if isinstance(item, PackedBatch) else item
+            yield item.unpack(self.device) if isinstance(item, PackedBatch) else item
 
         self._pass_ended = True
 

@@ -70,6 +70,21 @@ def unpack_tensors(places: Any, buffer: torch.Tensor, copy: bool = True) -> Any:
     return _map_leaves(places, unpack)
 
 
+def move_tensors(places: Any, buffer: torch.Tensor, device: torch.device) -> Any:
+    """The batch that `pack_tensors` packed, on a GPU. Its tensors share the memory of one copy of `buffer`."""
+    storage = buffer.to(device, non_blocking=True).untyped_storage()
+
+    def unpack(leaf: Any) -> Any:
+        if not isinstance(leaf, TensorPlace):
+            return leaf
+
+        # every tensor has its own storage: with views of one tensor, `torch.compile` takes several times as long
+        tensor = torch.empty(0, dtype=leaf.dtype, device=device)
+        return tensor.set_(storage[leaf.start : leaf.stop], 0, leaf.shape)  # type: ignore[call-overload]
+
+    return _map_leaves(places, unpack)
+
+
 class PackedBatch:
     """A batch that arrived in the main process, with its tensors still in one piece, see `pack_tensors`.
 
@@ -85,8 +100,11 @@ class PackedBatch:
         """The same batch in pinned memory. The dataloader calls it."""
         return PackedBatch(self.places, self.buffer.pin_memory(), pinned=True)
 
-    def unpack(self) -> Any:
-        """The batch itself."""
+    def unpack(self, device: torch.device | None = None) -> Any:
+        """The batch itself, on the GPU `device` if it is given."""
+        if device is not None:
+            return move_tensors(self.places, self.buffer, device)
+
         # without pinning, copy the tensors: a tensor that is kept would hold the shared memory of the whole batch
         return unpack_tensors(self.places, self.buffer, copy=not self.pinned)
 
