@@ -4,7 +4,7 @@ import re
 import zipfile
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
-from typing import Any, ClassVar
+from typing import IO, Any, ClassVar
 
 import awkward as ak
 import h5py
@@ -14,7 +14,10 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import uproot
+from fsspec.implementations.local import LocalFileSystem
 from uproot.exceptions import KeyInFileError
+from uproot.source.coalesce import CoalesceConfig
+from uproot.source.fsspec import FSSpecSource
 
 BranchFilterType = Callable[[str], bool]
 FetchType = Callable[[str, int, int, list[str] | None], np.ndarray]
@@ -496,6 +499,34 @@ class ChunkReader(ABC):
         return state
 
 
+class RandomReadFileSystem(LocalFileSystem):
+    """Local files that read little more than what they are asked for.
+
+    uproot opens the file again for every group of baskets. The default buffer is a block of the file system, 8 MB on
+    CephFS, and the kernel reads ahead as well. That is much more than the baskets of a few branches.
+    """
+
+    def _open(self, path: str, mode: str = "rb", block_size: int | None = None, **kwargs: Any) -> IO[Any]:
+        file = open(path, mode, buffering=8192)
+        # macOS does not have it
+        if hasattr(os, "posix_fadvise"):
+            os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+
+        return file
+
+
+class LocalRootSource(FSSpecSource):
+    """The source of uproot for a local file, which makes many small reads at the same time."""
+
+    def __init__(self, file_path: str, **options: Any) -> None:
+        # uproot sends its requests in parallel, but reads the ranges of one request after another
+        super().__init__(file_path, CoalesceConfig(max_request_ranges=1), **options)
+
+    def _open(self) -> None:
+        super()._open()
+        self._fs = RandomReadFileSystem()
+
+
 class RootChunkReader(ChunkReader):
     """A TTree that uproot reads. The plan can give the key in the form `path:key`."""
 
@@ -532,6 +563,10 @@ class RootChunkReader(ChunkReader):
 
         return f"{path}:{self.key}"
 
+    def _open_tree(self, path: str, object_cache: int | None = None, array_cache: str | None = None) -> uproot.TTree:
+        handler = None if "://" in path else LocalRootSource
+        return uproot.open(self._locator(path), object_cache=object_cache, array_cache=array_cache, handler=handler)
+
     @property
     def tree(self) -> uproot.TTree | None:
         """The open `TTree`. It is `None` between two files."""
@@ -545,7 +580,7 @@ class RootChunkReader(ChunkReader):
 
     def num_entries(self, path: str) -> int | None:
         try:
-            with uproot.open(self._locator(path), object_cache=None, array_cache=None) as tree:
+            with self._open_tree(path) as tree:
                 return int(tree.num_entries)
         except KeyInFileError:
             logging.warning(f"Key {self.key} not found in file {path}. Skipping...")
@@ -562,7 +597,7 @@ class RootChunkReader(ChunkReader):
             object_cache = int(100 * self.cache_factor)
             array_cache = f"{int(100 * self.cache_factor)} MB"
 
-        self._tree = uproot.open(self._locator(locator), object_cache=object_cache, array_cache=array_cache)
+        self._tree = self._open_tree(locator, object_cache, array_cache)
 
     def read(self, start: int, stop: int) -> ak.Array:
         if self._tree is None:

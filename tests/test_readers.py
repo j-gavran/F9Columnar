@@ -357,6 +357,32 @@ def test_root_reader_clips_a_window_that_ends_mid_step(tmp_path: Path) -> None:
     assert read == list(range(65))
 
 
+@pytest.mark.skipif(not Path("/proc/self/io").exists(), reason="only Linux counts the bytes that a process reads")
+def test_root_reader_reads_little_more_than_its_branches(tmp_path: Path) -> None:
+    """The buffer of a read can be larger than a basket, then one branch costs a large part of the file."""
+    path = tmp_path / "wide.root"
+    branches = [f"x{i}" for i in range(20)]
+    with uproot.recreate(path, compression=None) as handle:
+        handle.mktree("tree", dict.fromkeys(branches, "f8"))
+        for _ in range(10):
+            handle["tree"].extend(dict.fromkeys(branches, np.arange(5000.0)))
+
+    def bytes_read() -> int:
+        return int(Path("/proc/self/io").read_text().split()[1])
+
+    reader = RootChunkReader(key="tree", fields=["x3"])
+    reader.open(str(path))
+
+    before = bytes_read()
+    rows = sum(len(arrays) for arrays, _, _ in reader.iter_chunks(0, 50_000, 50_000))
+    after = bytes_read()
+    reader.close()
+
+    assert rows == 50_000
+    # the branch has 10 baskets of 40 kB
+    assert after - before < 2 * 10 * 40_000
+
+
 def test_root_reader_skips_a_missing_key(root_file: str) -> None:
     assert RootChunkReader(key="nope").num_entries(root_file) is None
 
