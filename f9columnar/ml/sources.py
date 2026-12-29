@@ -806,8 +806,9 @@ class SourcesConfigBuilder:
               sort_by_variable:          # sort the objects of a modality by one of its fields
                 part: part_pt
               layout: varlen             # `varlen` or `padding`
-              max_lengths: {part: 128}   # `padding` only: the objects to keep, one number for all
-              pad_values: 0.0            #   modalities or a number for each one
+              max_lengths: {part: 128}   # the objects to keep of an event, a number for each modality
+                                         #   or one for all of them
+              pad_values: 0.0            # `padding` only, the same
               combine_varlen_objects: true  # put every jagged modality in one packed tensor
               fill: false                # `varlen` only: add filler rows after the last event, so that all
                                          #   batches have the same sizes, for the CUDA graphs of a model

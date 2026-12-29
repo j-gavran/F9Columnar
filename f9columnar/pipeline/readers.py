@@ -45,19 +45,22 @@ class MaskRule:
     kind : str
         How the rule finds the data. `field` reads a boolean column. `nonzero` keeps the slots of a
         column that are not zero. `pad_value` keeps the slots of a column that are not equal to
-        `pad_value`.
+        `pad_value`. `min_value` keeps the slots of a column that are at least `min_value`.
     column : str
         The name of the input column that the rule reads, in the names of its spec.
     pad_value : float
         The value of a padded slot. The rule uses it only if `kind` is `pad_value`.
+    min_value : float
+        The lowest value of a slot with data. The rule uses it only if `kind` is `min_value`.
     """
 
-    KINDS: ClassVar[tuple[str, ...]] = ("field", "nonzero", "pad_value")
+    KINDS: ClassVar[tuple[str, ...]] = ("field", "nonzero", "pad_value", "min_value")
 
-    def __init__(self, kind: str, column: str, pad_value: float = 0.0) -> None:
+    def __init__(self, kind: str, column: str, pad_value: float = 0.0, min_value: float = 0.0) -> None:
         self.kind = str(kind)
         self.column = str(column)
         self.pad_value = float(pad_value)
+        self.min_value = float(min_value)
 
         if self.kind not in self.KINDS:
             raise ValueError(f"mask kind {self.kind!r} is not one of {self.KINDS}.")
@@ -71,6 +74,9 @@ class MaskRule:
 
         if self.kind == "nonzero":
             return column != 0
+
+        if self.kind == "min_value":
+            return column >= self.min_value  # false for a NaN too
 
         return column != self.pad_value
 
@@ -378,7 +384,7 @@ def read_layout(
                     columns[name] = to_jagged(block[:, :, index], mask)
 
         elif jagged.kind == "struct" and jagged.dataset is not None:
-            # a `field` mask is bookkeeping, a `nonzero` or `pad_value` mask sits on a data column
+            # a `field` mask is bookkeeping, any other mask sits on a data column
             exclude = jagged.mask.column if jagged.mask.kind == "field" else None
             names = _struct_fields(fetch, jagged.dataset, jagged.fields, jagged.prefix, keep, exclude=exclude)
             read_names = list(names)

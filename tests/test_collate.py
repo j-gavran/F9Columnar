@@ -266,17 +266,17 @@ class TestCollateConfig:
 
     def test_max_length_for_none(self) -> None:
         c = AwkwardCollate(modalities={"j": ["jet_pt"]})
-        assert c._max_length_for("j") is None
+        assert c.max_length_for("j") is None
 
     def test_max_length_for_int_applies_to_all(self) -> None:
         c = AwkwardCollate(modalities={"j": ["jet_pt"]}, max_lengths=8)
-        assert c._max_length_for("j") == 8
-        assert c._max_length_for("anything") == 8
+        assert c.max_length_for("j") == 8
+        assert c.max_length_for("anything") == 8
 
     def test_max_length_for_dict_returns_none_on_miss(self) -> None:
         c = AwkwardCollate(modalities={"j": ["jet_pt"]}, max_lengths={"j": 5})
-        assert c._max_length_for("j") == 5
-        assert c._max_length_for("absent") is None
+        assert c.max_length_for("j") == 5
+        assert c.max_length_for("absent") is None
 
     def test_pad_value_for_scalar(self) -> None:
         c = AwkwardCollate(modalities={"j": ["jet_pt"]}, pad_values=3.5)
@@ -394,6 +394,27 @@ class TestVarlenGrouping:
         arrays_dct, _ = c._group_ak_fields_varlen(jagged_ak_array)
         assert arrays_dct["jets"]["jet_pt"].flags["C_CONTIGUOUS"]
         assert arrays_dct["events"]["met_pt"].flags["C_CONTIGUOUS"]
+
+    def test_max_lengths_keeps_the_first_objects_after_the_sort(self, jagged_ak_array: ak.Array) -> None:
+        collate = AwkwardCollate(
+            modalities={"jets": ["jet_pt"], "leptons": ["lep_pt"], "events": ["met_pt"]},
+            sort_by_variable={"jets": "jet_pt"},
+            modalities_metadata={"jets": ["jet_eta", "n_jet"]},
+            max_lengths={"jets": 2},
+        )
+        batch, _ = collate((jagged_ak_array, {}))
+        columns, layout, metadata = batch["jets"]
+
+        # the jets of the first event have a pt of 30, 50 and 10, the second event has none
+        assert columns["jet_pt"].tolist() == [50.0, 30.0, 40.0, 20.0]
+        assert metadata["jet_eta"].tolist() == pytest.approx([0.2, 0.1, 0.5, 0.4])
+        assert metadata["n_jet"].tolist() == [3, 0, 2]
+        assert cast(torch.Tensor, layout["cu_seqlens"]).tolist() == [0, 2, 2, 4]
+        assert layout["max_seqlen"] == 2
+
+        # the leptons have no cap
+        plain, _ = AwkwardCollate({"leptons": ["lep_pt"]})((jagged_ak_array, {}))
+        assert torch.equal(batch["leptons"][0]["lep_pt"], plain["leptons"][0]["lep_pt"])
 
 
 # ---------------------------------------------------------------------------

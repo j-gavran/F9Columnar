@@ -216,6 +216,7 @@ class AwkwardCollate:
         packed varlen tensors + `cu_seqlens` or dense padded tensors + `valid`
         depending on `layout`.
       - Build per-modality metadata from `modalities_metadata`.
+      - Keep at most `max_lengths` objects per event, the first ones after the sort.
       - With `fill`, add filler rows to the packed tensors of each modality, see `_fill_modalities`.
       - When `combine_varlen_objects` is set and the batch is varlen, attach a
         cross-modality reorder permutation under `SourceBatch.metadata`.
@@ -252,7 +253,7 @@ class AwkwardCollate:
         self.augmentator = augmentator
         self.sizes = SharedSizes([*modalities, "combined_max_seqlen", "combined_num_pairs"]) if fill else None
 
-    def _max_length_for(self, modality: str) -> int | None:
+    def max_length_for(self, modality: str) -> int | None:
         if self.max_lengths is None:
             return None
 
@@ -364,7 +365,7 @@ class AwkwardCollate:
                 if field_array.ndim > 1:
                     if valid_dct[modality] is None:
                         counts = ak.to_numpy(ak.num(field_array, axis=1))
-                        max_length = self._max_length_for(modality)
+                        max_length = self.max_length_for(modality)
 
                         if max_length is not None:
                             target_n = max_length
@@ -402,6 +403,32 @@ class AwkwardCollate:
 
         return ak.to_numpy(field_array)
 
+    def _cap_objects(
+        self,
+        arrays: ak.Array,
+        arrays_dct: dict[str, dict[str, np.ndarray]],
+        culens_dct: dict[str, np.ndarray | None],
+        metadata_dct: dict[str, dict[str, np.ndarray]],
+    ) -> None:
+        """Keep the first `max_lengths` objects of each event, in the packed columns and in their metadata."""
+        for modality, culens in culens_dct.items():
+            max_length = self.max_length_for(modality)
+            if culens is None or max_length is None:
+                continue
+
+            counts = np.diff(culens)
+            if counts.max(initial=0) <= max_length:
+                continue
+
+            keep = np.arange(culens[-1]) - np.repeat(culens[:-1], counts) < max_length
+
+            for columns in (arrays_dct[modality], metadata_dct.get(modality, {})):
+                for field in columns:
+                    if arrays[field].ndim > 1:
+                        columns[field] = columns[field][keep]
+
+            culens[1:] = np.cumsum(np.minimum(counts, max_length))
+
     def _build_dataset_batch(self, arrays: ak.Array) -> SourceBatch | None:
         if self.sort_by_variable:
             arrays = self._sort_modalities(arrays)
@@ -426,6 +453,8 @@ class AwkwardCollate:
 
             if md:
                 metadata_dct[modality] = md
+
+        self._cap_objects(arrays, arrays_dct, culens_dct, metadata_dct)
 
         dataset_batch = SourceBatch()
 

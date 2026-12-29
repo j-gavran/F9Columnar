@@ -10,7 +10,7 @@ import multiprocessing as mp
 import os
 import re
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -1379,7 +1379,7 @@ def _total_pile_entries(reader: ChunkReader, files: list[str]) -> int:
     return max(total, 1)
 
 
-def _size_pile_batches(sizes: SharedSizes, modalities: Iterable[str], files: list[str], batch_size: int) -> None:
+def _size_pile_batches(collate: AwkwardCollate, sizes: SharedSizes, files: list[str], batch_size: int) -> None:
     """Set the sizes that batches of packed piles are filled to, from the objects per event of a few piles.
 
     A size that grows during the training makes a compiled model record its graph again, and under DDP all
@@ -1389,9 +1389,10 @@ def _size_pile_batches(sizes: SharedSizes, modalities: Iterable[str], files: lis
     for file_name in files[:: max(1, len(files) // 8)]:
         objects: dict[str, np.ndarray] = {}
         with h5py.File(file_name, "r") as handle:
-            for modality in modalities:
+            for modality in collate.modalities:
                 if f"{modality}_culens" in handle:
-                    objects[modality] = np.diff(handle[f"{modality}_culens"][:])
+                    counts = np.diff(handle[f"{modality}_culens"][:])
+                    objects[modality] = np.minimum(counts, collate.max_length_for(modality) or counts.max())
 
         if not objects:
             continue
@@ -1609,7 +1610,7 @@ def get_chunk_dataloader(
 
     if isinstance(reader, PileChunkReader) and isinstance(collate_fn, AwkwardCollate) and batch_size is not None:
         if collate_fn.sizes is not None:
-            _size_pile_batches(collate_fn.sizes, collate_fn.modalities, list(entries.entry_ranges_dct), batch_size)
+            _size_pile_batches(collate_fn, collate_fn.sizes, list(entries.entry_ranges_dct), batch_size)
 
     dataset = ChunkIterableDataset(
         name,

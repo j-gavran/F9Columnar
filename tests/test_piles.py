@@ -32,6 +32,7 @@ from f9columnar.pipeline.pile_writer import (
     HDF5_CHUNK_MAX_ROWS,
     HDF5_CHUNK_MIN_ROWS,
     HDF5_CHUNK_TARGET_BYTES,
+    ArraysPileWriter,
     PileWriterProcessor,
 )
 from f9columnar.pipeline.processors import CheckpointProcessor, ProcessorsGraph
@@ -1102,9 +1103,15 @@ def test_varlen_batches_carry_exact_packed_values(tmp_path: Any) -> None:
     assert n_seen == len(counts)
 
 
-def test_filled_batches_have_one_size_on_all_ranks(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("max_length", [None, 4])
+def test_filled_batches_have_one_size_on_all_ranks(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, max_length: int | None
+) -> None:
     files, counts = _write_coded_piles(tmp_path)
-    collate = CollateConfig(modalities={"events": ["event_id"], "part": ["part_code"]}, fill=True)
+    collate = CollateConfig(
+        modalities={"events": ["event_id"], "part": ["part_code"]}, max_lengths=max_length, fill=True
+    )
+    longest = max_length or counts.max()
 
     sizes = set()
     monkeypatch.setenv("F9_DDP_WORLD_SIZE", "3")
@@ -1114,7 +1121,7 @@ def test_filled_batches_have_one_size_on_all_ranks(tmp_path: Any, monkeypatch: p
         for out, _ in loader:
             combined = out["metadata"][1]
             sizes.add((len(out["part"][0]["part_code"]), combined["combined_num_pairs"]))
-            assert combined["combined_max_seqlen"] == counts.max() + 2
+            assert combined["combined_max_seqlen"] == longest + 2
 
     assert len(sizes) == 1
 
@@ -1135,6 +1142,31 @@ def test_hdf5_chunk_shape_explicit_override(tmp_path: Any) -> None:
     with h5py.File(files[0], "r") as f:
         for name in ("events", "part", "part_culens"):
             assert f[name].chunks == (512,)
+
+
+def test_all_columns_are_stored_in_one_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A write per column would compress and store the same chunks once per column."""
+    writes = []
+    write = h5py.Dataset.__setitem__
+
+    def counted_write(dataset: h5py.Dataset, index: Any, value: Any) -> None:
+        writes.append(index)
+        write(dataset, index, value)
+
+    monkeypatch.setattr(h5py.Dataset, "__setitem__", counted_write)
+
+    columns = {"pt": np.arange(5, dtype="f4"), "eta": -np.arange(5, dtype="f4"), "charge": np.arange(5) % 3 - 1}
+    dtype = np.dtype([("pt", "f4"), ("eta", "f4"), ("charge", "i1")])
+
+    writer = ArraysPileWriter(str(tmp_path / "p0.hdf5"))
+    writer.create_datasets("part", shape=(0,), maxshape=(None,), dtype=dtype)
+    writer.add_data(columns, "part", idx=(0, 5), resize=(5,))
+    writer._close_write_handle()
+
+    assert len(writes) == 1
+    with h5py.File(tmp_path / "p0.hdf5") as f:
+        for name, column in columns.items():
+            assert np.array_equal(f["part"][name], column)
 
 
 def _leftover_waste(buffered: ak.Array, field: str = "part_code") -> float:

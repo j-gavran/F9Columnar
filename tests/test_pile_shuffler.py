@@ -10,7 +10,7 @@ import pytest
 from f9columnar.utils.pile_shuffler import BUCKETS, COMPLETE, LAYOUT, PileShuffler
 
 
-def _write_pile(path: Path, ids: np.ndarray, padded: bool = False) -> None:
+def _write_pile(path: Path, ids: np.ndarray, padded: bool = False, shuffle_filter: bool = True) -> None:
     """A pile as the pile writer writes it, of the events `ids`: event `id` has `id % 4` jets, which carry its id."""
     events = np.zeros(len(ids), dtype=[("id", "i8"), ("weight", "f4")])
     events["id"] = ids
@@ -19,7 +19,7 @@ def _write_pile(path: Path, ids: np.ndarray, padded: bool = False) -> None:
 
     path.parent.mkdir(parents=True, exist_ok=True)
     with h5py.File(path, "w") as file:
-        lz4 = {"compression": hdf5plugin.LZ4(), "shuffle": True}
+        lz4 = {"compression": hdf5plugin.LZ4(), "shuffle": shuffle_filter}
         file.create_dataset("events", data=events, chunks=(64,), maxshape=(None,), **lz4)
         file["events"].attrs["note"] = "kept"
 
@@ -150,6 +150,18 @@ def test_a_run_stopped_in_the_gather_gathers_again(tmp_path: Path) -> None:
     assert _all(mixed) == list(range(30)) + list(range(1000, 1030))
     assert all(len(ids) == 30 for ids in mixed.values())
     assert not (tmp_path / BUCKETS).exists()
+
+
+@pytest.mark.parametrize("shuffle_filter", [False, True])
+def test_the_mix_keeps_the_shuffle_filter_of_the_piles(tmp_path: Path, shuffle_filter: bool) -> None:
+    for i in range(2):
+        _write_pile(tmp_path / f"p{i}.hdf5", 1000 * i + np.arange(30), shuffle_filter=shuffle_filter)
+
+    PileShuffler(str(tmp_path), n_workers=1).run()
+
+    assert _all(_read_piles(tmp_path)) == list(range(30)) + list(range(1000, 1030))
+    with h5py.File(tmp_path / "p0.hdf5") as file:
+        assert all(file[name].shuffle == shuffle_filter for name in ("events", "jets", "jets_culens"))
 
 
 def test_piles_of_other_datasets_stay_as_they_were(tmp_path: Path) -> None:

@@ -95,8 +95,8 @@ class PileShuffler:
         `fold_*/p*.hdf5` mixes every fold on its own.
     compression : str
         Compression of the mixed piles.
-    shuffle_filter : bool
-        Whether the mixed piles use the HDF5 shuffle filter.
+    shuffle_filter : bool | None
+        Whether the mixed piles use the HDF5 shuffle filter. `None` keeps what the piles have.
     compression_opts : int | None
         Compression options passed to HDF5.
     """
@@ -108,7 +108,7 @@ class PileShuffler:
         n_workers: int | None = None,
         glob_pattern: str = "p*.hdf5",
         compression: str = "lz4",
-        shuffle_filter: bool = True,
+        shuffle_filter: bool | None = None,
         compression_opts: int | None = None,
     ) -> None:
         self.pile_dir = Path(pile_dir)
@@ -242,7 +242,7 @@ class PileShuffler:
                 maxshape=(None, *template.maxshape[1:]),  # the number of events changes
                 dtype=template.dtype,
                 chunks=chunks,
-                shuffle=self.shuffle_filter,
+                shuffle=template.shuffle if self.shuffle_filter is None else self.shuffle_filter,
                 compression=_resolve_compression(self.compression),
                 compression_opts=self.compression_opts,
             )
@@ -305,7 +305,7 @@ def main() -> None:
         n_workers=args.workers,
         glob_pattern=args.glob,
         compression=args.compression,
-        shuffle_filter=not args.no_shuffle_filter,
+        shuffle_filter=False if args.no_shuffle_filter else None,
         compression_opts=args.compression_opts,
     ).run()
 

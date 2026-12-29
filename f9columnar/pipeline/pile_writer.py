@@ -138,8 +138,12 @@ class ArraysPileWriter:
             dataset.resize(resize)
 
         start, end = idx
+        rows = np.zeros((end - start, *dataset.shape[1:]), dtype=dataset.dtype)
         for column_name, column_data in data_dct.items():
-            dataset[column_name, start:end] = column_data
+            rows[column_name] = column_data
+
+        # all columns in one write: a write of its own for every column compresses and stores the chunks every time
+        dataset[start:end] = rows
 
     def add_array(
         self,

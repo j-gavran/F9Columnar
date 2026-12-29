@@ -13,6 +13,7 @@ import uproot
 
 from f9columnar.pipeline.readers import (
     HdfStoreChunkReader,
+    MaskRule,
     NpzChunkReader,
     ParquetChunkReader,
     PileChunkReader,
@@ -54,6 +55,12 @@ def test_to_jagged_keeps_masked_slots() -> None:
     jagged = to_jagged(PT, PT != 0)
     assert jagged.tolist() == _jagged(PT)
     assert str(jagged.type) == "4 * var * float32"
+
+
+def test_min_value_mask_drops_low_and_empty_slots() -> None:
+    column = np.array([[5.0, 0.2, 1.0], [np.nan, 3.0, 0.0]])
+    mask = MaskRule("min_value", "pt", min_value=1.0).apply(column)
+    assert mask.tolist() == [[True, False, True], [False, True, False]]
 
 
 def test_layout_rejects_ambiguous_shapes() -> None:
