@@ -307,7 +307,7 @@ def sanitize_invalid(array: np.ndarray, target_dtype: np.dtype | None) -> np.nda
         NaN / +Inf / -Inf slots.
       - If any invalid:
         - If target_dtype is integer: replaces invalid slots with INVALID_CATEG_TOKEN
-          (casting NaN/Inf directly to int is undefined).
+          (casting NaN/Inf directly to int is undefined). Raises if the dtype is too small for it.
         - Otherwise (target is float or None): replaces invalid slots with np.nan,
           normalizing +Inf/-Inf to NaN so downstream consumers only have to handle one invalid marker.
       - Integer/bool inputs are not scanned for invalids.
@@ -331,6 +331,9 @@ def sanitize_invalid(array: np.ndarray, target_dtype: np.dtype | None) -> np.nda
         invalid_mask = ~np.isfinite(array)
         if invalid_mask.any():
             if target_dtype is not None and np.issubdtype(target_dtype, np.integer):
+                if np.iinfo(target_dtype).min > INVALID_CATEG_TOKEN:
+                    raise ValueError(f"A column with NaN or Inf does not fit into {target_dtype}, use int32 or int64.")
+
                 array = np.where(invalid_mask, INVALID_CATEG_TOKEN, array)
             else:
                 array = np.where(invalid_mask, np.nan, array)

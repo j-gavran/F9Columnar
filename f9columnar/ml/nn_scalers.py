@@ -390,7 +390,8 @@ class NNCategoricalScaler(NNFeatureScaler):
 
     def _forward_by_indices(self, x: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
         matches = x.unsqueeze(-1) == self.category_keys[indices]  # (..., n_columns, n_categories)
-        known = matches.any(dim=-1) & (x != self.invalid_categ_token) & torch.isfinite(x)
+        # the token matches no key, and a comparison with it would turn it into 0 for int8 and int16
+        known = matches.any(dim=-1) & torch.isfinite(x)
         return torch.where(known, matches.to(torch.long).argmax(dim=-1), self.invalid_categ_token)
 
     def _inverse_by_indices(self, x: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:

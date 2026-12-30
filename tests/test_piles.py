@@ -37,6 +37,7 @@ from f9columnar.pipeline.pile_writer import (
 )
 from f9columnar.pipeline.processors import CheckpointProcessor, ProcessorsGraph
 from f9columnar.analysis.run import ColumnarEventLoop
+from f9columnar.utils.helpers import INVALID_CATEG_TOKEN, sanitize_invalid
 
 from tests.conftest import FileDataset, test_data_dir
 
@@ -1213,6 +1214,15 @@ def _coded_pile_reader() -> PileChunkReader:
             varlen=True,
         ),
     )
+
+
+def test_a_small_integer_column_refuses_invalid_values() -> None:
+    column = np.array([1.0, np.nan], dtype=np.float32)
+
+    assert sanitize_invalid(column, np.dtype("int32")).tolist() == [1, INVALID_CATEG_TOKEN]
+    assert sanitize_invalid(column[:1], np.dtype("int8")).tolist() == [1]
+    with pytest.raises(ValueError, match="does not fit into int8"):
+        sanitize_invalid(column, np.dtype("int8"))
 
 
 def test_batch_leftover_does_not_retain_the_whole_buffer(tmp_path: Any) -> None:

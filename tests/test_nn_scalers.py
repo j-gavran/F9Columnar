@@ -355,6 +355,17 @@ class TestNNCategoricalScaler:
         invalid = int(INVALID_CATEG_TOKEN)
         assert nn_scaler(x).tolist() == [[invalid, 3], [invalid, invalid], [invalid, invalid]]
 
+    @pytest.mark.parametrize("dtype", [torch.int8, torch.uint8, torch.int16, torch.int32, torch.int64, torch.float32])
+    def test_every_dtype_gives_the_same_indices(
+        self, categ_scaler: CategoricalFeatureScaler, dtype: torch.dtype
+    ) -> None:
+        nn_scaler = NNCategoricalScaler(categ_scaler, ["c0", "c1"])
+
+        x = torch.tensor([[0, 0], [1, 2], [3, 3]], dtype=dtype)
+
+        invalid = int(INVALID_CATEG_TOKEN)
+        assert nn_scaler(x).tolist() == [[1, 1], [2, 3], [invalid, invalid]]
+
     def test_batch_with_some_of_the_columns(self, categ_scaler: CategoricalFeatureScaler) -> None:
         nn_scaler = NNCategoricalScaler(categ_scaler, ["c0", "c1"])
 
