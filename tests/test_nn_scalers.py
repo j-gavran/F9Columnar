@@ -8,7 +8,13 @@ import numpy as np
 import pytest
 import torch
 from f9columnar.ml.dataset_scaling import DatasetScaler, _classify_fields, _flatten_modality_fields
-from f9columnar.ml.nn_scalers import NNCategoricalScaler, NNLogStandardScaler, NNMinMaxScaler, NNStandardScaler
+from f9columnar.ml.nn_scalers import (
+    NNAsinhStandardScaler,
+    NNCategoricalScaler,
+    NNLogStandardScaler,
+    NNMinMaxScaler,
+    NNStandardScaler,
+)
 from f9columnar.ml.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 from f9columnar.utils.helpers import INVALID_CATEG_TOKEN
 
@@ -198,6 +204,73 @@ class TestNNLogStandardScaler:
         loaded = NumericalFeatureScaler("log_standard", save_path=str(tmp_path)).load(["c0"])
         assert loaded is not None
         np.testing.assert_array_equal(loaded.transform(np.array([[5.0]])), scaler.transform(np.array([[5.0]])))
+
+
+# NNAsinhStandardScaler
+
+
+class TestNNAsinhStandardScaler:
+    @pytest.mark.parametrize("partial_fit", [False, True])
+    @pytest.mark.parametrize("asinh_scale", [0.01, [0.01, 2.0]])
+    def test_equals_the_standard_scaler_of_asinh(self, asinh_scale: float | list[float], partial_fit: bool) -> None:
+        data = np.random.default_rng(0).standard_t(2.0, size=(1000, 2))  # both signs and long tails
+        mapped = np.arcsinh(data / asinh_scale)
+        scaler = NumericalFeatureScaler("asinh_standard", partial_fit=partial_fit, asinh_scale=asinh_scale)
+        standard = NumericalFeatureScaler("standard", partial_fit=partial_fit)
+        for chunk, mapped_chunk in zip(np.split(data, 4), np.split(mapped, 4), strict=True):
+            scaler.fit(chunk)
+            standard.fit(mapped_chunk)
+        if not partial_fit:
+            scaler.force_fit()
+            standard.force_fit()
+
+        expected = standard.transform(mapped)
+        np.testing.assert_allclose(scaler.transform(data), expected, atol=1e-9)
+        np.testing.assert_allclose(scaler.inverse_transform(expected), data, atol=1e-9)
+
+        nn_scaler = NNAsinhStandardScaler(scaler, column_names=["c0", "c1"])
+        x = torch.tensor(data, dtype=torch.float32)
+        np.testing.assert_allclose(nn_scaler(x).numpy(), expected, atol=1e-5)
+        np.testing.assert_allclose(nn_scaler.inverse(nn_scaler(x)).numpy(), data, rtol=1e-3, atol=1e-5)
+
+        out = nn_scaler.forward_batch({"c1": x[:, 1]})  # one column of the two, with its own `asinh_scale`
+        np.testing.assert_allclose(out["c1"].numpy(), expected[:, 1], atol=1e-5)
+        np.testing.assert_allclose(nn_scaler.inverse_batch(out)["c1"].numpy(), data[:, 1], rtol=1e-3, atol=1e-5)
+
+    def test_invalid_values_become_zero(self) -> None:
+        scaler = NumericalFeatureScaler("asinh_standard", partial_fit=True, asinh_scale=0.1)
+        scaler.fit(np.array([[1.0], [2.0], [6.0]]))
+        nn_scaler = NNAsinhStandardScaler(scaler, column_names=["c0"])
+
+        out = nn_scaler(torch.tensor([[0.0], [float("nan")], [float("inf")], [float("-inf")]]))
+        assert out[0] < -1.0
+        assert (out[1:] == 0.0).all()
+
+    def test_every_asinh_scale_has_its_own_file(self, tmp_path: Path) -> None:
+        """A fit with another `asinh_scale` must never be loaded instead."""
+        x = np.array([[0.5]])
+        expected = {}
+        for asinh_scale in (0.01, 1.0):
+            scaler = NumericalFeatureScaler(
+                "asinh_standard", partial_fit=True, save_path=str(tmp_path), asinh_scale=[asinh_scale]
+            )
+            scaler.fit(np.array([[-1.0], [0.1], [3.0]]))
+            scaler.save(["c0"])
+            expected[asinh_scale] = scaler.transform(x)
+
+        for asinh_scale, value in expected.items():
+            scaler = NumericalFeatureScaler("asinh_standard", save_path=str(tmp_path), asinh_scale=[asinh_scale])
+            loaded = scaler.load(["c0"])
+            assert loaded is not None
+            np.testing.assert_array_equal(loaded.transform(x), value)
+
+        scaler = NumericalFeatureScaler("asinh_standard", save_path=str(tmp_path), asinh_scale=[0.5])
+        assert scaler.load(["c0"]) is None
+
+    @pytest.mark.parametrize("asinh_scale", [0.0, [1.0, -2.0]])
+    def test_asinh_scale_must_be_positive(self, asinh_scale: float | list[float]) -> None:
+        with pytest.raises(ValueError, match="asinh_scale > 0"):
+            NumericalFeatureScaler("asinh_standard", asinh_scale=asinh_scale)
 
 
 # NNMinMaxScaler
@@ -560,6 +633,31 @@ class TestDatasetScaler:
         assert ds.categ_fields == {"events": []}
         file_hash = hashlib.md5(b"etapt").hexdigest()
         assert [path.name for path in tmp_path.iterdir()] == [f"standard_{file_hash}_events.p"]
+
+    def test_asinh_scales_go_to_the_columns_of_their_modality(self, tmp_path: Path) -> None:
+        ev_cols, ev_layout = _events_modality(B=32, seed=0)
+        loader = _StubLoader([{"events": (ev_cols, ev_layout, {})}])
+
+        ds = DatasetScaler(
+            dataloader=loader,  # type: ignore[arg-type]
+            modalities={"events": ["pt", "eta", "ftag"]},
+            numer_scaler_type="asinh_standard",
+            categ_scaler_type=None,
+            scaler_save_path=str(tmp_path),
+            scaler_kwargs={"partial_fit": True, "copy": True},
+            asinh_scales={"events": {"pt": 0.01}, "jets": {"eta": 5.0}},
+        )
+        ds.feature_scale()
+
+        numer = ds.numer_scalers["events"]
+        assert numer is not None
+        assert ds.numer_fields["events"] == ["eta", "pt"]
+        mapped = np.stack([np.arcsinh(ev_cols["eta"].numpy()), np.arcsinh(ev_cols["pt"].numpy() / 0.01)], axis=-1)
+        np.testing.assert_allclose(numer.scaler.mean_, mapped.mean(axis=0), rtol=1e-5)
+
+        # a model gives the values in the same order
+        scaler = NumericalFeatureScaler("asinh_standard", save_path=str(tmp_path), asinh_scale=[1.0, 0.01])
+        assert scaler.load(["eta", "pt"], postfix="events") is not None
 
     @pytest.mark.parametrize("partial_fit", [False, True])
     @pytest.mark.parametrize(("numer", "categ"), [("standard", None), (None, "categorical")])

@@ -5,6 +5,7 @@ import hashlib
 import logging
 import os
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -61,26 +62,66 @@ class LogitTransform(BaseEstimator, TransformerMixin):
         return self.logistic_transform(X)
 
 
-class LogStandardScaler(StandardScaler):
-    """A `StandardScaler` of the logarithm, ln(max(x, 1e-6))."""
+class MappedStandardScaler(StandardScaler):
+    """A `StandardScaler` of a function of the values. A subclass has the function and its inverse."""
 
-    @staticmethod
-    def _log(X: np.ndarray) -> np.ndarray:
-        return np.log(np.maximum(X, 1e-6))
+    def _map(self, X: np.ndarray) -> np.ndarray:
+        raise NotImplementedError
 
-    def fit(self, X: np.ndarray, y=None, sample_weight=None) -> LogStandardScaler:
-        # the `fit` of scikit-learn calls `partial_fit` only before 1.10, this one takes the logarithm once in all
+    def _unmap(self, X: np.ndarray) -> np.ndarray:
+        raise NotImplementedError
+
+    def fit(self, X: np.ndarray, y=None, sample_weight=None) -> MappedStandardScaler:
+        # the `fit` of scikit-learn calls `partial_fit` only before 1.10, this one maps the values once in all
         self._reset()
         return self.partial_fit(X, y, sample_weight)
 
-    def partial_fit(self, X: np.ndarray, y=None, sample_weight=None) -> LogStandardScaler:
-        return super().partial_fit(self._log(X), y, sample_weight)
+    def partial_fit(self, X: np.ndarray, y=None, sample_weight=None) -> MappedStandardScaler:
+        return super().partial_fit(self._map(X), y, sample_weight)
 
     def transform(self, X: np.ndarray, copy: bool | None = None) -> np.ndarray:
-        return super().transform(self._log(X), copy)
+        return super().transform(self._map(X), copy)
 
     def inverse_transform(self, X: np.ndarray, copy: bool | None = None) -> np.ndarray:
-        return np.exp(super().inverse_transform(X, copy))
+        return self._unmap(super().inverse_transform(X, copy))
+
+
+class LogStandardScaler(MappedStandardScaler):
+    """A `StandardScaler` of the logarithm, ln(max(x, 1e-6))."""
+
+    def _map(self, X: np.ndarray) -> np.ndarray:
+        return np.log(np.maximum(X, 1e-6))
+
+    def _unmap(self, X: np.ndarray) -> np.ndarray:
+        return np.exp(X)
+
+
+class AsinhStandardScaler(MappedStandardScaler):
+    """A `StandardScaler` of asinh(x / asinh_scale).
+
+    Values far below `asinh_scale` stay linear. Values far above it are compressed like a logarithm that keeps the
+    sign. `asinh_scale` is one number for all columns, or one per column.
+    """
+
+    def __init__(
+        self,
+        *,
+        asinh_scale: float | Sequence[float] = 1.0,
+        copy: bool = True,
+        with_mean: bool = True,
+        with_std: bool = True,
+    ) -> None:
+        super().__init__(copy=copy, with_mean=with_mean, with_std=with_std)
+        if np.min(asinh_scale) <= 0:
+            raise ValueError(f"Required asinh_scale > 0, got {asinh_scale}!")
+
+        self.asinh_scale = asinh_scale
+
+    def _map(self, X: np.ndarray) -> np.ndarray:
+        return np.arcsinh(X / np.asarray(self.asinh_scale))
+
+    def _unmap(self, X: np.ndarray) -> np.ndarray:
+        return np.sinh(X) * np.asarray(self.asinh_scale)
 
 
 class FeatureScaler(ABC):
@@ -180,7 +221,15 @@ class NumericalFeatureScaler(FeatureScaler):
         super().__init__(scaler_type, save_path, **scaler_kwargs)
 
         if partial_fit:
-            if self.scaler_type not in ["minmax", "maxabs", "standard", "log_standard", "logit", "standard_logit"]:
+            if self.scaler_type not in [
+                "minmax",
+                "maxabs",
+                "standard",
+                "log_standard",
+                "asinh_standard",
+                "logit",
+                "standard_logit",
+            ]:
                 raise ValueError(f"Invalid scale type: {self.scaler_type} for partial fit!")
 
         self.partial_fit = partial_fit
@@ -207,6 +256,8 @@ class NumericalFeatureScaler(FeatureScaler):
             return StandardScaler(**self.scaler_kwargs)
         elif self.scaler_type == "log_standard":
             return LogStandardScaler(**self.scaler_kwargs)
+        elif self.scaler_type == "asinh_standard":
+            return AsinhStandardScaler(**self.scaler_kwargs)
         elif self.scaler_type == "robust":
             return RobustScaler(**self.scaler_kwargs)
         elif self.scaler_type == "quantile":
@@ -330,10 +381,17 @@ class NumericalFeatureScaler(FeatureScaler):
 
         return result
 
+    def _add_asinh_scale(self, extra_hash: str) -> str:
+        # another `asinh_scale` is another fit, so it has its own file
+        return extra_hash + str(self.scaler_kwargs.get("asinh_scale", ""))
+
+    def save(self, column_names: list[str] | None = None, postfix: str | None = None, extra_hash: str = "") -> None:
+        super().save(column_names, postfix, self._add_asinh_scale(extra_hash))
+
     def load(
         self, column_names: list[str] | None = None, postfix: str | None = None, extra_hash: str = ""
     ) -> NumericalFeatureScaler | None:
-        return super().load(column_names, postfix, extra_hash)
+        return super().load(column_names, postfix, self._add_asinh_scale(extra_hash))
 
 
 class CategoricalFeatureScaler(FeatureScaler):

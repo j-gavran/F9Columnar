@@ -3,13 +3,22 @@ from __future__ import annotations
 from abc import abstractmethod
 from typing import Sequence
 
+import numpy as np
 import torch
 import torch.nn as nn
 
 from f9columnar.ml.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 from f9columnar.utils.helpers import INVALID_CATEG_TOKEN
 
-SUPPORTED_NN_SCALERS = {"standard", "log_standard", "minmax", "logit", "standard_logit", "categorical"}
+SUPPORTED_NN_SCALERS = {
+    "standard",
+    "log_standard",
+    "asinh_standard",
+    "minmax",
+    "logit",
+    "standard_logit",
+    "categorical",
+}
 
 ModalityDict = dict[str, torch.Tensor]
 BatchDict = dict[str, ModalityDict]
@@ -166,6 +175,37 @@ class NNLogStandardScaler(NNStandardScaler):
             return torch.exp(super()._apply_by_indices(x, indices, inverse=True))
 
         return super()._apply_by_indices(self._log(x), indices)
+
+
+class NNAsinhStandardScaler(NNStandardScaler):
+    """Wraps a fitted NumericalFeatureScaler with AsinhStandardScaler in a torch nn.Module.
+
+    Applies: X_scaled = (asinh(X / asinh_scale) - mean) / scale
+    """
+
+    asinh_scale: torch.Tensor
+
+    def __init__(self, scaler: NumericalFeatureScaler, column_names: Sequence[str]) -> None:
+        super().__init__(scaler, column_names)
+
+        # one number per column, also if the scaler has one for all
+        asinh_scale = np.broadcast_to(scaler.scaler.asinh_scale, len(column_names))
+        self.register_buffer("asinh_scale", torch.tensor(asinh_scale, dtype=torch.float32))
+
+    @torch.no_grad()
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return super().forward(torch.asinh(x / self.asinh_scale))
+
+    @torch.no_grad()
+    def inverse(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.sinh(super().inverse(x)) * self.asinh_scale
+
+    def _apply_by_indices(self, x: torch.Tensor, indices: torch.Tensor, inverse: bool = False) -> torch.Tensor:
+        asinh_scale = self.asinh_scale[indices]
+        if inverse:
+            return torch.sinh(super()._apply_by_indices(x, indices, inverse=True)) * asinh_scale
+
+        return super()._apply_by_indices(torch.asinh(x / asinh_scale), indices)
 
 
 class NNMinMaxScaler(NNFeatureScaler):

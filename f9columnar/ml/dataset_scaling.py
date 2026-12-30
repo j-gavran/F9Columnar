@@ -78,6 +78,9 @@ class DatasetScaler:
     `field_kinds` is `{modality: (numerical_fields, categorical_fields)}`, the fields that a model
     reads. A listed modality fits those of them that `modalities` declares, instead of every declared
     field classified by dtype, so the saved column list matches what the model loads.
+
+    `asinh_scales` is `{modality: {field: asinh_scale}}` for the scaler type `asinh_standard`. Fields that
+    it does not list have 1.
     """
 
     def __init__(
@@ -93,6 +96,7 @@ class DatasetScaler:
         scaler_kwargs: dict[str, Any] | None = None,
         modalities_metadata: dict[str, list[str] | None] | None = None,
         field_kinds: dict[str, tuple[list[str], list[str]]] | None = None,
+        asinh_scales: dict[str, dict[str, float]] | None = None,
     ) -> None:
         if numer_scaler_type is None and categ_scaler_type is None:
             raise ValueError("Numerical and categorical scaler types cannot both be None!")
@@ -108,6 +112,7 @@ class DatasetScaler:
         self.extra_hash = extra_hash
         self.postfix_prefix = postfix_prefix
         self.scaler_kwargs = dict(scaler_kwargs) if scaler_kwargs else {}
+        self.asinh_scales = asinh_scales
 
         if scaler_save_path is None:
             scaler_save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "scalers")
@@ -161,13 +166,18 @@ class DatasetScaler:
         categ_scaler: CategoricalFeatureScaler | None = None
 
         if numer_all and not self.disable_numer_scaling:
+            scaler_kwargs = dict(self.scaler_kwargs)
+            if self.numer_scaler_type == "asinh_standard" and self.asinh_scales is not None:
+                asinh_scales = self.asinh_scales.get(modality, {})
+                scaler_kwargs["asinh_scale"] = [asinh_scales.get(name, 1.0) for name in numer_all]
+
             # `n_max` is enforced per-modality (in event units) by `feature_scale`,
             # so the scaler itself runs uncapped here
             numer_scaler = NumericalFeatureScaler(
                 self.numer_scaler_type,
                 n_max=None,
                 save_path=self.scaler_save_path,
-                **self.scaler_kwargs,
+                **scaler_kwargs,
             )
 
         if categ_all and not self.disable_categ_scaling:
@@ -327,6 +337,7 @@ class MultiSourceDatasetScaler(StaticCombinedSourcesBuilder):
         extra_hash: str = "",
         extra_processors: list[type] | None = None,
         field_kinds: dict[str, tuple[list[str], list[str]]] | None = None,
+        asinh_scales: dict[str, dict[str, float]] | None = None,
     ) -> None:
         super().__init__(
             config=config,
@@ -335,6 +346,7 @@ class MultiSourceDatasetScaler(StaticCombinedSourcesBuilder):
             disable_augmentations=True,
         )
         self.field_kinds = field_kinds
+        self.asinh_scales = asinh_scales
 
         for src in self.sources_config.sources:
             if src.feature_scaling is None:
@@ -366,6 +378,7 @@ class MultiSourceDatasetScaler(StaticCombinedSourcesBuilder):
                 scaler_kwargs=source.feature_scaling.scaler_params,
                 modalities_metadata=source.collate_config.modalities_metadata,
                 field_kinds=self.field_kinds,
+                asinh_scales=self.asinh_scales,
             )
             scaler.feature_scale()
 
