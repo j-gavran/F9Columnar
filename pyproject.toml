@@ -4,13 +4,13 @@ version = "0.10.0"
 description = "Columnar analysis utils for high-energy physics data analysis."
 authors = [{ name = "Jan Gavranovic", email = "jan.gavranovic@cern.ch" }]
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "Apache-2.0" }
 requires-python = ">=3.11,<3.15"
 keywords = ["physics", "hep", "analysis", "columnar", "data-analysis"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
